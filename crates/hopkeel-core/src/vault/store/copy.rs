@@ -191,6 +191,26 @@ pub fn copy_between(
     })
 }
 
+/// Removes the originals of a move whose copy already landed in vault `to` (owner R3: into a team
+/// vault only once that copy has gone out): what `sel` names, judged now as [`copy_between`]'s
+/// move judges it, as one change. Returns the identities and keys kept because something here
+/// still uses them, and, when the removal failed, why (the originals are then still here, or the
+/// sentence says what is left). A refusal judged before writing is an `Err`; nothing is removed.
+pub fn remove_moved(
+    src: &mut Vault,
+    sel: &Selection<'_>,
+    to: &str,
+) -> Result<(Vec<String>, Option<String>)> {
+    let r = src.check_move_out(sel)?;
+    let still = r.still_used.clone();
+    let n = sel.hosts.len() + sel.folders.len();
+    let msg = format!(
+        "move: {n} {} to {to}",
+        if n == 1 { "item" } else { "items" }
+    );
+    Ok((still, src.finish_move(r, msg, to)))
+}
+
 /// The same public key: key type and base64 equal, the comment aside.
 fn same_public(a: &str, b: &str) -> bool {
     let x: Vec<&str> = a.split_whitespace().take(2).collect();
@@ -938,6 +958,25 @@ impl Vault {
     /// Whether this device may add hosts at `target`, as this vault's peers will judge it
     /// (M3-R7), without writing anything: read-only, a refused new folder name, or Forbidden with
     /// the reason. The folder picker greys out a folder this refuses.
+    /// Every folder this vault holds: those with hosts (and every folder above them) and those
+    /// with folder settings, sorted; the top level not included.
+    #[must_use]
+    pub fn folder_paths(&self) -> Vec<FolderPath> {
+        let mut out: std::collections::BTreeSet<FolderPath> =
+            self.folders.keys().cloned().collect();
+        for (f, _) in self.hosts() {
+            let segs = f.segments();
+            for n in 1..=segs.len() {
+                if let Ok(p) = FolderPath::new(segs[..n].to_vec()) {
+                    out.insert(p);
+                }
+            }
+        }
+        out.into_iter()
+            .filter(|p| !p.segments().is_empty())
+            .collect()
+    }
+
     pub fn may_write_into(&self, target: &FolderPath) -> Result<()> {
         self.guard.writable()?;
         self.check_new_folder(target)?;

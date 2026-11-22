@@ -625,7 +625,10 @@ const r3Copy = (alsoCopy: readonly string[]) => ({
   readers: [],
   still_used: SCENE === "owner-r3-f" ? ["identity prod-deploy: copied, still used by 1 host here"] : [],
   kept: null,
-  encrypted_for: ["Priya", "Marco", "Ben"],
+  encrypted_for: [{ folder: ["prod", "prod"], names: ["Priya", "Marco", "Ben"] }],
+  readers_digest: "visual",
+  waits: true,
+  deferred: true,
 });
 const SYNC_NOW = SYNC_AT[SYNC_FOR[SCENE] ?? SCENE.slice(5)] ?? SYNC_AT.uptodate;
 const TEAM = {
@@ -1029,13 +1032,40 @@ mockIPC(
         return SCENE === "join-mismatch"
           ? appError("PinMismatch", "this vault was not created by the admin who sent the invite")
           : TEAM;
-      if (R3 && (cmd === "check_write_into" || cmd === "copy_to_vault")) {
+      if (R3 && cmd === "pending_moves")
+        return SCENE === "owner-r3-unfinished"
+          ? [
+              {
+                id: "m1",
+                from: "v1",
+                from_name: "Personal",
+                to: "t1",
+                to_name: "Platform team",
+                hosts: [],
+                folders: [["prod"]],
+                moved: 3,
+                change: "c".repeat(40),
+                stuck: "The originals are still in Personal: Personal wouldn't let you remove host prod-db",
+              },
+            ]
+          : [];
+      if (R3 && (cmd === "copy_destinations" || cmd === "copy_to_vault")) {
         const a =
           args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
-        if (cmd === "check_write_into")
-          return a.vaultId === "t1" && Array.isArray(a.path) && a.path.join("/") === "staging"
-            ? appError("Forbidden", "You can view staging but not edit it")
-            : null;
+        if (cmd === "copy_destinations")
+          return a.vaultId === "t1"
+            ? [
+                { path: [], refused: null },
+                { path: ["prod"], refused: null },
+                { path: ["staging"], refused: "You can view staging but not edit it" },
+              ]
+            : [
+                { path: [], refused: null },
+                { path: ["lab"], refused: null },
+                { path: ["prod"], refused: null },
+                { path: ["prod", "databases"], refused: null },
+                { path: ["prod", "web"], refused: null },
+              ];
         // E: the right to write into prod/ went away after it was chosen (a sync); refused before anything is written.
         if (SCENE === "owner-r3-e")
           return appError("Forbidden", "You can't add hosts to prod in Platform team. Only its editors can.");

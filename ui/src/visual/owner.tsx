@@ -191,6 +191,7 @@ function r3Scene(scene: string): Scene {
     focus: null,
     after: (ready) => {
       if (scene === "owner-r3-a") return menu(() => settled(ready));
+      if (scene === "owner-r3-unfinished") return loaded(() => when(".v-foot .v-loud", () => settled(ready)));
       if (scene === "owner-r3-b") return picker(() => settled(ready));
       if (scene === "owner-r3-e") return picker(() => next(".dlg [role=alert]", () => settled(ready)));
       if (scene === "owner-r3-c" || scene === "owner-r3-f")

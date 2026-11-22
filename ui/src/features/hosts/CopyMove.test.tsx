@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { CopyToVaultDto, CopyToVaultForm, VaultSummaryDto } from "../../bindings";
+import type { CopyToVaultDto, CopyToVaultForm, PendingMoveDto, VaultSummaryDto } from "../../bindings";
 
 // Owner redesign R3 (board OwnerCopyMove): copy and move between vaults.
 
@@ -45,7 +45,36 @@ const DTO: CopyToVaultDto = {
   readers: [],
   still_used: [],
   kept: null,
-  encrypted_for: ["Priya", "Marco"],
+  encrypted_for: [{ folder: ["prod"], names: ["Priya", "Marco"] }],
+  readers_digest: "d1",
+  waits: true,
+  deferred: false,
+};
+/** The preview's answer: into the team vault it names readers and waits; into Personal neither. `move` into the team
+ * vault keeps the originals until sent. */
+const answer =
+  (extra: Partial<CopyToVaultDto> = {}) =>
+  async (f: CopyToVaultForm, m: string): Promise<CopyToVaultDto> => ({
+    ...DTO,
+    hosts: 1 + f.also_copy.length,
+    waits: f.to === "t1",
+    deferred: f.to === "t1" && m.endsWith("move"),
+    encrypted_for: f.to === "t1" ? DTO.encrypted_for : [],
+    ...extra,
+  });
+/** What copy_destinations answers: every folder (empty ones too), staging refused in the team vault. */
+const DESTS: Record<string, { path: string[]; refused: string | null }[]> = {
+  p: [
+    { path: [], refused: null },
+    { path: ["ARIA"], refused: null },
+    { path: ["empty"], refused: null },
+    { path: ["jump"], refused: null },
+  ],
+  t1: [
+    { path: [], refused: null },
+    { path: ["prod"], refused: null },
+    { path: ["staging"], refused: "You can't add hosts to staging in ARIA Team Vault" },
+  ],
 };
 vi.mock("../../bindings", () => ({
   commands: {
@@ -69,16 +98,11 @@ vi.mock("../../bindings", () => ({
     getFolderSettings: vi.fn(async () => ({})),
     checkFolderName: vi.fn(async () => null),
     checkNewFolder: vi.fn(async () => null),
-    checkWriteInto: vi.fn(async (v: string, p: string[]) =>
-      v === "t1" && p.join("/") === "staging"
-        ? Promise.reject({
-            kind: "Forbidden",
-            message: "You can't add hosts to staging in ARIA Team Vault",
-            details: null,
-          })
-        : null,
-    ),
+    copyDestinations: vi.fn(async (v: string, _extra: string[][]) => DESTS[v] ?? []),
     copyToVault: vi.fn(async (_f: CopyToVaultForm, _m: string) => DTO),
+    firstSecret: vi.fn(async () => null),
+    pendingMoves: vi.fn(async (_clear: string | null): Promise<PendingMoveDto[]> => []),
+    finishMove: vi.fn(async () => null),
   },
 }));
 import { commands } from "../../bindings";
@@ -90,7 +114,7 @@ import { showVault } from "../vaults/store";
 beforeEach(() => {
   vi.clearAllMocks();
   // Tests below change these answers; each starts from the plain ones.
-  vi.mocked(commands.copyToVault).mockImplementation(async () => DTO);
+  vi.mocked(commands.copyToVault).mockImplementation(answer());
   vi.mocked(commands.listVaults).mockImplementation(async () => [
     { ...TEAM, id: "p", name: "Personal", role: "owner", remote: null },
     TEAM,
@@ -128,15 +152,19 @@ it("copy_dialog_lists_vaults_and_confirms_team_target", async () => {
   // C: the preview names who it is encrypted for (from the team's verified policy) and that it waits to be sent.
   const confirm = await screen.findByRole("dialog", { name: "Copy 1 host to ARIA Team Vault › prod?" });
   expect(commands.copyToVault).toHaveBeenCalledWith(
-    { from: "p", hosts: [], folders: [["ARIA"]], also_copy: [], to: "t1", target: ["prod"] },
+    { from: "p", hosts: [], folders: [["ARIA"]], also_copy: [], to: "t1", target: ["prod"], readers_digest: null },
     "preview_copy",
   );
   expect(within(confirm).getByText("Encrypted for Priya, Marco and you.")).toBeInTheDocument();
+  // A copy (not a move): no line about originals.
+  expect(within(confirm).queryByText(/The originals stay/)).toBeNull();
   expect(within(confirm).getByText("They wait in Ready to send until you send them.")).toBeInTheDocument();
   expect(within(confirm).getByText("2 saved secrets")).toBeInTheDocument();
   expect(modes()).toEqual(["preview_copy"]);
   await userEvent.click(within(confirm).getByRole("button", { name: "Copy" }));
   await waitFor(() => expect(modes()).toEqual(["preview_copy", "copy"]));
+  // The write carries the readers the person saw (review F3).
+  expect(vi.mocked(commands.copyToVault).mock.calls[1]?.[0].readers_digest).toBe("d1");
   // D1: the outcome stays until dismissed; the view doesn't switch.
   expect(await screen.findByText("Copied 1 host to ARIA Team Vault.")).toBeInTheDocument();
   expect(useHosts.getState().navVault).toBeNull();
@@ -145,8 +173,8 @@ it("copy_dialog_lists_vaults_and_confirms_team_target", async () => {
 });
 
 it("a jump host outside the selection is ticked to copy along by default", async () => {
-  vi.mocked(commands.copyToVault).mockImplementation(async (f) => ({
-    ...DTO,
+  vi.mocked(commands.copyToVault).mockImplementation(async (f, m) => ({
+    ...(await answer()(f, m)),
     not_copied: f.also_copy.length ? [] : [{ kind: "JumpHost", id: "h3", label: "bastion-eu" }],
   }));
   await ready();
@@ -157,7 +185,13 @@ it("a jump host outside the selection is ticked to copy along by default", async
   const box = await screen.findByRole("checkbox", { name: /Also copy bastion-eu/ });
   expect(box).toBeChecked();
   expect(lastAlso()).toEqual(["h3"]);
-  const confirm = screen.getByRole("dialog", { name: /^Move 1 host to/ });
+  // The jump host is counted apart: it is copied, never moved (review F4).
+  const confirm = screen.getByRole("dialog", { name: "Move 1 host, copy bastion-eu to ARIA Team Vault?" });
+  expect(
+    within(within(confirm).getByRole("list", { name: "What goes" }))
+      .getByText("bastion-eu")
+      .closest("li"),
+  ).toHaveTextContent("copy: jump host, stays here");
   await userEvent.click(box);
   await waitFor(() => expect(lastAlso()).toEqual([]));
   // The confirm stays up while it asks again, and the box keeps focus.
@@ -179,7 +213,7 @@ it("paste_in_another_vault_opens_the_confirm", async () => {
   // Never a silent paste: the confirm, pre-filled with Copy and the folder pasted into.
   const confirm = await screen.findByRole("dialog", { name: "Copy 1 host to ARIA Team Vault › prod?" });
   expect(commands.copyToVault).toHaveBeenCalledWith(
-    { from: "p", hosts: ["h1"], folders: [], also_copy: [], to: "t1", target: ["prod"] },
+    { from: "p", hosts: ["h1"], folders: [], also_copy: [], to: "t1", target: ["prod"], readers_digest: null },
     "preview_copy",
   );
   expect(commands.copyEntries).not.toHaveBeenCalled();
@@ -209,7 +243,9 @@ it("cut_paste_across_vaults_is_a_move", async () => {
     to: "t1",
   });
   expect(
-    await screen.findByText("Moved 1 host to ARIA Team Vault. 1 change is ready to send there."),
+    await screen.findByText(
+      "Moved 1 host to ARIA Team Vault. The originals stay in Personal until you send. 1 change is ready to send there.",
+    ),
   ).toBeInTheDocument();
   expect(commands.moveFolder).not.toHaveBeenCalled();
 });
@@ -269,7 +305,7 @@ it("Copy to… on a host row in a team vault goes into Personal", async () => {
   await userEvent.click(within(dlg).getByRole("button", { name: "Copy…" }));
   await screen.findByRole("dialog", { name: "Copy 1 host to Personal › jump?" });
   expect(commands.copyToVault).toHaveBeenCalledWith(
-    { from: "t1", hosts: ["h2"], folders: [], also_copy: [], to: "p", target: ["jump"] },
+    { from: "t1", hosts: ["h2"], folders: [], also_copy: [], to: "p", target: ["jump"], readers_digest: null },
     "preview_copy",
   );
   // Into Personal: no one else to name, nothing waits.
@@ -297,4 +333,156 @@ it("from a team vault, its own folders are not destinations (nothing moves insid
   expect(prod).toBeDisabled();
   expect(prod).toHaveAccessibleDescription("Same vault");
   expect(screen.getByRole("radio", { name: "Personal › jump" })).toBeEnabled();
+});
+
+// Owner R3 review round 1.
+
+const moveAriaToProd = async () => {
+  await ready();
+  fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /^ARIA/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+  await userEvent.click(await screen.findByRole("radio", { name: "ARIA Team Vault › prod" }));
+  await userEvent.click(screen.getByRole("button", { name: "Move…" }));
+  return screen.findByRole("dialog", { name: /^Move 1 host to ARIA Team Vault › prod\?$/ });
+};
+
+it("a move into a team vault says the originals stay until sent, and never asks the first-secret question", async () => {
+  const confirm = await moveAriaToProd();
+  expect(within(confirm).getByText("The originals stay in Personal until you send.")).toBeInTheDocument();
+  expect(within(confirm).getByText("They wait in Ready to send until you send them.")).toBeInTheDocument();
+  await userEvent.click(within(confirm).getByRole("button", { name: "Move" }));
+  await waitFor(() => expect(modes()).toEqual(["preview_move", "move"]));
+  expect(commands.firstSecret).not.toHaveBeenCalled();
+});
+
+it("no waiting line when the change won't wait", async () => {
+  vi.mocked(commands.copyToVault).mockImplementation(answer({ waits: false }));
+  const confirm = await moveAriaToProd();
+  expect(within(confirm).queryByText(/Ready to send/)).toBeNull();
+});
+
+it("a failure at the write keeps the dialog open with core's words and shows no result", async () => {
+  vi.mocked(commands.copyToVault).mockImplementation(async (f, m) => {
+    if (m === "move")
+      throw {
+        kind: "Conflict",
+        message: "The copy failed (disk full) and 1 of its files could not be removed.",
+        details: null,
+      };
+    return answer()(f, m);
+  });
+  const confirm = await moveAriaToProd();
+  await userEvent.click(within(confirm).getByRole("button", { name: "Move" }));
+  expect(await within(confirm).findByRole("alert")).toHaveTextContent(
+    "The copy failed (disk full) and 1 of its files could not be removed.",
+  );
+  expect(within(confirm).getByRole("alert")).not.toHaveTextContent("Nothing was");
+  expect(screen.getByRole("dialog")).toBe(confirm);
+  expect(screen.queryByText(/^Moved /)).toBeNull();
+});
+
+it("when who can open them changed since the confirm, it says so and asks again", async () => {
+  let seal = "d1";
+  vi.mocked(commands.copyToVault).mockImplementation(async (f, m) => {
+    if (!m.startsWith("preview") && f.readers_digest !== seal)
+      throw { kind: "Conflict", message: "Who can open these changed. Review again.", details: null };
+    return answer({ readers_digest: seal })(f, m);
+  });
+  const confirm = await moveAriaToProd();
+  seal = "d2";
+  await userEvent.click(within(confirm).getByRole("button", { name: "Move" }));
+  expect(await within(confirm).findByRole("alert")).toHaveTextContent("Who can open these changed. Review again.");
+  // Asked again: the next Move sends the new readers and goes through.
+  await waitFor(() => expect(modes()).toEqual(["preview_move", "move", "preview_move"]));
+  await waitFor(() => expect(within(confirm).getByRole("button", { name: "Move" })).toBeEnabled());
+  await userEvent.click(within(confirm).getByRole("button", { name: "Move" }));
+  await waitFor(() => expect(vi.mocked(commands.copyToVault).mock.calls.slice(-1)[0]?.[0].readers_digest).toBe("d2"));
+  expect(await screen.findByText(/^Moved 1 host/)).toBeInTheDocument();
+});
+
+it("folders read by different people are named per folder, never as unconfirmed", async () => {
+  vi.mocked(commands.copyToVault).mockImplementation(
+    answer({
+      encrypted_for: [
+        { folder: ["prod", "ARIA"], names: ["Priya", "Ben"] },
+        { folder: ["prod", "ARIA", "gpus"], names: [] },
+      ],
+    }),
+  );
+  const confirm = await moveAriaToProd();
+  expect(
+    within(confirm).getByText("Encrypted per folder. prod/ARIA: Priya, Ben and you; prod/ARIA/gpus: you."),
+  ).toBeInTheDocument();
+  expect(within(confirm).queryByText(/can't confirm/)).toBeNull();
+});
+
+it("a folder without hosts is a destination too (one listing per vault)", async () => {
+  await ready();
+  fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /^ARIA/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Copy to…" }));
+  expect(await screen.findByRole("radio", { name: "Personal › empty" })).toBeEnabled();
+  expect(
+    vi
+      .mocked(commands.copyDestinations)
+      .mock.calls.map((c) => c[0])
+      .sort(),
+  ).toEqual(["p", "t1"]);
+});
+
+it("moving within Personal from the picker leaves another item's Copy mark alone", async () => {
+  await ready();
+  const row = await screen.findByRole("row", { name: /^bastion-eu\b/ });
+  row.focus();
+  await userEvent.keyboard("{Control>}c{/Control}");
+  expect(screen.getByText("1 host copied")).toBeInTheDocument();
+  fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /^ARIA/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+  await userEvent.click(await screen.findByRole("radio", { name: "Personal › jump" }));
+  await userEvent.click(screen.getByRole("button", { name: "Move…" }));
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith("p", ["ARIA"], ["jump"]));
+  expect(screen.getByText("1 host copied")).toBeInTheDocument();
+});
+
+it("an unfinished move shows in the footer with Finish and Keep both", async () => {
+  const stuck: PendingMoveDto = {
+    id: "m1",
+    from: "p",
+    from_name: "Personal",
+    to: "t1",
+    to_name: "ARIA Team Vault",
+    hosts: [],
+    folders: [["ARIA"]],
+    moved: 1,
+    change: "c".repeat(40),
+    stuck: "The originals are still in Personal: Personal wouldn't let you remove host gpu-1",
+  };
+  const waiting: PendingMoveDto = { ...stuck, id: "m2", stuck: null };
+  let left = [stuck, waiting];
+  vi.mocked(commands.pendingMoves).mockImplementation(async (clear) => {
+    left = left.filter((m) => m.id !== clear);
+    return left;
+  });
+  vi.mocked(commands.finishMove).mockImplementation(async (id) => {
+    left = left.filter((m) => m.id !== id);
+    return null;
+  });
+  await ready();
+  // Only the one the person must settle: a copy that just waits to be sent is Ready to send's.
+  expect(await screen.findByText("A move to ARIA Team Vault didn't finish")).toBeInTheDocument();
+  expect(screen.getAllByText(/didn't finish/)).toHaveLength(1);
+  expect(screen.getByText(/wouldn't let you remove host gpu-1/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Finish the move to ARIA Team Vault" }));
+  expect(commands.finishMove).toHaveBeenCalledWith("m1");
+  await waitFor(() => expect(screen.queryByText(/didn't finish/)).toBeNull());
+
+  // One the app stopped before checking: no Finish, Keep both forgets it.
+  left = [{ ...stuck, id: "m3", change: null, stuck: null }];
+  act(() => useHosts.setState({ vaults: [...useHosts.getState().vaults] }));
+  expect(
+    await screen.findByText("Hopkeel stopped before it could check the copy in ARIA Team Vault."),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Finish/ })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /^Keep both/ }));
+  expect(commands.pendingMoves).toHaveBeenCalledWith("m3");
+  await waitFor(() => expect(screen.queryByText(/didn't finish/)).toBeNull());
 });

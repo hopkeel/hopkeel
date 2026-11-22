@@ -168,8 +168,9 @@ export function useHostClipboard({
       await useHosts.getState().refresh();
       return;
     }
-    // Cut: the clipboard clears even when part of the paste fails; what stays where it was is said.
-    setClip(null);
+    // Cut: the clipboard clears even when part of the paste fails; what stays where it was is said. Only its own
+    // mark: the picker's same-vault move leaves an unrelated mark alone (review F7).
+    setClip((cur) => (cur === c ? null : cur));
     const msgs: string[] = [];
     const notes: string[] = [];
     for (const f of c.folders) {

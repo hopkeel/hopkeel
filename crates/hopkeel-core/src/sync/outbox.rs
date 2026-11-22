@@ -295,6 +295,14 @@ pub fn discard(
     Ok(name)
 }
 
+/// Who a new secret in vault `v` is sealed to right now (for a host in `area`, when given): the
+/// people this device's sealing policy names, by id. A confirm keeps them to refuse a write when
+/// they changed after it was shown (owner R3 review F3).
+#[must_use]
+pub fn sealing_readers(v: &Vault, signer: &dyn Signer, area: Option<&str>) -> BTreeSet<EntityId> {
+    readers(&v.policy_for_sealing(), area, signer.person())
+}
+
 /// Who `policy` seals a new secret to: the admins, everyone who reads `area` (a host folder such
 /// as `"prod/"`; None for a secret nothing references yet) and `me`.
 fn readers(policy: &Policy, area: Option<&str>, me: EntityId) -> BTreeSet<EntityId> {

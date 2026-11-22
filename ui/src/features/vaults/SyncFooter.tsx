@@ -13,6 +13,7 @@ import { discardLocal, pushMine, runSyncNow, seenCameIn, useNow, useSync } from 
 import { footerRow, type LoudButton } from "./syncRow";
 import { rowMenuItems } from "./vaultActions";
 import { useOpenVaultId } from "./VaultMenu";
+import { UnfinishedMoves } from "./UnfinishedMoves";
 
 const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 
@@ -93,6 +94,7 @@ export function SyncFooter() {
   return (
     <div className="v-foot" role="group" aria-label="Sync">
       {shown && <FooterNotes v={shown} />}
+      <UnfinishedMoves />
       {vaults
         .filter((v) => v.id === openId)
         .map((v) => {

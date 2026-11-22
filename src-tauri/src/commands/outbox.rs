@@ -195,16 +195,37 @@ impl AppState {
     pub fn ready_to_send(&self, vault_id: &str) -> Result<Vec<OutgoingDto>> {
         let id = parse_id(vault_id)?;
         self.team_vault(id)?;
-        let (s, signer) = self.with(|u| {
+        let (s, signer, moves) = self.with(|u| {
             let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
-            Ok((snap(o), u.keys.clone()))
+            // Moves into this vault waiting for their copy to go out (owner R3).
+            let moves: Vec<super::hosts::PendingMoveDto> = u
+                .vaults
+                .iter()
+                .flat_map(|x| super::moves::load_moves(&self.paths.trust, x.vault.id()))
+                .filter(|m| m.to == vault_id && m.change.is_some())
+                .collect();
+            Ok((snap(o), u.keys.clone(), moves))
         })?;
         let Some(s) = s else {
             return Ok(vec![]);
         };
         let (st, rows) = waiting_at(&s, &*signer)?;
         let view = TeamView::new(&st, &s.trust);
-        Ok(rows.into_iter().map(|c| words(&st, &view, c)).collect())
+        Ok(rows
+            .into_iter()
+            .map(|c| {
+                let mut row = words(&st, &view, c);
+                if let Some(m) = moves.iter().find(|m| m.change.as_deref() == Some(&row.id)) {
+                    let n = m.moved;
+                    row.text = format!(
+                        "Move: {n} {} from {} (originals removed once sent)",
+                        if n == 1 { "host" } else { "hosts" },
+                        m.from_name
+                    );
+                }
+                row
+            })
+            .collect())
     }
 
     /// Sends waiting change `upto` (and every one beneath it: history is a line), then syncs now.
@@ -259,7 +280,10 @@ impl AppState {
             let trusted = o.trust.as_ref().and_then(|t| t.trusted_head.clone());
             outbox::discard(&mut o.vault, &*u.keys, trusted.as_ref(), &c, stamp())?;
             Ok(())
-        })
+        })?;
+        // A discarded move's copy: its originals simply stay (owner R3).
+        self.settle_moves();
+        Ok(())
     }
 
     /// The first-secret confirm to show before saving a secret into vault `vault_id` (for a host

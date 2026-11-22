@@ -19,7 +19,8 @@ import { Confirm, Modal, SavedIn } from "./common";
 import { dropOn, FolderTree, selKey, type ExtraFolder, type Sel } from "./FolderTree";
 import { hostsMayLand, renameFolderTo, takesDrops, within } from "./moves";
 import { useClipActions, useHostClipboard, type CopyMove } from "./clipboard";
-import { CopyMoveDialog, CopyMoveResult, type CopyMoveDone } from "./CopyMoveDialog";
+import { CopyMoveDialog } from "./CopyMoveDialog";
+import { CopyMoveResult, type CopyMoveDone } from "./CopyMoveResult";
 import { splitPath } from "./HostEditor";
 import { useFolderNameCheck } from "./useFolderNameCheck";
 import { HostTable } from "./HostTable";
@@ -517,6 +518,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       {copyMove && (
         <CopyMoveDialog
           req={copyMove}
+          extra={extraFolders}
           onClose={() => setCopyMove(null)}
           onSameVault={(mode, to) =>
             void clip.pasteIn(

@@ -74,12 +74,17 @@ export const commands = {
 	 */
 	copyToVault: (form: CopyToVaultForm, mode: CopyMode, options?: InvokeOptions) => __TAURI_INVOKE<CopyToVaultDto>("copy_to_vault", { form, mode }, options),
 	/**
-	 *  Moves between vaults that started and did not finish; `clear` (a source vault id) forgets
-	 *  that one first.
+	 *  Moves between vaults that haven't finished; `clear` (a move id) forgets that one first (Keep
+	 *  both).
 	 */
 	pendingMoves: (clear: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PendingMoveDto[]>("pending_moves", { clear }, options),
-	/**  Whether this device may add hosts to a folder of a vault (the picker's greyed folders). */
-	checkWriteInto: (vaultId: string, path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("check_write_into", { vaultId, path }, options),
+	/**
+	 *  Every folder of a vault a copy or move could land in, each with why this device may not add
+	 *  hosts there (the picker's greyed folders); one call per vault.
+	 */
+	copyDestinations: (vaultId: string, extra: string[][], options?: InvokeOptions) => __TAURI_INVOKE<DestinationDto[]>("copy_destinations", { vaultId, extra }, options),
+	/**  Finish: removes an unfinished move's originals now, if its copy is safe (else says why). */
+	finishMove: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("finish_move", { id }, options),
 	getFolderSettings: (vaultId: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { vaultId, folder }, options),
 	saveFolderSettings: (vaultId: string, folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { vaultId, folder, form }, options),
 	listIdentities: (options?: InvokeOptions) => __TAURI_INVOKE<IdentitySummary[]>("list_identities", undefined, options),
@@ -647,12 +652,20 @@ export type CopyToVaultDto = {
 	still_used: string[],
 	/**  A move whose copy landed but whose originals stayed: why, naming both vaults. */
 	kept: string | null,
+	/**  A preview's "Encrypted for …", per folder written; empty into Personal. */
+	encrypted_for: EncryptedForDto[],
 	/**
-	 *  A preview's "Encrypted for …": the other people the copied secrets are sealed to, from the
-	 *  team's verified policy only (as the first-secret confirm). None: they can't be named from
-	 *  what is verified now (or the folders written differ). Empty: this person only.
+	 *  A preview of a team target: who the secrets would be sealed to, per folder (opaque). The
+	 *  copy or move sends it back, and is refused if it changed.
 	 */
-	encrypted_for: string[] | null,
+	readers_digest: string | null,
+	/**
+	 *  The change will wait in Ready to send (a team target, and it adds secrets or the vault has
+	 *  "Ask before sending" on).
+	 */
+	waits: boolean,
+	/**  A move into a team vault: the originals stay in the source until the copy is sent. */
+	deferred: boolean,
 };
 
 /**  What `copy_to_vault` copies or moves, from vault `from` into folder `target` of vault `to`. */
@@ -667,6 +680,11 @@ export type CopyToVaultForm = {
 	also_copy: string[],
 	to: string,
 	target: string[],
+	/**
+	 *  For a copy or move: the preview's `readers_digest` the person confirmed. When it no longer
+	 *  matches who would be sealed to, the write is refused (owner R3 review F3).
+	 */
+	readers_digest: string | null,
 };
 
 /**  What the UI opens for the pending link. */
@@ -689,6 +707,15 @@ target: string;
 via: string | null } | 
 /**  Nothing to open: "No host with this link in your vaults". */
 { type: "Notice"; message: string };
+
+/**
+ *  One folder a copy or move could land in, and why this device may not write there (None: it
+ *  may).
+ */
+export type DestinationDto = {
+	path: string[],
+	refused: string | null,
+};
 
 export type DeviceDto = {
 	id: string,
@@ -756,6 +783,16 @@ export type EditStarted = {
 	id: string,
 	/**  The file the edit saves to: the remote path with symlinks resolved. */
 	target: string,
+};
+
+/**
+ *  "Encrypted for …" for one folder written: the other people its secrets are sealed to, from the
+ *  team's verified policy only (as the first-secret confirm). None: they can't be named from what
+ *  is verified now. Empty: this person only.
+ */
+export type EncryptedForDto = {
+	folder: string[],
+	names: string[] | null,
 };
 
 export type EntryKindDto = { type: "File" } | { type: "Dir" } | 
@@ -1392,17 +1429,25 @@ export type ParentDto = {
 };
 
 /**
- *  A move between vaults that started and did not finish (the app quit or crashed between the
- *  copy and removing the originals, or removing them failed): offered at the next unlock so
- *  duplicates can be cleaned up. Device-local, ids and names only.
+ *  A move between vaults that hasn't finished (owner R3): its copy waits to be sent (into a team
+ *  vault the originals stay until then), or the app stopped before it could check the copy
+ *  (`change` None), or removing the originals failed (`stuck`). Device-local, ids and names only.
  */
 export type PendingMoveDto = {
+	/**  This move's id: Finish and Keep both name it. */
+	id: string,
 	from: string,
 	from_name: string,
 	to: string,
 	to_name: string,
 	hosts: string[],
 	folders: string[][],
+	/**  The hosts moved (not those copied along): Ready to send's row says it. */
+	moved: number,
+	/**  The target's change holding the copy, once written (opaque). */
+	change: string | null,
+	/**  Why removing the originals failed: the person decides (Finish, Keep both). */
+	stuck: string | null,
 };
 
 /**  Mirrors the core `PinSource`. */

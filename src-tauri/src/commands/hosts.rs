@@ -105,7 +105,13 @@ pub struct CopyToVaultForm {
     pub also_copy: Vec<String>,
     pub to: String,
     pub target: Vec<String>,
+    /// For a copy or move: the preview's `readers_digest` the person confirmed. When it no longer
+    /// matches who would be sealed to, the write is refused (owner R3 review F3).
+    pub readers_digest: Option<String>,
 }
+
+/// "Who can open these changed": a write whose readers differ from the confirmed preview's.
+pub const READERS_CHANGED: &str = "Who can open these changed. Review again.";
 
 /// Something a copy between vaults leaves out or changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -133,6 +139,23 @@ pub struct FolderReadersDto {
     pub people: Vec<String>,
 }
 
+/// "Encrypted for …" for one folder written: the other people its secrets are sealed to, from the
+/// team's verified policy only (as the first-secret confirm). None: they can't be named from what
+/// is verified now. Empty: this person only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct EncryptedForDto {
+    pub folder: Vec<String>,
+    pub names: Option<Vec<String>>,
+}
+
+/// One folder a copy or move could land in, and why this device may not write there (None: it
+/// may).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct DestinationDto {
+    pub path: Vec<String>,
+    pub refused: Option<String>,
+}
+
 /// A copy or move between vaults, or its preview: counts and labels only, never a value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct CopyToVaultDto {
@@ -150,10 +173,16 @@ pub struct CopyToVaultDto {
     pub still_used: Vec<String>,
     /// A move whose copy landed but whose originals stayed: why, naming both vaults.
     pub kept: Option<String>,
-    /// A preview's "Encrypted for …": the other people the copied secrets are sealed to, from the
-    /// team's verified policy only (as the first-secret confirm). None: they can't be named from
-    /// what is verified now (or the folders written differ). Empty: this person only.
-    pub encrypted_for: Option<Vec<String>>,
+    /// A preview's "Encrypted for …", per folder written; empty into Personal.
+    pub encrypted_for: Vec<EncryptedForDto>,
+    /// A preview of a team target: who the secrets would be sealed to, per folder (opaque). The
+    /// copy or move sends it back, and is refused if it changed.
+    pub readers_digest: Option<String>,
+    /// The change will wait in Ready to send (a team target, and it adds secrets or the vault has
+    /// "Ask before sending" on).
+    pub waits: bool,
+    /// A move into a team vault: the originals stay in the source until the copy is sent.
+    pub deferred: bool,
 }
 
 impl CopyToVaultDto {
@@ -203,42 +232,92 @@ impl CopyToVaultDto {
                 .collect(),
             still_used,
             kept,
-            encrypted_for: None,
+            encrypted_for: vec![],
+            readers_digest: None,
+            waits: false,
+            deferred: false,
         }
     }
 }
 
-/// The confirm's "Encrypted for …" for a copy into `to` (see `CopyToVaultDto::encrypted_for`).
+/// The confirm's "Encrypted for …" for a copy into `to`, per folder written (see
+/// `CopyToVaultDto::encrypted_for`); none into Personal.
 fn encrypted_for(
     to: &crate::state::OpenVault,
     signer: &dyn hopkeel_core::change::Signer,
     s: &hopkeel_core::vault::CopySummary,
-) -> Option<Vec<String>> {
+) -> Vec<EncryptedForDto> {
     if !to.vault.is_team() {
-        return Some(vec![]);
+        return vec![];
     }
-    let trust = to.trust.as_ref()?;
-    let mut names = s.readers.iter().map(|(f, _)| {
-        let area = format!("{}/", f.segments().join("/"));
-        hopkeel_core::sync::outbox::secret_readers(&to.vault, trust, signer, Some(&area))
-    });
-    let first = names.next().unwrap_or_else(|| {
-        hopkeel_core::sync::outbox::secret_readers(&to.vault, trust, signer, None)
-    })?;
-    names.all(|n| n.as_ref() == Some(&first)).then_some(first)
+    s.readers
+        .iter()
+        .map(|(f, _)| EncryptedForDto {
+            folder: f.segments().to_vec(),
+            names: to.trust.as_ref().and_then(|trust| {
+                hopkeel_core::sync::outbox::secret_readers(
+                    &to.vault,
+                    trust,
+                    signer,
+                    Some(&area_of(f)),
+                )
+            }),
+        })
+        .collect()
 }
 
-/// A move between vaults that started and did not finish (the app quit or crashed between the
-/// copy and removing the originals, or removing them failed): offered at the next unlock so
-/// duplicates can be cleaned up. Device-local, ids and names only.
+/// A folder as a policy area: "prod/db/".
+fn area_of(f: &hopkeel_core::model::FolderPath) -> String {
+    format!("{}/", f.segments().join("/"))
+}
+
+/// Who the secrets of a copy into team vault `to` are sealed to, per folder written, as one
+/// opaque string; None into Personal.
+fn readers_digest(
+    to: &Vault,
+    signer: &dyn hopkeel_core::change::Signer,
+    s: &hopkeel_core::vault::CopySummary,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if !to.is_team() {
+        return None;
+    }
+    let mut h = Sha256::new();
+    for (f, _) in &s.readers {
+        h.update(area_of(f).as_bytes());
+        for id in hopkeel_core::sync::outbox::sealing_readers(to, signer, Some(&area_of(f))) {
+            h.update(b" ");
+            h.update(id.to_string().as_bytes());
+        }
+        h.update(b"\n");
+    }
+    Some(
+        h.finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    )
+}
+
+/// A move between vaults that hasn't finished (owner R3): its copy waits to be sent (into a team
+/// vault the originals stay until then), or the app stopped before it could check the copy
+/// (`change` None), or removing the originals failed (`stuck`). Device-local, ids and names only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PendingMoveDto {
+    /// This move's id: Finish and Keep both name it.
+    pub id: String,
     pub from: String,
     pub from_name: String,
     pub to: String,
     pub to_name: String,
     pub hosts: Vec<String>,
     pub folders: Vec<Vec<String>>,
+    /// The hosts moved (not those copied along): Ready to send's row says it.
+    pub moved: u32,
+    /// The target's change holding the copy, once written (opaque).
+    pub change: Option<String>,
+    /// Why removing the originals failed: the person decides (Finish, Keep both).
+    pub stuck: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -1131,47 +1210,95 @@ impl AppState {
                 also: &also,
                 held: &held,
             };
+            let moving = matches!(mode, CopyMode::PreviewMove | CopyMode::Move);
+            // A move that would be refused says so now, before anything is written.
+            let still = if moving {
+                a.vault.may_move_out(&sel)?
+            } else {
+                vec![]
+            };
+            let plan = a.vault.plan_copy(&b.vault, &sel, &target, &u.keys)?;
+            let digest = readers_digest(&b.vault, &*u.keys, plan.summary());
+            let team = b.vault.is_team();
+            let waits = team && (plan.summary().secrets > 0 || b.vault.hold_all());
             if let CopyMode::PreviewCopy | CopyMode::PreviewMove = mode {
-                // A move that would be refused says so now, before the confirm.
-                let still = match mode {
-                    CopyMode::PreviewMove => a.vault.may_move_out(&sel)?,
-                    _ => vec![],
-                };
-                let plan = a.vault.plan_copy(&b.vault, &sel, &target, &u.keys)?;
-                let names = encrypted_for(b, &*u.keys, plan.summary());
                 return Ok(CopyToVaultDto {
-                    encrypted_for: names,
+                    encrypted_for: encrypted_for(b, &*u.keys, plan.summary()),
+                    readers_digest: digest,
+                    waits,
+                    deferred: team && moving,
                     ..CopyToVaultDto::new(plan.summary().clone(), still, None)
                 });
             }
-            let marker = (mode == CopyMode::Move).then(|| PendingMoveDto {
+            if form.readers_digest.is_some() && form.readers_digest != digest {
+                return Err(AppError::new("Conflict", READERS_CHANGED));
+            }
+            // It holds the decrypted secrets: dropped now; the copy plans again under this lock.
+            drop(plan);
+            let (from_name, to_name) = (a.vault.name().to_owned(), b.vault.name().to_owned());
+            let mut marker = moving.then(|| PendingMoveDto {
+                id: EntityId::new().to_string(),
                 from: form.from.clone(),
-                from_name: a.vault.name().to_owned(),
+                from_name,
                 to: form.to.clone(),
-                to_name: b.vault.name().to_owned(),
+                to_name: to_name.clone(),
                 hosts: form.hosts.clone(),
                 folders: form.folders.clone(),
+                moved: 0,
+                change: None,
+                stuck: None,
             });
+            // Written before the copy: a crash after it leaves a trace (offered at unlock).
             if let Some(m) = &marker {
-                self.write_pending_move(fid, m)?;
+                self.put_move(fid, m)?;
             }
+            let forget = |m: &Option<PendingMoveDto>| {
+                if let Some(m) = m {
+                    self.drop_move(fid, &m.id);
+                }
+            };
             let Some((a, b)) = u.vaults.pair_mut(fid, tid) else {
+                forget(&marker);
                 return Err(AppError::invalid("unknown vault"));
             };
-            let res = hopkeel_core::vault::copy_between(
-                a,
-                b,
-                &sel,
-                &target,
-                &u.keys,
-                mode == CopyMode::Move,
-            );
-            // Kept while duplicates may exist: the copy landed and the originals stayed.
-            if marker.is_some() && !matches!(&res, Ok(o) if o.kept.is_some()) {
-                self.clear_pending_move(fid);
+            let o = match hopkeel_core::vault::copy_between(a, b, &sel, &target, &u.keys, false) {
+                Ok(o) => o,
+                Err(e) => {
+                    forget(&marker);
+                    return Err(e.into());
+                }
+            };
+            let change = b.store().and_then(|st| st.head().ok().flatten());
+            let mut dto = CopyToVaultDto {
+                waits,
+                ..CopyToVaultDto::new(o.summary, still, None)
+            };
+            let Some(m) = marker.as_mut() else {
+                return Ok(dto);
+            };
+            m.change = change.map(|c| c.0);
+            m.moved = dto
+                .hosts
+                .saturating_sub(u32::try_from(also.len()).unwrap_or(u32::MAX));
+            if team {
+                // Into a team vault the originals stay until the copy has gone out
+                // (`settle_moves`); a Discard of it leaves them where they are. A marker that
+                // can't be updated reads as unfinished at the next unlock.
+                let _ = self.put_move(fid, m);
+                dto.deferred = true;
+                return Ok(dto);
             }
-            let o = res?;
-            Ok(CopyToVaultDto::new(o.summary, o.still_used, o.kept))
+            // Into Personal the copy is safe at once: the originals go now.
+            let _ = self.put_move(fid, m);
+            dto.kept = match self.remove_originals(u, fid, m, &sessions) {
+                super::moves::Removed::Done => None,
+                super::moves::Removed::Stuck(why) => Some(why),
+                super::moves::Removed::Later => Some(format!(
+                    "Copied to {to_name}; the originals are still in {}.",
+                    m.from_name
+                )),
+            };
+            Ok(dto)
         })?;
         if let CopyMode::Copy | CopyMode::Move = mode {
             self.prune_tunnel_runs();
@@ -1179,52 +1306,36 @@ impl AppState {
         Ok(out)
     }
 
-    /// Written before a move's first change, so a crash between the copy and the removal leaves
-    /// a trace; one per source vault, atomic (temp file, then rename).
-    fn write_pending_move(&self, from: EntityId, m: &PendingMoveDto) -> Result<()> {
-        let body = toml::to_string(m).map_err(|e| AppError::new("Internal", e.to_string()))?;
-        let path = pending_move_path(&self.paths.trust, from);
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::create_dir_all(&self.paths.trust)
-            .and_then(|()| std::fs::write(&tmp, body))
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|e| AppError::new("Internal", format!("cannot note the move: {e}")))
-    }
-
-    fn clear_pending_move(&self, from: EntityId) {
-        // Best effort: a stale marker only offers a check that finds nothing to do.
-        let _ = std::fs::remove_file(pending_move_path(&self.paths.trust, from));
-    }
-
-    /// The moves out of each open vault that started and did not finish (offered at unlock);
-    /// `clear` forgets the one out of that vault first. Only while unlocked.
-    pub fn pending_moves(&self, clear: Option<String>) -> Result<Vec<PendingMoveDto>> {
-        let clear = clear.as_deref().map(parse_id).transpose()?;
-        self.with(|u| {
-            if let Some(v) = clear {
-                self.clear_pending_move(v);
-            }
-            Ok(u.vaults
-                .iter()
-                .filter_map(|o| {
-                    let t =
-                        std::fs::read_to_string(pending_move_path(&self.paths.trust, o.vault.id()))
-                            .ok()?;
-                    toml::from_str::<PendingMoveDto>(&t).ok()
-                })
-                .collect())
-        })
-    }
-
-    /// Whether this device may add hosts at `path` in vault `vault_id`, as that vault's peers
-    /// would judge it (see `Vault::may_write_into`): the folder picker greys out a folder this
-    /// refuses, with the reason. Nothing is written.
-    pub fn check_write_into(&self, vault_id: String, path: Vec<String>) -> Result<()> {
+    /// Every folder of vault `vault_id` a copy or move could land in (the top level, every folder
+    /// it holds, and `extra`: folders that exist only in the Hosts tab), each with why this
+    /// device may not add hosts there, as that vault's peers would judge it (see
+    /// `Vault::may_write_into`). One call per vault for the picker; nothing is written.
+    pub fn copy_destinations(
+        &self,
+        vault_id: String,
+        extra: Vec<Vec<String>>,
+    ) -> Result<Vec<DestinationDto>> {
         let vid = parse_id(&vault_id)?;
-        let f = folder(path)?;
+        if extra.len() > COPY_MAX_ITEMS {
+            return Err(AppError::invalid("too many folders"));
+        }
+        let extra = extra.into_iter().map(folder).collect::<Result<Vec<_>>>()?;
         self.with(|u| {
             let v = u.vaults.vault(vid).map_err(|_| self.vault_missing(vid))?;
-            Ok(v.may_write_into(&f)?)
+            let mut all: std::collections::BTreeSet<hopkeel_core::model::FolderPath> =
+                v.folder_paths().into_iter().collect();
+            all.extend(extra);
+            let root = folder(vec![])?;
+            Ok(std::iter::once(root)
+                .chain(all)
+                .map(|f| DestinationDto {
+                    path: f.segments().to_vec(),
+                    refused: v
+                        .may_write_into(&f)
+                        .err()
+                        .map(|e| AppError::from(e).message),
+                })
+                .collect())
         })
     }
 
@@ -1642,7 +1753,7 @@ pub(crate) fn pending_move_path(trust: &std::path::Path, from: EntityId) -> std:
 /// What uses the vaults' identities from outside them, so a move keeps those: a team vault's sync
 /// sign-in (device-local registry), and the hosts with a running session. Hopkeel never loads a
 /// key into the ssh agent, so there is nothing to find there.
-fn held_outside(
+pub(super) fn held_outside(
     s: &AppState,
     u: &crate::state::Unlocked,
     sessions: &[EntityId],
@@ -1682,8 +1793,8 @@ pub async fn copy_to_vault(
     blocking(state.inner(), move |s| s.copy_to_vault(form, mode)).await
 }
 
-/// Moves between vaults that started and did not finish; `clear` (a source vault id) forgets
-/// that one first.
+/// Moves between vaults that haven't finished; `clear` (a move id) forgets that one first (Keep
+/// both).
 #[tauri::command]
 #[specta::specta]
 pub async fn pending_moves(
@@ -1693,15 +1804,23 @@ pub async fn pending_moves(
     blocking(state.inner(), move |s| s.pending_moves(clear)).await
 }
 
-/// Whether this device may add hosts to a folder of a vault (the picker's greyed folders).
+/// Every folder of a vault a copy or move could land in, each with why this device may not add
+/// hosts there (the picker's greyed folders); one call per vault.
 #[tauri::command]
 #[specta::specta]
-pub async fn check_write_into(
+pub async fn copy_destinations(
     state: State<'_, Arc<AppState>>,
     vault_id: String,
-    path: Vec<String>,
-) -> Result<()> {
-    blocking(state.inner(), move |s| s.check_write_into(vault_id, path)).await
+    extra: Vec<Vec<String>>,
+) -> Result<Vec<DestinationDto>> {
+    blocking(state.inner(), move |s| s.copy_destinations(vault_id, extra)).await
+}
+
+/// Finish: removes an unfinished move's originals now, if its copy is safe (else says why).
+#[tauri::command]
+#[specta::specta]
+pub async fn finish_move(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.finish_move(&id)).await
 }
 
 #[tauri::command]
@@ -1806,7 +1925,244 @@ mod tests {
             also_copy: vec![],
             to: to.into(),
             target: v(target),
+            readers_digest: None,
         }
+    }
+
+    /// Runs a sync round of `vault` now.
+    async fn sync_now(s: &Arc<AppState>, vault: &str) {
+        use crate::commands::vaults::tests::emitter;
+        crate::sync_service::round(
+            s,
+            emitter(),
+            parse_id(vault).unwrap(),
+            crate::sync_service::Op::SyncNow,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The labels of `vault`'s hosts.
+    fn labels_in(s: &AppState, vault: &str) -> Vec<String> {
+        s.list_hosts()
+            .unwrap()
+            .into_iter()
+            .filter(|h| h.vault_id == vault)
+            .map(|h| h.label)
+            .collect()
+    }
+
+    /// Owner R3 review F1: a move into a team vault copies now and removes the originals only once
+    /// the copy has gone out. Ready to send says so; Send then removes them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_into_a_team_vault_removes_the_originals_once_sent() {
+        use crate::commands::vaults::tests::emitter;
+        let (_d, s, _, tid) = personal_and_team().await;
+        let p = pv(&s);
+        sync_now(&s, &tid).await;
+        let pre = s
+            .copy_to_vault(
+                cf(&p, &[], &[&["prod"]], &tid, &["aria"]),
+                CopyMode::PreviewMove,
+            )
+            .unwrap();
+        assert!(pre.deferred && pre.waits, "{pre:?}");
+        let done = s
+            .copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &["aria"]), CopyMode::Move)
+            .unwrap();
+        assert!(done.deferred && done.kept.is_none(), "{done:?}");
+        // Both: the originals stay in Personal until the copy is sent.
+        assert_eq!(labels_in(&s, &p), ["gpu-1"]);
+        assert_eq!(labels_in(&s, &tid), ["gpu-1"]);
+        let moves = s.pending_moves(None).unwrap();
+        assert_eq!(moves.len(), 1);
+        assert!(moves[0].change.is_some() && moves[0].stuck.is_none());
+        // A round of either vault doesn't remove them while the copy waits.
+        sync_now(&s, &tid).await;
+        assert_eq!(labels_in(&s, &p), ["gpu-1"]);
+        let rows = s.ready_to_send(&tid).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].text,
+            "Move: 1 host from personal (originals removed once sent)"
+        );
+        // Send: the copy goes out, and the originals go.
+        s.send_changes(emitter(), &tid, &rows[0].id).await.unwrap();
+        assert_eq!(labels_in(&s, &p), Vec::<String>::new());
+        assert_eq!(labels_in(&s, &tid), ["gpu-1"]);
+        assert_eq!(s.pending_moves(None).unwrap(), vec![]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_discarded_move_keeps_the_originals() {
+        let (_d, s, _, tid) = personal_and_team().await;
+        let p = pv(&s);
+        sync_now(&s, &tid).await;
+        s.copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &["aria"]), CopyMode::Move)
+            .unwrap();
+        let rows = s.ready_to_send(&tid).unwrap();
+        s.discard_waiting(&tid, &rows[0].id).unwrap();
+        assert_eq!(
+            labels_in(&s, &p),
+            ["gpu-1"],
+            "the originals were never touched"
+        );
+        assert_eq!(labels_in(&s, &tid), Vec::<String>::new());
+        assert_eq!(s.pending_moves(None).unwrap(), vec![]);
+        // Later rounds leave them be.
+        sync_now(&s, &tid).await;
+        assert_eq!(labels_in(&s, &p), ["gpu-1"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_team_to_team_move_keeps_the_originals_until_the_copy_is_sent() {
+        use crate::commands::vaults::tests::{bare, emitter, form};
+        let (_d, s, _, a) = personal_and_team().await;
+        let (_rb, url_b) = bare();
+        let b = s
+            .create_team_vault(emitter(), "Infra".into(), form(&url_b))
+            .await
+            .unwrap()
+            .id;
+        let p = pv(&s);
+        sync_now(&s, &a).await;
+        sync_now(&s, &b).await;
+        // gpu-1 lands in team A (sent), then moves from A to B.
+        s.copy_to_vault(cf(&p, &[], &[&["prod"]], &a, &[]), CopyMode::Copy)
+            .unwrap();
+        let rows = s.ready_to_send(&a).unwrap();
+        let last = rows.last().unwrap().id.clone();
+        s.send_changes(emitter(), &a, &last).await.unwrap();
+        s.copy_to_vault(cf(&a, &[], &[&["prod"]], &b, &[]), CopyMode::Move)
+            .unwrap();
+        // A's round doesn't send a removal: A still holds gpu-1 while B's copy waits.
+        sync_now(&s, &a).await;
+        assert_eq!(labels_in(&s, &a), ["gpu-1"]);
+        assert!(s.ready_to_send(&a).unwrap().is_empty());
+        let rows = s.ready_to_send(&b).unwrap();
+        assert_eq!(
+            rows[0].text,
+            "Move: 1 host from ARIA (originals removed once sent)"
+        );
+        s.send_changes(emitter(), &b, &rows[0].id).await.unwrap();
+        // B's copy is out: A's originals go, through A's own rules, and A's next round sends it.
+        assert_eq!(labels_in(&s, &a), Vec::<String>::new());
+        assert_eq!(labels_in(&s, &b), ["gpu-1"]);
+        sync_now(&s, &a).await;
+        assert_eq!(s.pending_moves(None).unwrap(), vec![]);
+    }
+
+    /// A crash between the copy going out and removing the originals: the next unlock finishes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_whose_copy_went_out_before_a_crash_finishes_at_next_unlock() {
+        use crate::commands::vaults::tests::emitter;
+        let (_d, s, _, tid) = personal_and_team().await;
+        let p = pv(&s);
+        sync_now(&s, &tid).await;
+        s.copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &["aria"]), CopyMode::Move)
+            .unwrap();
+        // The marker is out of sight while the copy is sent, as if the app stopped right after.
+        let marker = pending_move_path(&s.paths.trust, parse_id(&p).unwrap());
+        let kept = std::fs::read(&marker).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        let rows = s.ready_to_send(&tid).unwrap();
+        s.send_changes(emitter(), &tid, &rows[0].id).await.unwrap();
+        std::fs::write(&marker, kept).unwrap();
+        assert_eq!(labels_in(&s, &p), ["gpu-1"]);
+        s.lock().await.unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        assert_eq!(labels_in(&s, &p), Vec::<String>::new());
+        assert_eq!(s.pending_moves(None).unwrap(), vec![]);
+    }
+
+    /// Owner R3 review F3: the names shown are bound to who gets sealed to.
+    #[tokio::test]
+    async fn a_copy_whose_readers_changed_since_the_preview_is_refused() {
+        let (_d, s, _, tid) = personal_and_team().await;
+        let p = pv(&s);
+        let preview = || {
+            s.copy_to_vault(
+                cf(&p, &[], &[&["prod"]], &tid, &["aria"]),
+                CopyMode::PreviewCopy,
+            )
+            .unwrap()
+            .readers_digest
+        };
+        let seen = preview();
+        assert!(seen.is_some());
+        // Someone new can open everything in the vault (an admin) after the confirm was shown.
+        let kd = tempfile::tempdir().unwrap();
+        let (ben, _) = KeyStore::create_with_work_factor(
+            kd.path(),
+            &secrecy::SecretString::from("p"),
+            "ben",
+            1,
+        )
+        .unwrap();
+        use hopkeel_core::change::Signer;
+        let member = hopkeel_core::policy::Member {
+            id: ben.person(),
+            slug: "ben".into(),
+            name: "Ben".into(),
+            role: hopkeel_core::policy::Role::Admin,
+            recovery: ben.recovery_recipient().to_string(),
+            devices: vec![hopkeel_core::policy::Device {
+                id: ben.device(),
+                name: "ben".into(),
+                age: ben.age_recipient().to_string(),
+                ssh: ben.public_key().to_openssh().unwrap(),
+                added: 1,
+                added_by: None,
+            }],
+        };
+        let t = parse_id(&tid).unwrap();
+        s.with(|u| {
+            u.vaults.vault_mut(t)?.put_members(&member)?;
+            Ok(())
+        })
+        .unwrap();
+        let mut f = cf(&p, &[], &[&["prod"]], &tid, &["aria"]);
+        f.readers_digest = seen.clone();
+        let e = s.copy_to_vault(f, CopyMode::Copy).unwrap_err();
+        assert_eq!(
+            (e.kind.as_str(), e.message.as_str()),
+            ("Conflict", READERS_CHANGED)
+        );
+        assert_eq!(labels_in(&s, &tid), Vec::<String>::new(), "nothing written");
+        // Reviewed again: the new answer goes through.
+        let now = preview();
+        assert_ne!(now, seen);
+        let mut f = cf(&p, &[], &[&["prod"]], &tid, &["aria"]);
+        f.readers_digest = now;
+        s.copy_to_vault(f, CopyMode::Copy).unwrap();
+        assert_eq!(labels_in(&s, &tid), ["gpu-1"]);
+    }
+
+    /// Owner R3 review F6: the preview says whether the change will wait in Ready to send.
+    #[tokio::test]
+    async fn the_preview_says_when_the_change_will_wait() {
+        let (_d, s, _, tid) = personal_and_team().await;
+        let p = pv(&s);
+        let plain = s.save_host(host_form("plain").in_vault(&s)).unwrap();
+        let waits = |h: &str| {
+            s.copy_to_vault(cf(&p, &[h], &[], &tid, &[]), CopyMode::PreviewCopy)
+                .unwrap()
+                .waits
+        };
+        assert!(waits_secret(&s, &p, &tid));
+        assert!(!waits(&plain), "no secret, Ask before sending off");
+        s.set_send_review(&tid, true).unwrap();
+        assert!(waits(&plain), "Ask before sending on");
+        let back = s
+            .copy_to_vault(cf(&tid, &[], &[], &p, &[]), CopyMode::PreviewCopy)
+            .map(|d| d.waits);
+        assert!(!matches!(back, Ok(true)), "Personal never waits");
+    }
+
+    fn waits_secret(s: &AppState, p: &str, tid: &str) -> bool {
+        s.copy_to_vault(cf(p, &[], &[&["prod"]], tid, &[]), CopyMode::PreviewCopy)
+            .unwrap()
+            .waits
     }
 
     #[tokio::test]
@@ -1833,16 +2189,18 @@ mod tests {
         assert_eq!((done.hosts, done.secrets, &done.kept), (1, 1, &None));
         let json = serde_json::to_string(&done).unwrap();
         assert!(!json.contains("pr0xy"), "{json}");
-        let hosts = s.list_hosts().unwrap();
+        let hosts: Vec<_> = s
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .filter(|h| h.vault_id == tid)
+            .collect();
         assert_eq!(hosts.len(), 1);
-        assert_eq!(hosts[0].vault_id, tid);
         assert_eq!(hosts[0].folder, ["aria", "prod"]);
         assert_ne!(hosts[0].id, id, "a new id in the team vault");
-        assert_eq!(
-            s.pending_moves(None).unwrap(),
-            vec![],
-            "a finished move leaves no marker"
-        );
+        // Into a team vault the originals wait for the copy to be sent (see the test below).
+        assert!(done.deferred);
+        assert_eq!(s.pending_moves(None).unwrap().len(), 1);
         // The team vault syncs after (its local-change round).
         let tvid = parse_id(&tid).unwrap();
         let changed = s.with(|u| Ok(u.vaults.take_changed())).unwrap();
@@ -1874,18 +2232,23 @@ mod tests {
             .unwrap()
             .encrypted_for
         };
-        assert_eq!(run(), Some(vec![]));
+        // Per folder written (owner R3 review F5).
+        let only_me = vec![EncryptedForDto {
+            folder: vec!["aria".into(), "prod".into()],
+            names: Some(vec![]),
+        }];
+        assert_eq!(run(), only_me);
         round(&s, emitter(), parse_id(&tid).unwrap(), Op::SyncNow)
             .await
             .unwrap();
         // The creator is the only admin: no one else is named.
-        assert_eq!(run(), Some(vec![]));
+        assert_eq!(run(), only_me);
         s.copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &["aria"]), CopyMode::Copy)
             .unwrap();
         let back = s
             .copy_to_vault(cf(&tid, &[], &[&["aria"]], &p, &[]), CopyMode::PreviewCopy)
             .unwrap();
-        assert_eq!(back.encrypted_for, Some(vec![]));
+        assert_eq!(back.encrypted_for, vec![], "into Personal: no one to name");
     }
 
     #[tokio::test]
@@ -1922,36 +2285,64 @@ mod tests {
         let pre = s.copy_to_vault(with, CopyMode::PreviewCopy).unwrap();
         assert!(pre.not_copied.is_empty(), "{:?}", pre.not_copied);
         assert_eq!(pre.hosts, 2);
+        // The move itself is refused the same way, before the target is touched (review F10).
+        let e = s
+            .copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &[]), CopyMode::Move)
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        assert_eq!(labels_in(&s, &tid), Vec::<String>::new());
+        assert_eq!(s.pending_moves(None).unwrap(), vec![]);
     }
 
+    /// Owner R3 review F2: a move whose removal failed waits for the person: Finish once it can,
+    /// or Keep both. Into Personal the removal is at once (team -> Personal).
     #[cfg(unix)]
     #[tokio::test]
-    async fn an_unfinished_move_is_remembered_until_cleared() {
+    async fn an_unfinished_move_waits_for_finish_or_keep_both() {
         use std::os::unix::fs::PermissionsExt;
         let (_d, s, _, tid) = personal_and_team().await;
         let p = pv(&s);
-        let locked = s.paths.vault.join("hosts").join("prod");
+        s.copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &["aria"]), CopyMode::Copy)
+            .unwrap();
+        let root = s
+            .with(|u| Ok(u.vaults.get(parse_id(&tid).unwrap()).unwrap().path.clone()))
+            .unwrap();
+        let locked = root.join("hosts").join("aria").join("prod");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::write(locked.join("probe"), b"").is_ok() {
             return; // root: permissions are not enforced
         }
-        let r = s.copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &[]), CopyMode::Move);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let r = s.copy_to_vault(cf(&tid, &[], &[&["aria"]], &p, &["back"]), CopyMode::Move);
         let kept = r.unwrap().kept.unwrap();
         assert!(kept.contains("the originals are still in"), "{kept}");
         let ms = s.pending_moves(None).unwrap();
         assert_eq!(ms.len(), 1);
-        let m = &ms[0];
-        assert_eq!((m.from.as_str(), m.to.as_str()), (p.as_str(), tid.as_str()));
-        assert_eq!(m.folders, [["prod"]]);
-        // One marker per source vault, beside its trust file.
-        assert!(pending_move_path(&s.paths.trust, parse_id(&p).unwrap()).exists());
+        let m = ms[0].clone();
+        assert_eq!((m.from.as_str(), m.to.as_str()), (tid.as_str(), p.as_str()));
+        assert!(m.stuck.is_some() && m.change.is_some());
+        // Finish while it still can't: refused with why, and kept.
+        assert_eq!(s.finish_move(&m.id).unwrap_err().kind, "Conflict");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         // Only while unlocked.
         s.lock().await.unwrap();
         assert_eq!(s.pending_moves(None).unwrap_err().kind, "Locked");
         s.unlock("correct horse battery".into()).unwrap();
-        assert_eq!(s.pending_moves(Some(p.clone())).unwrap(), vec![]);
-        assert!(!pending_move_path(&s.paths.trust, parse_id(&p).unwrap()).exists());
+        s.finish_move(&m.id).unwrap();
+        assert_eq!(labels_in(&s, &tid), Vec::<String>::new());
+        assert_eq!(s.pending_moves(None).unwrap(), vec![]);
+
+        // A move the app stopped before checking (no change noted): Finish says why; Keep both.
+        let t = parse_id(&tid).unwrap();
+        let unknown = PendingMoveDto {
+            id: "m1".into(),
+            change: None,
+            stuck: None,
+            ..m
+        };
+        s.put_move(t, &unknown).unwrap();
+        assert_eq!(s.finish_move("m1").unwrap_err().kind, "InvalidInput");
+        assert_eq!(s.pending_moves(Some("m1".into())).unwrap(), vec![]);
+        assert!(!pending_move_path(&s.paths.trust, t).exists());
     }
 
     #[tokio::test]
@@ -1959,14 +2350,18 @@ mod tests {
         let (_d, s, _, tid) = personal_and_team().await;
         let t = parse_id(&tid).unwrap();
         let m = PendingMoveDto {
+            id: "m1".into(),
             from: tid.clone(),
             from_name: "ARIA".into(),
             to: pv(&s),
             to_name: "Personal".into(),
             hosts: vec![],
             folders: vec![vec!["x".into()]],
+            moved: 0,
+            change: None,
+            stuck: None,
         };
-        s.write_pending_move(t, &m).unwrap();
+        s.put_move(t, &m).unwrap();
         assert_eq!(s.pending_moves(None).unwrap(), vec![m]);
         s.remove_vault(tid).unwrap();
         assert!(!pending_move_path(&s.paths.trust, t).exists());
@@ -2019,17 +2414,35 @@ mod tests {
             .any(|i| i.id == ident && i.vault_id == p));
     }
 
+    /// Owner R3 review F8: every folder of a vault (empty ones too, and the tab's own), judged in
+    /// one call.
     #[tokio::test]
-    async fn check_write_into_answers_for_the_picker() {
+    async fn copy_destinations_lists_every_folder_with_why() {
         let (_d, s, _, tid) = personal_and_team().await;
-        // This person administers the team vault and owns the personal one.
-        s.check_write_into(tid.clone(), vec!["aria".into()])
+        let p = pv(&s);
+        // A folder with settings only, no host.
+        s.save_folder_settings(
+            p.clone(),
+            vec!["empty".into()],
+            FolderSettingsForm::default(),
+        )
+        .unwrap();
+        let ds = s
+            .copy_destinations(p.clone(), vec![vec!["new".into()]])
             .unwrap();
-        s.check_write_into(pv(&s), vec![]).unwrap();
-        let bad = s.check_write_into(tid, vec!["..".into()]).unwrap_err();
+        let paths: Vec<String> = ds.iter().map(|d| d.path.join("/")).collect();
+        assert_eq!(paths, ["", "empty", "new", "prod"]);
+        assert!(ds.iter().all(|d| d.refused.is_none()));
+        // This person administers the team vault.
+        assert!(s.copy_destinations(tid.clone(), vec![]).unwrap()[0]
+            .refused
+            .is_none());
+        let bad = s
+            .copy_destinations(tid, vec![vec!["..".into()]])
+            .unwrap_err();
         assert_eq!(bad.kind, "InvalidInput");
         let unknown = s
-            .check_write_into(EntityId::new().to_string(), vec![])
+            .copy_destinations(EntityId::new().to_string(), vec![])
             .unwrap_err();
         assert_eq!(unknown.kind, "InvalidInput");
     }
@@ -2073,7 +2486,7 @@ mod tests {
             );
         }
         assert_eq!(
-            s.check_write_into(tid.clone(), vec![]).unwrap_err().kind,
+            s.copy_destinations(tid.clone(), vec![]).unwrap_err().kind,
             "Busy"
         );
         s.with(|u| u.vaults.put_back(held.0, held.1)).unwrap();

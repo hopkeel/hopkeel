@@ -1,0 +1,336 @@
+//! Moves between vaults (owner R3, review F1/F2): never lose data. A move first copies; the
+//! originals are removed only once the copy is safe. Into Personal that is at once. Into a team
+//! vault it is once the copy's change has gone out: until then the originals stay, and a Discard
+//! of that change leaves them where they were. A device-local marker per move (beside the source
+//! vault's trust file; ids and names only) keeps track, and is settled after every sync round, at
+//! unlock and after a Discard. A move that can't be judged, or whose removal failed, waits for
+//! the person: Finish or Keep both.
+use std::path::Path;
+
+use hopkeel_core::model::{EntityId, FolderPath};
+use hopkeel_core::store::ChangeId;
+use hopkeel_core::sync::INCOMING;
+use serde::{Deserialize, Serialize};
+
+use super::hosts::{pending_move_path, PendingMoveDto};
+use crate::error::{AppError, Result};
+use crate::state::{AppState, Unlocked};
+
+/// The markers of moves out of one vault.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct MoveFile {
+    #[serde(default)]
+    moves: Vec<PendingMoveDto>,
+}
+
+/// A marker written before the list form (owner-fixes-2): one move, nothing known of its copy.
+#[derive(Deserialize)]
+struct OldMove {
+    from: String,
+    from_name: String,
+    to: String,
+    to_name: String,
+    hosts: Vec<String>,
+    folders: Vec<Vec<String>>,
+}
+
+/// The moves out of vault `from` that haven't finished. A marker of the older form reads as one
+/// move, named by its source, whose copy Hopkeel can't check (the person settles it).
+pub(crate) fn load_moves(trust: &Path, from: EntityId) -> Vec<PendingMoveDto> {
+    let Ok(t) = std::fs::read_to_string(pending_move_path(trust, from)) else {
+        return vec![];
+    };
+    if let Ok(f) = toml::from_str::<MoveFile>(&t) {
+        if !f.moves.is_empty() {
+            return f.moves;
+        }
+    }
+    toml::from_str::<OldMove>(&t)
+        .map(|m| {
+            vec![PendingMoveDto {
+                id: m.from.clone(),
+                from: m.from,
+                from_name: m.from_name,
+                to: m.to,
+                to_name: m.to_name,
+                hosts: m.hosts,
+                folders: m.folders,
+                moved: 0,
+                change: None,
+                stuck: None,
+            }]
+        })
+        .unwrap_or_default()
+}
+
+/// Writes the moves out of `from` (none: the file goes); atomic (temp file, then rename).
+fn save_moves(trust: &Path, from: EntityId, moves: &[PendingMoveDto]) -> Result<()> {
+    let path = pending_move_path(trust, from);
+    if moves.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(AppError::new(
+                "Internal",
+                format!("cannot forget the move: {e}"),
+            )),
+            _ => Ok(()),
+        };
+    }
+    let body = toml::to_string(&MoveFile {
+        moves: moves.to_vec(),
+    })
+    .map_err(|e| AppError::new("Internal", e.to_string()))?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::create_dir_all(trust)
+        .and_then(|()| std::fs::write(&tmp, body))
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| AppError::new("Internal", format!("cannot note the move: {e}")))
+}
+
+/// Where a move's copy stands in its target vault.
+#[derive(Debug, PartialEq, Eq)]
+enum Copy {
+    /// Safe: in Personal, or gone out from a team vault. The originals may go.
+    Out,
+    /// Waiting to be sent (or the target is busy or closed): the originals stay for now.
+    Waiting,
+    /// Not in the target any more (discarded from Ready to send): the originals stay for good.
+    Gone,
+}
+
+fn where_is(u: &Unlocked, m: &PendingMoveDto) -> Copy {
+    let (Some(c), Ok(to)) = (m.change.as_ref(), crate::state::parse_id(&m.to)) else {
+        return Copy::Waiting;
+    };
+    let Some(o) = u.vaults.get(to) else {
+        return Copy::Waiting;
+    };
+    let Some(st) = o.vault.store() else {
+        return Copy::Waiting;
+    };
+    let c = ChangeId(c.clone());
+    let under = |r: Option<ChangeId>| r.is_some_and(|r| st.is_ancestor(&c, &r).unwrap_or(false));
+    if o.vault.is_team() && under(st.get_ref(INCOMING).ok().flatten()) {
+        return Copy::Out;
+    }
+    match (under(st.head().ok().flatten()), o.vault.is_team()) {
+        (false, _) => Copy::Gone,
+        (true, false) => Copy::Out,
+        (true, true) => Copy::Waiting,
+    }
+}
+
+impl AppState {
+    /// Adds or replaces move `m` (by id) among the moves out of `from`.
+    pub(crate) fn put_move(&self, from: EntityId, m: &PendingMoveDto) -> Result<()> {
+        let mut all = load_moves(&self.paths.trust, from);
+        all.retain(|x| x.id != m.id);
+        all.push(m.clone());
+        save_moves(&self.paths.trust, from, &all)
+    }
+
+    /// Forgets move `id` out of `from`. Best effort: a stale marker only offers a check that
+    /// finds nothing to do.
+    pub(crate) fn drop_move(&self, from: EntityId, id: &str) {
+        let mut all = load_moves(&self.paths.trust, from);
+        all.retain(|x| x.id != id);
+        let _ = save_moves(&self.paths.trust, from, &all);
+    }
+
+    /// Every move out of an open vault that hasn't finished; `clear` (a move id) forgets that one
+    /// first (Keep both: the copy and the originals both stay). Only while unlocked.
+    pub fn pending_moves(&self, clear: Option<String>) -> Result<Vec<PendingMoveDto>> {
+        self.with(|u| {
+            let mut out = vec![];
+            for o in u.vaults.iter() {
+                let from = o.vault.id();
+                let mut all = load_moves(&self.paths.trust, from);
+                if let Some(id) = &clear {
+                    if all.iter().any(|m| &m.id == id) {
+                        all.retain(|m| &m.id != id);
+                        save_moves(&self.paths.trust, from, &all)?;
+                    }
+                }
+                out.extend(all);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Removes the originals of move `id` now, if its copy is safe (Finish). Refused, with why,
+    /// while the copy waits to be sent or when Hopkeel can't tell where it is.
+    pub fn finish_move(&self, id: &str) -> Result<()> {
+        let sessions = self.session_hosts();
+        self.with(|u| {
+            let found = u.vaults.iter().find_map(|o| {
+                load_moves(&self.paths.trust, o.vault.id())
+                    .into_iter()
+                    .find(|m| m.id == id)
+                    .map(|m| (o.vault.id(), m))
+            });
+            let Some((from, m)) = found else {
+                return Err(AppError::new("NotFound", "that move is already settled"));
+            };
+            if m.change.is_none() {
+                return Err(AppError::invalid(format!(
+                    "Hopkeel stopped before it could check the copy in {}. Look there, then choose Keep both.",
+                    m.to_name
+                )));
+            }
+            match where_is(u, &m) {
+                Copy::Waiting => Err(AppError::invalid(format!(
+                    "The copy hasn't gone out from {} yet. Send it from Ready to send first.",
+                    m.to_name
+                ))),
+                Copy::Gone => {
+                    self.drop_move(from, &m.id);
+                    Ok(())
+                }
+                Copy::Out => match self.remove_originals(u, from, &m, &sessions) {
+                    Removed::Done => Ok(()),
+                    Removed::Stuck(why) => Err(AppError::new("Conflict", why)),
+                    Removed::Later => Err(AppError::new(
+                        "Busy",
+                        format!("{} is syncing: try again", m.from_name),
+                    )),
+                },
+            }
+        })
+    }
+
+    /// Settles every move whose copy is out (removes the originals) or gone (forgets it). Run
+    /// after each sync round, at unlock and after a Discard; never fails its caller. A move whose
+    /// removal fails is marked stuck and waits for the person.
+    pub(crate) fn settle_moves(&self) {
+        let sessions = self.session_hosts();
+        let _ = self.with(|u| {
+            let froms: Vec<EntityId> = u.vaults.iter().map(|o| o.vault.id()).collect();
+            for from in froms {
+                for m in load_moves(&self.paths.trust, from) {
+                    if m.stuck.is_some() || m.change.is_none() {
+                        continue;
+                    }
+                    match where_is(u, &m) {
+                        Copy::Waiting => {}
+                        Copy::Gone => self.drop_move(from, &m.id),
+                        Copy::Out => {
+                            // Stuck ones wait for the person; Later ones for the next settle.
+                            let _ = self.remove_originals(u, from, &m, &sessions);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// The hosts with a running session, read before the state lock (never inside it).
+    pub(crate) fn session_hosts(&self) -> Vec<EntityId> {
+        crate::state::guard(&self.sessions)
+            .values()
+            .filter_map(|x| x.host)
+            .collect()
+    }
+
+    /// Removes what move `m` still names in source `from` (judged by its own rules now). The
+    /// marker goes when nothing is left there; else it is kept, stuck, with why. A source busy
+    /// with a sync round (or a registry that can't be read) is left for the next settle.
+    pub(super) fn remove_originals(
+        &self,
+        u: &mut Unlocked,
+        from: EntityId,
+        m: &PendingMoveDto,
+        sessions: &[EntityId],
+    ) -> Removed {
+        let Ok(held) = super::hosts::held_outside(self, u, sessions) else {
+            return Removed::Later;
+        };
+        let Some(o) = u.vaults.get_mut(from) else {
+            return Removed::Later;
+        };
+        let src = &mut o.vault;
+        let hosts: Vec<EntityId> = m
+            .hosts
+            .iter()
+            .filter_map(|h| crate::state::parse_id(h).ok())
+            .filter(|h| src.host(*h).is_some())
+            .collect();
+        let there = src.folder_paths();
+        let folders: Vec<FolderPath> = m
+            .folders
+            .iter()
+            .filter_map(|f| FolderPath::new(f.clone()).ok())
+            .filter(|f| there.contains(f))
+            .collect();
+        let why = if hosts.is_empty() && folders.is_empty() {
+            None
+        } else {
+            let sel = hopkeel_core::vault::Selection {
+                hosts: &hosts,
+                folders: &folders,
+                also: &[],
+                held: &held,
+            };
+            match hopkeel_core::vault::remove_moved(src, &sel, &m.to_name) {
+                Ok((_, kept)) => kept,
+                Err(e) => Some(format!(
+                    "The originals are still in {}: {}",
+                    m.from_name,
+                    AppError::from(e).message
+                )),
+            }
+        };
+        match why {
+            None => {
+                self.drop_move(from, &m.id);
+                Removed::Done
+            }
+            Some(w) => {
+                let stuck = PendingMoveDto {
+                    stuck: Some(w.clone()),
+                    ..m.clone()
+                };
+                let _ = self.put_move(from, &stuck);
+                Removed::Stuck(w)
+            }
+        }
+    }
+}
+
+/// What removing a move's originals did.
+pub(super) enum Removed {
+    Done,
+    /// It failed: the marker keeps why, for the person.
+    Stuck(String),
+    /// Not now (the source is busy): the next settle tries again.
+    Later,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_marker_reads_as_a_move_to_settle_by_hand() {
+        let d = tempfile::tempdir().unwrap();
+        let from = EntityId::new();
+        std::fs::write(
+            pending_move_path(d.path(), from),
+            format!(
+                "from = \"{from}\"\nfrom_name = \"Personal\"\nto = \"t\"\nto_name = \"ARIA\"\n\
+                 hosts = []\nfolders = [[\"prod\"]]\n"
+            ),
+        )
+        .unwrap();
+        let ms = load_moves(d.path(), from);
+        assert_eq!(ms.len(), 1);
+        assert_eq!(
+            (ms[0].id.clone(), ms[0].change.clone()),
+            (from.to_string(), None)
+        );
+        // Written back in the list form, and gone with the last one.
+        save_moves(d.path(), from, &ms).unwrap();
+        assert_eq!(load_moves(d.path(), from), ms);
+        save_moves(d.path(), from, &[]).unwrap();
+        assert!(!pending_move_path(d.path(), from).exists());
+    }
+}

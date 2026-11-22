@@ -289,9 +289,17 @@ const SCENES: [string, number, number, string?][] = [
   ].map((s): [string, number, number] => [s, 1400, 820]),
   // Owner R3 (OwnerCopyMove): A the folder menu, B the picker, C the confirm, D1 the result line, D2 Ready to send in
   // the team vault, E a refusal in the picker, F an identity still used here, copied with the reason.
-  ...["owner-r3-a", "owner-r3-b", "owner-r3-c", "owner-r3-d1", "owner-r3-d2", "owner-r3-e", "owner-r3-f"].map(
-    (s): [string, number, number] => [s, 1400, 820],
-  ),
+  // Review round 1: an unfinished move in the footer (Finish / Keep both).
+  ...[
+    "owner-r3-a",
+    "owner-r3-b",
+    "owner-r3-c",
+    "owner-r3-d1",
+    "owner-r3-d2",
+    "owner-r3-e",
+    "owner-r3-f",
+    "owner-r3-unfinished",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
   ["owner-top", 900, 700],
   ["owner-left", 1024, 700],
 ];

@@ -37,7 +37,7 @@ vi.mock("../../bindings", () => ({
     ]),
     moveHost: vi.fn(async () => null),
     copyEntries: vi.fn(async () => null),
-    checkWriteInto: vi.fn(async () => null),
+    copyDestinations: vi.fn(async () => []),
     copyToVault: vi.fn(async () => ({
       hosts: 1,
       identities: 0,
@@ -49,6 +49,9 @@ vi.mock("../../bindings", () => ({
       still_used: [],
       kept: null,
       encrypted_for: [],
+      readers_digest: null,
+      waits: false,
+      deferred: false,
     })),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
@@ -234,7 +237,7 @@ it("copying a team host and pasting into a personal folder opens the copy confir
   // Owner R3: a Paste in another vault opens the confirm, pre-filled with Copy (never a silent paste).
   expect(await screen.findByRole("dialog", { name: "Copy 1 host to Personal › lab?" })).toBeInTheDocument();
   expect(commands.copyToVault).toHaveBeenCalledWith(
-    { from: "t1", hosts: ["h2"], folders: [], also_copy: [], to: "p", target: ["lab"] },
+    { from: "t1", hosts: ["h2"], folders: [], also_copy: [], to: "p", target: ["lab"], readers_digest: null },
     "preview_copy",
   );
   expect(commands.copyEntries).not.toHaveBeenCalled();

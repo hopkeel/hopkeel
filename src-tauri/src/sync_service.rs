@@ -386,6 +386,14 @@ pub async fn round(
             emitter.reencrypt(&e);
         }
     }
+    // A move whose copy just went out removes its originals now (owner R3); never fails the round.
+    if res.is_ok() {
+        let _ = blocking(s, move |s| {
+            s.settle_moves();
+            Ok(())
+        })
+        .await;
+    }
     res.map(|r| r.state)
 }
 

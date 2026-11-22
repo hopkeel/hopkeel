@@ -13,6 +13,7 @@ pub mod keys;
 pub mod links;
 pub mod local;
 pub mod members;
+pub mod moves;
 pub mod nearby;
 pub mod outbox;
 pub mod prompt;

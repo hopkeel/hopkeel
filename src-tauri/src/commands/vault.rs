@@ -267,6 +267,8 @@ impl AppState {
         self.adopt_recovery(&keys, &vault);
         *guard(&self.inner) = Some(self.open_all(keys, vault));
         guard(&self.prompts).open = true;
+        // A move whose copy went out before the app stopped finishes now (owner R3).
+        self.settle_moves();
         Ok(())
     }
 
