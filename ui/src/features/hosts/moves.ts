@@ -89,6 +89,13 @@ export function crossesVaults(ids: readonly string[], targetVault?: string): boo
   });
 }
 
+/** Whether a folder of `vault` (absent: personal) takes dropped rows at all: a team vault's folders take none, as moves
+ * stay inside the personal vault. The tree's folders and the host list's folder rows share this rule. */
+export const takesDrops = (vault?: string) => !vault;
+
+/** Whether host rows `ids` (being dragged; none for a folder drag) may land in a folder of `vault`. */
+export const hostsMayLand = (ids: readonly string[], vault?: string) => takesDrops(vault) && !crossesVaults(ids, vault);
+
 export async function moveHostsTo(ids: string[], target: string[], targetVault?: string): Promise<string | null> {
   // move_host resolves the host's own vault, so a cross-vault move would commit the folder into the wrong repository.
   if (crossesVaults(ids, targetVault)) return CROSS_VAULT;

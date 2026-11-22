@@ -520,6 +520,34 @@ it("Rename (menu or F2) renames the folder in place; Esc cancels", async () => {
   await waitFor(() => expect(commands.renameFolder).toHaveBeenCalledWith("v1", ["staging"], "stage"));
 });
 
+it.each([
+  ["a right-click", () => fireEvent.contextMenu(tree("staging"))],
+  ["Shift+F10", () => press(tree("staging"), "{Shift>}{F10}{/Shift}")],
+])("Rename from the menu opened by %s stays open and focused after the menu closes", async (_, open) => {
+  vi.mocked(commands.renameFolder).mockClear();
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  // Selected, so the folder row is the tree's tab stop: the menu's close would focus it.
+  await userEvent.click(tree("staging"));
+  await open();
+  // shortcut: jsdom's event timing makes Base UI skip its return focus here, so this pins the flow (open, focused,
+  // Enter, Esc) but not the steal itself; the browser check is ItemMenu's `focusLeft` (owner-fixes-1, bug 1).
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // The menu's close must not hand focus back to the folder row: that blur would end the edit at once.
+  const input = screen.getByRole("textbox", { name: "Folder name" });
+  await waitFor(() => expect(input).toHaveFocus());
+  await userEvent.keyboard("{Escape}");
+  expect(input).not.toBeInTheDocument();
+  expect(tree("staging")).toHaveFocus();
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Folder name" })).toHaveFocus());
+  await userEvent.keyboard("{Control>}a{/Control}stage{Enter}");
+  await waitFor(() => expect(commands.renameFolder).toHaveBeenCalledWith("v1", ["staging"], "stage"));
+});
+
 it("Delete… (menu or Del) asks first, then deletes the folder", async () => {
   vi.mocked(commands.deleteFolder).mockClear();
   render(<HostsTab onOpenTool={() => {}} />);
@@ -698,4 +726,172 @@ it("New folder… refuses a name that differs only in case from a sibling as you
   await userEvent.type(screen.getByLabelText("Name, inside staging"), "Prod");
   expect(await screen.findByRole("alert")).toHaveTextContent("staging/Prod already exists as staging/prod");
   expect(commands.checkNewFolder).toHaveBeenCalledWith("v1", ["staging", "Prod"]);
+});
+
+// A folder in the list, as a file manager: its subfolders first, then only the hosts directly in it.
+const nested = async () => {
+  const base = (await commands.listHosts())[0];
+  if (!base) throw new Error("the mock lists hosts");
+  const at = (id: string, label: string, folder: string[]) => ({ ...base, id, label, folder });
+  return [
+    at("h1", "db-1", ["prod"]),
+    at("h3", "eu-1", ["prod", "eu"]),
+    at("h4", "us-1", ["prod", "us"]),
+    at("h5", "us-2", ["prod", "us", "east"]),
+    at("h2", "web", ["staging"]),
+  ];
+};
+async function withNested(body: () => Promise<void>) {
+  const listHosts = vi.mocked(commands.listHosts);
+  const was = listHosts.getMockImplementation();
+  const list = await nested();
+  listHosts.mockImplementation(async () => list);
+  try {
+    render(<HostsTab onOpenTool={() => {}} />);
+    fireEvent.click(await screen.findByRole("treeitem", { name: /^prod\b/ }));
+    await body();
+  } finally {
+    listHosts.mockImplementation(was ?? (async () => []));
+  }
+}
+// The list remounts per folder, so each look finds the grid afresh.
+const grid = () => screen.getByRole("grid", { name: "Hosts" });
+const listRow = (name: RegExp | string) => within(grid()).getByRole("row", { name });
+const names = () =>
+  within(grid())
+    .getAllByRole("row")
+    .slice(1)
+    .map((r) => r.getAttribute("aria-label")?.split(",")[0]);
+const tabStops = () =>
+  within(grid())
+    .getAllByRole("row")
+    .filter((r) => r.tabIndex === 0);
+
+it("a folder lists its subfolders first, then only the hosts directly in it; All hosts lists every host", async () => {
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    // The count is every host below it; "inside" when some sit deeper than the subfolder itself.
+    expect(listRow("eu, folder, 1 host")).toBeInTheDocument();
+    expect(listRow("us, folder, 2 hosts inside")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("treeitem", { name: /^All hosts/ }));
+    await waitFor(() =>
+      expect(names()).toEqual(["This device", "prod", "staging", "db-1", "eu-1", "us-1", "us-2", "web"]),
+    );
+  });
+});
+
+it("a filter inside a folder searches its whole subtree: in prod, filter eu lists eu-1", async () => {
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter hosts" }), { target: { value: "eu" } });
+    await waitFor(() => expect(names()).toEqual(["eu-1"]));
+  });
+});
+
+it("a folder holding only subfolders says no host sits directly in it", async () => {
+  const listHosts = vi.mocked(commands.listHosts);
+  const was = listHosts.getMockImplementation();
+  const deep = (await nested()).filter((h) => h.label !== "db-1");
+  listHosts.mockImplementation(async () => deep);
+  try {
+    render(<HostsTab onOpenTool={() => {}} />);
+    fireEvent.click(await screen.findByRole("treeitem", { name: /^prod\b/ }));
+    await waitFor(() => expect(names()).toEqual(["eu", "us"]));
+    expect(screen.getByText("No hosts directly in this folder.")).toBeInTheDocument();
+    expect(screen.queryByText("No hosts here.")).toBeNull();
+  } finally {
+    listHosts.mockImplementation(was ?? (async () => []));
+  }
+});
+
+it("Cancel on Delete… from a folder row's ⋯ gives focus back to that row", async () => {
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    await userEvent.click(within(listRow(/^eu, folder/)).getByRole("button", { name: "Actions for folder eu" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(listRow(/^eu, folder/)).toHaveFocus());
+  });
+});
+
+it("a folder row opens on click, Enter or its menu's Open, and focus lands on the new listing", async () => {
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    // A click opens the subfolder, in the nav too.
+    fireEvent.click(listRow(/^eu, folder/));
+    expect(await screen.findByRole("treeitem", { name: /^eu\b/ })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(names()).toEqual(["eu-1"]));
+    fireEvent.click(screen.getByRole("treeitem", { name: /^prod\b/ }));
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    // Keyboard: up from the first host reaches the folder rows, and Enter opens one; focus follows into the list.
+    await press(listRow(/^db-1\b/), "{ArrowUp}");
+    expect(listRow(/^us, folder/)).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByRole("treeitem", { name: /^us\b/ })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(names()).toEqual(["east", "us-1"]));
+    await waitFor(() => expect(listRow(/^us-1\b/)).toHaveFocus());
+    // The menu's Open does the same.
+    await userEvent.keyboard("{ArrowUp}");
+    expect(listRow(/^east, folder/)).toHaveFocus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Open" }));
+    await waitFor(() => expect(names()).toEqual(["us-2"]));
+    await waitFor(() => expect(listRow(/^us-2\b/)).toHaveFocus());
+  });
+});
+
+it("folder rows: their menu is the tree's, and its keys (Del, cut, copy, Esc) work on the row", async () => {
+  vi.mocked(commands.deleteFolder).mockClear();
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    // Its menu is the tree's for that folder, after Open; Rename stays in the tree, where its field is.
+    fireEvent.contextMenu(listRow("eu, folder, 1 host"));
+    expect(await menuItems()).toEqual([
+      "OpenEnter",
+      "New folder…",
+      "CutCtrl+X",
+      "CopyCtrl+C",
+      "Folder settings…",
+      "Delete…Del",
+    ]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // The right-click made it the row the arrows move from.
+    expect(listRow(/^eu, folder/)).toHaveAttribute("tabindex", "0");
+    await press(listRow(/^eu, folder/), "{Control>}x{/Control}");
+    expect(listRow(/^eu, folder/)).toHaveAttribute("data-cut", "true");
+    expect(tree("eu")).toHaveAttribute("data-cut", "true");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(listRow(/^eu, folder/)).not.toHaveAttribute("data-cut"));
+    await userEvent.keyboard("{Delete}");
+    expect(await screen.findByRole("dialog", { name: "Delete folder prod/eu?" })).toBeInTheDocument();
+    // Once deleted, the row is gone and focus stays in the list, on its tab stop.
+    const list = (await nested()).filter((h) => h.label !== "eu-1");
+    vi.mocked(commands.listHosts).mockImplementation(async () => list);
+    await userEvent.click(screen.getByRole("button", { name: "Delete folder" }));
+    await waitFor(() => expect(commands.deleteFolder).toHaveBeenCalledWith("v1", ["prod", "eu"]));
+    await waitFor(() => expect(names()).toEqual(["us", "db-1"]));
+    await waitFor(() => expect(tabStops()[0]).toHaveFocus());
+  });
+});
+
+it("a folder row's tab stop survives the rows above the hosts going away (a filter hides them)", async () => {
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    await press(listRow(/^db-1\b/), "{ArrowUp}");
+    expect(listRow(/^us, folder/)).toHaveFocus();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter hosts" }), { target: { value: "db" } });
+    await waitFor(() => expect(names()).toEqual(["db-1"]));
+    expect(tabStops()).toEqual([listRow(/^db-1\b/)]);
+  });
+});
+
+it("host rows dropped on a folder row move into it (a team vault's take none: NavSections.test)", async () => {
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    fireEvent.dragStart(listRow(/^db-1\b/));
+    expect(fireEvent.dragOver(listRow(/^eu, folder/))).toBe(false);
+    fireEvent.drop(listRow(/^eu, folder/));
+    await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", ["prod", "eu"]));
+  });
 });

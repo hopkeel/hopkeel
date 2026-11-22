@@ -234,6 +234,7 @@ export function Confirm({
   ready = true,
   onConfirm,
   onClose,
+  finalFocus,
 }: {
   title: string;
   body?: ReactNode;
@@ -247,12 +248,14 @@ export function Confirm({
   actionsClass?: string;
   onConfirm: () => Promise<string | null>;
   onClose: () => void;
+  /** Where focus goes as it closes, when the element that opened it may be gone by then (Modal's). */
+  finalFocus?: () => HTMLElement | boolean;
 }) {
   const [err, setErr] = useState<string | null>(null);
   // Pending: a second click must not run the action again.
   const [busy, setBusy] = useState(false);
   return (
-    <Modal title={title} onClose={onClose}>
+    <Modal title={title} onClose={onClose} finalFocus={finalFocus}>
       {typeof body === "string" ? <p>{body}</p> : body}
       {err && (
         <p role="alert" className="err">

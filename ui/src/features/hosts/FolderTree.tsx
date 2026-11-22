@@ -4,7 +4,7 @@ import { ItemMenu, isMenuKey, useItemMenu } from "../../app/ItemMenu";
 import { teamIds, useHosts } from "../../state/hosts";
 import { requestEditor } from "../../state/ui";
 import { FOLDER_MIME } from "./HostTable";
-import { crossesVaults, moveFolderTo, moveHostsTo, within } from "./moves";
+import { hostsMayLand, moveFolderTo, moveHostsTo, takesDrops, within } from "./moves";
 import { Icon } from "../../app/icons";
 import { CUT_DESC, clipKey, type HostClipboard } from "./clipboard";
 import { useVaultTab } from "../vaults/store";
@@ -184,12 +184,12 @@ export function FolderTree({
     const k = selKey(s);
     const n = opts.node;
     const open = n ? !collapsed.has(k) : undefined;
-    const drop = tv ? undefined : opts.drop;
+    const drop = takesDrops(tv) ? opts.drop : undefined;
     const menuDrop = opts.drop;
     const refused =
       (!!drop && !!dragFolder && within(drop, dragFolder)) ||
       // Hosts dragged from another vault cannot land here: no drop cursor, no highlight.
-      (!!drop && crossesVaults(dragging, tv));
+      (!!drop && !hostsMayLand(dragging, tv));
     const cut = !!n && !!clip?.isCut({ folder: n.path });
     const dropProps = drop && {
       onDragOver: (e: DragEvent) => {

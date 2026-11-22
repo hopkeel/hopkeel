@@ -347,6 +347,79 @@ function longName(): Scene {
   return { focus: null, after: (ready) => when('[role=row][aria-label^="analytics-warehouse"]', () => settled(ready)) };
 }
 
+// ── A folder open in the list: its subfolders first (folder rows), then its hosts (owner-fixes-1) ──────────────
+const treeNamed = (name: string) => (el: Element) => (el.textContent ?? "").replace(/^\W+|\d+$/g, "").trim() === name;
+function subfolders(scene: string): Scene {
+  const grid = scene.endsWith("-grid");
+  // The folder first, until its rows show; then, for the grid, Grid, pressed again on any frame the list is not a
+  // grid (whatever order the list's remount and the press land in), until its tile shows.
+  const toGrid = (ready: () => void): void => {
+    if (document.querySelector('.tile[aria-label^="databases, folder"]')) {
+      settled(ready);
+      return;
+    }
+    if (!document.querySelector(".ht-grid")) document.querySelector<HTMLElement>('button[aria-label="Grid"]')?.click();
+    waiting("the databases folder tile");
+    requestAnimationFrame(() => toGrid(ready));
+  };
+  return {
+    focus: null,
+    after: (ready) =>
+      when<HTMLElement>(
+        "[role=treeitem]",
+        (f) => (f.click(), when('tr[aria-label^="databases, folder"]', () => (grid ? toGrid(ready) : settled(ready)))),
+        treeNamed("prod"),
+      ),
+  };
+}
+
+/** Runs `then` after `n` frames. */
+const frames = (n: number, then: () => void): void =>
+  void (n ? requestAnimationFrame(() => frames(n - 1, then)) : then());
+// ── Bug 1 guard (owner-fixes-1): the selected folder › right-click › Rename keeps its field open and focused once the
+// menu has closed. A quick click as a mouse gives it (press and release in one go); ready only if the field has focus.
+function renameFromMenu(): Scene {
+  const tap = (el: Element) => {
+    const at = { bubbles: true, cancelable: true, button: 0, pointerType: "mouse", isPrimary: true };
+    el.dispatchEvent(new PointerEvent("pointerdown", at));
+    el.dispatchEvent(new MouseEvent("mousedown", at));
+    el.dispatchEvent(new PointerEvent("pointerup", at));
+    el.dispatchEvent(new MouseEvent("mouseup", at));
+    (el as HTMLElement).click(); // why: a menu item is an HTMLElement; click() is the trusted path's last step
+  };
+  return {
+    focus: null,
+    after: (ready) =>
+      when<HTMLElement>(
+        "[role=treeitem]",
+        (f) => {
+          f.click();
+          f.focus();
+          rightClick(f);
+          when<HTMLElement>(
+            ".menu[data-open] [role=menuitem]",
+            (item) =>
+              frames(3, () => {
+                tap(item);
+                // The popup stays mounted through its exit transition, and the focus it would steal back comes as it
+                // unmounts: wait for it to be gone, then a few frames more, and only then look.
+                const gone = () =>
+                  document.querySelector('[role="menu"]')
+                    ? requestAnimationFrame(gone)
+                    : frames(5, () => {
+                        waiting("the Folder name field, focused, after the menu unmounted");
+                        if (document.activeElement?.getAttribute("aria-label") === "Folder name") settled(ready);
+                      });
+                gone();
+              }),
+            text("Rename"),
+          );
+        },
+        treeNamed("lab"),
+      ),
+  };
+}
+
 // ── Fields (f3): inputs and selects side by side under each screen's own field rules ───────────────────────────
 function fields(): Scene {
   // Each row: the wrapper classes a screen puts around its fields, then an input, a select and an input.
@@ -876,6 +949,8 @@ export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("keys-")) return keys(scene);
   if (scene.startsWith("clip-")) return clip(scene);
   if (scene === "hosts-long") return longName();
+  if (scene.startsWith("hosts-subfolders")) return subfolders(scene);
+  if (scene === "menu-rename-folder") return renameFromMenu();
   if (scene === "menu-term") return terminal(scene);
   if (scene.startsWith("menu-")) return menus(scene);
   if (scene.startsWith("ed-")) return editors(scene);

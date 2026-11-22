@@ -16,12 +16,14 @@ import { editorFolderDeleted, onOpenEditor, requestEditor, useUi } from "../../s
 import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
-import { FolderTree, selKey, type ExtraFolder, type Sel } from "./FolderTree";
-import { renameFolderTo, within } from "./moves";
+import { dropOn, FolderTree, selKey, type ExtraFolder, type Sel } from "./FolderTree";
+import { hostsMayLand, renameFolderTo, takesDrops, within } from "./moves";
 import { useClipActions, useHostClipboard } from "./clipboard";
 import { splitPath } from "./HostEditor";
 import { useFolderNameCheck } from "./useFolderNameCheck";
 import { HostTable } from "./HostTable";
+import { subFolders, type SubFolders } from "./FolderRow";
+import { treeItems, type FolderActions } from "./TreeMenu";
 import { ExportDialog } from "./ExportDialog";
 import { onShowInHosts } from "./reveal";
 import { ImportDialog } from "./ImportDialog";
@@ -41,7 +43,8 @@ type Dlg =
   | { k: "tag"; ids: string[] }
   | { k: "delete"; ids: string[] }
   | { k: "newfolder"; parent: string[]; vault?: string }
-  | { k: "delfolder"; path: string[]; vault?: string };
+  /** `fromList`: asked from a folder row of the list, so focus goes back to the list (that row may be gone). */
+  | { k: "delfolder"; path: string[]; vault?: string; fromList?: boolean };
 
 /** One text field and a submit; for Add tag and New folder. */
 function Ask({
@@ -154,6 +157,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The folder opened from a folder row of the list: its listing takes focus (the row that had it is gone).
+  const [focusIn, setFocusIn] = useState<string | null>(null);
+  const dragging = useHosts((s) => s.dragging);
 
   // The palette's New host and Import open here; a new host goes in the folder open in this tab.
   const pathNow = useRef<string[]>(ROOT);
@@ -211,7 +217,17 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     else if (sel.kind === "connected") base = hosts.filter((h) => connected.has(h.id));
     else if (sel.kind === "view")
       base = viewForm ? hosts.filter((h) => matchesView(h, parseViewQuery(viewForm.query), ctx)) : [];
-    else base = hosts.filter((h) => inVault(h, sel.vault, teams) && sel.path.every((s, i) => h.folder[i] === s));
+    // A folder lists only the hosts directly in it, after its subfolders, as a file manager does (owner ruling);
+    // All hosts (the vault's top) lists every host of the vault, and a filter searches the folder's whole subtree.
+    else {
+      const deep = sel.path.length === 0 || !!filter.trim();
+      base = hosts.filter(
+        (h) =>
+          inVault(h, sel.vault, teams) &&
+          (deep || h.folder.length === sel.path.length) &&
+          sel.path.every((s, i) => h.folder[i] === s),
+      );
+    }
     const q = parseViewQuery(filter);
     return base.filter((h) => matchesView(h, q, ctx));
   }, [hosts, teams, recent, connected, sel, viewForm, filter, vaultName]);
@@ -297,6 +313,44 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         ? { hosts: [], folders: [path] }
         : null;
   useClipActions(clip, marked, path);
+  const folderActs: Omit<FolderActions, "onRename"> = {
+    onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
+    onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
+    onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v }),
+  };
+  // The open folder's subfolders head the list (folders first, as a file manager), while no filter narrows it.
+  const subClip = curVault ? undefined : clip;
+  const subs: SubFolders | undefined =
+    sel.kind === "folder" && !filter.trim()
+      ? {
+          list: subFolders(
+            hosts.filter((h) => inVault(h, curVault, teams)),
+            extraFolders.filter((x) => x.vault === curVault).map((x) => x.path),
+            path,
+          ),
+          open: (name) => {
+            const to: Sel = { kind: "folder", path: [...path, name], vault: curVault };
+            setSel(to);
+            setFocusIn(selKey(to));
+          },
+          // The tree's items for that folder, but Rename: its field is in the tree.
+          items: (name) =>
+            treeItems(
+              [...path, name],
+              {
+                ...folderActs,
+                onRename: () => {},
+                onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v, fromList: true }),
+              },
+              subClip,
+              curVault,
+            ).filter((i) => i.id !== "rename"),
+          isCut: (name) => !!subClip?.isCut({ folder: [...path, name] }),
+          clearCut: subClip?.clip ? subClip.clear : undefined,
+          drop: takesDrops(curVault) ? async (name) => setNotice(await dropOn([...path, name], curVault)) : undefined,
+          dropOk: dragging.length > 0 && hostsMayLand(dragging, curVault),
+        }
+      : undefined;
 
   // The one copy path (P82): Rust re-seals the copy's secrets; they never pass through the webview.
   async function duplicate(id: string) {
@@ -311,6 +365,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         sel={sel}
         onSelect={(s) => {
           setSel(s);
+          setFocusIn(null);
           setErr(null);
         }}
         connectedCount={connected.size}
@@ -322,9 +377,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         onFolderMoved={follow}
         clip={clip}
         actions={{
-          onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
-          onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
-          onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v }),
+          ...folderActs,
           onRename: async (from, name, v) => {
             // A refusal (a non-admin renaming in a team vault, a name core rejects) comes back as the field's error.
             const r = await renameFolderTo(from, name, v);
@@ -424,6 +477,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onEdit={(id) => requestEditor({ kind: "host", id, folder: ROOT })}
           onDuplicate={duplicate}
           clip={clip}
+          folders={subs}
+          autoFocus={focusIn === selKey(sel)}
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
           onExport={(ids) => setDlg({ k: "export", ids })}
           onDelete={(ids) => setDlg({ k: "delete", ids })}
@@ -493,6 +548,17 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           )}
           action="Delete folder"
           onClose={() => setDlg(null)}
+          // Back to the folder's row while it is still listed (Cancel, Esc), else to the list's tab stop.
+          finalFocus={
+            dlg.fromList
+              ? () =>
+                  [...document.querySelectorAll<HTMLElement>(".hosts-main [data-folder]")].find(
+                    (r) => r.dataset.folder === dlg.path[dlg.path.length - 1],
+                  ) ??
+                  document.querySelector<HTMLElement>('.hosts-main [role="row"][tabindex="0"]') ??
+                  true
+              : undefined
+          }
           onConfirm={async () => {
             const gone = dlg.path;
             const e = await mutate(() =>
