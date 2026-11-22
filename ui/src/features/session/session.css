@@ -1,9 +1,12 @@
 /* Task 21 (board M3Sessions): task progress on tabs, the finished toast, the hover card's task lines and the
    highlighting settings. Fill and spacing only, nothing outlined; nothing animates. */
 
-/* The reported percent fills the tab (and the left row) from the left; background-image keeps the active colour. */
-.tab-wrap[data-prog],
-.lb-wrap[data-prog] > .lb-row {
+/* The reported percent fills the tab (and the left row) from the left, over its active or hover colour (the doubled
+   attribute outranks those rules' background shorthand). */
+.tab-wrap[data-prog][data-prog],
+.tab-wrap[data-prog][data-prog]:hover,
+.lb-wrap[data-prog] > .lb-row[class],
+.lb-wrap[data-prog] > .lb-row[class]:hover {
   background-image: linear-gradient(
     90deg,
     color-mix(in srgb, var(--accent) 16%, transparent) var(--p),

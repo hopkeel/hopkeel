@@ -205,7 +205,7 @@ function announce(id: string, done: Done) {
     ...(s.hostId ? { hostId: s.hostId } : {}),
     link: { tab, pane: id },
     place: s.title,
-    actions: [{ label: "Show", name: `Show ${s.title}`, run: () => showTab(tab, id) }],
+    actions: [{ label: "Show", name: `Show ${s.title}`, leaves: true, run: () => showTab(tab, id) }],
   });
   useFinishedToast.setState({ toast: { notice, tab, pane: id, title, body, place: s.title } });
   if (!document.hasFocus()) desktopNotice(title, `A command ${tail}.`, () => showTab(tab, id));

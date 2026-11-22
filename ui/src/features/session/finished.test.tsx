@@ -222,3 +222,53 @@ it("finished_notice_show_jumps_to_the_tab", () => {
   expect(toast).toHaveTextContent("Tab closed");
   expect(within(toast).queryByRole("button", { name: /Show/ })).toBeNull();
 });
+
+it("Show in the bell's panel closes the panel, reads the entry and jumps to the tab", () => {
+  render(<Shell />);
+  act(() => onOsc133(b, "C"));
+  at(60_000);
+  act(() => onOsc133(b, "D;0"));
+  fireEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
+  const panel = screen.getByRole("dialog", { name: "Notifications" });
+  fireEvent.click(within(panel).getByRole("button", { name: "Show bravo" }));
+  expect(screen.queryByRole("dialog", { name: "Notifications" })).toBeNull();
+  expect(useUi.getState().active).toBe(b);
+  expect(useNotices.getState().items[0]?.read).toBe(true);
+});
+
+it("with the window in the background: a desktop notice that names no command, and its click shows the tab", () => {
+  type Made = { title: string; body: string | undefined; onclick: (() => void) | null };
+  const made: Made[] = [];
+  vi.stubGlobal(
+    "Notification",
+    class {
+      static permission = "granted";
+      onclick: (() => void) | null = null;
+      body: string | undefined;
+      title: string;
+      constructor(title: string, o?: { body?: string }) {
+        this.title = title;
+        this.body = o?.body;
+        made.push(this);
+      }
+    },
+  );
+  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  render(<Shell />);
+  // The window in front: the toast and the bell only.
+  act(() => onOsc133(b, "C"));
+  at(60_000);
+  act(() => onOsc133(b, "D;0"));
+  expect(made).toEqual([]);
+  focused.mockReturnValue(false);
+  act(() => onOsc133(b, "C;cmdline=deploy --token=s3cret"));
+  at(120_000);
+  act(() => onOsc133(b, "D;0"));
+  expect(made).toHaveLength(1);
+  expect(made[0]).toMatchObject({ title: "Finished on bravo", body: "A command ran 1 min and exited 0." });
+  expect(JSON.stringify(made)).not.toContain("s3cret");
+  act(() => made[0]?.onclick?.());
+  expect(useUi.getState().active).toBe(b);
+  focused.mockRestore();
+  vi.unstubAllGlobals();
+});

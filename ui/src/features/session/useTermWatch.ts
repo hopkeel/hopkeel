@@ -61,7 +61,8 @@ export function useHighlightMarks(term: Terminal | null, themeId: ThemeId) {
       e.marks.forEach((d) => d.dispose());
       e.marker.dispose();
     };
-    // The first row not yet final: the cursor's row can still be rewritten.
+    // The top of the screen at the last scan. Rows on the screen can still be rewritten or cleared, so each scan redoes
+    // them all, plus whatever scrolled off since.
     let from: IMarker | null = null;
     let off = false;
     const turnOff = (i: number) => {
@@ -72,15 +73,16 @@ export function useHighlightMarks(term: Terminal | null, themeId: ThemeId) {
       const buf = term.buffer.active;
       if (buf.type !== "normal" || off) return;
       const cursor = buf.baseY + buf.cursorY;
-      const first = start ?? (from && !from.isDisposed ? from.line : buf.viewportY);
-      // A row seen before (the cursor's) is redone from scratch; trimmed rows' markers are already gone.
+      const last = buf.baseY + term.rows - 1;
+      const first = Math.min(start ?? buf.baseY, from && !from.isDisposed ? from.line : buf.baseY);
+      // Rows seen before are redone from scratch (a clear leaves none behind); trimmed rows' markers are already gone.
       live = live.filter((e) => {
         if (e.marker.isDisposed) return false;
         if (e.marker.line < first) return true;
         drop(e);
         return false;
       });
-      for (let y = Math.max(0, first); y <= cursor; y++) {
+      for (let y = Math.max(0, first); y <= last; y++) {
         if (off) return; // a rule went slow: the rules change and this effect starts over
         const line = buf.getLine(y);
         if (!line) continue;
@@ -102,7 +104,7 @@ export function useHighlightMarks(term: Terminal | null, themeId: ThemeId) {
         live.push({ marker, marks });
       }
       from?.dispose();
-      from = term.registerMarker(0);
+      from = term.registerMarker(buf.baseY - cursor);
     };
     scan(term.buffer.active.viewportY);
     const sub = term.onWriteParsed(() => scan());

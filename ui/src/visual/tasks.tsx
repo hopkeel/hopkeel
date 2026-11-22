@@ -21,6 +21,8 @@ export const TASK_SCREEN = [
   "step 18460  loss 1.9041  lr 2.4e-4  tok/s 41.4k",
   "",
 ].join("\r\n");
+/** task-osc: a command starts (OSC 133 C) and reports 42% (OSC 9;4), the log prints, then the screen is cleared. */
+export const TASK_OSC_SCREEN = `\x1b]133;C;cmdline=train.sh\x07\x1b]9;4;1;42\x07${TASK_SCREEN}\x1b[H\x1b[2Jroot@gpu-atl1:~# `;
 
 function when<T extends Element>(sel: string, then: (el: T) => void): void {
   const el = document.querySelector<T>(sel);
@@ -61,7 +63,12 @@ export function taskScene(scene: string): Scene | null {
     [nyc, "b-nyc"],
   ] as const)
     s.markUp(id, b);
-  if (scene === "task-highlights") return { focus: atl, after: (ready) => when(".xterm-screen", () => settled(ready)) };
+  // Once the output is parsed: its marks are drawn.
+  if (scene === "task-highlights")
+    return { focus: atl, after: (ready) => when(".xterm-decoration", () => settled(ready)) };
+  // The real path: OSC 133 and 9;4 arrive as escape sequences through xterm (no store seeding), then the screen is
+  // cleared, which must leave no highlight behind.
+  if (scene === "task-osc") return { focus: atl, after: (ready) => when("[data-prog]", () => settled(ready)) };
   if (scene === "task-settings")
     return {
       focus: atl,

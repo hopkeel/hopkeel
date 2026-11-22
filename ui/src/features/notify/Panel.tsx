@@ -165,7 +165,8 @@ function Row({ n, now, close }: { n: Notice; now: number; close: () => void }) {
                 className={a.primary ? "tb pri" : "tb"}
                 aria-label={a.name}
                 onClick={() => {
-                  if (a.dialog) close();
+                  if (a.leaves) markRead(n.id);
+                  if (a.dialog || a.leaves) close();
                   a.run();
                 }}
               >

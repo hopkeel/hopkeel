@@ -269,6 +269,7 @@ const SCENES: [string, number, number, string?][] = [
   // (tick and toast), progress on tabs (percent and elapsed), the busy tab's hover card; tabs on top and on the left.
   ...[
     "task-highlights",
+    "task-osc",
     "task-settings",
     "task-finished",
     "task-finished-left",

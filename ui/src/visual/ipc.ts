@@ -4,7 +4,7 @@ import { nearbyResult } from "./nearbyIpc";
 import { REVIEW, SUMMARY, reviewResult } from "./reviewIpc";
 import { signingResult } from "./signingIpc";
 import { sessionsResult } from "./sessionsIpc";
-import { TASK_SCREEN } from "./tasks";
+import { TASK_OSC_SCREEN, TASK_SCREEN } from "./tasks";
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
@@ -1164,11 +1164,13 @@ mockIPC(
         location.search.includes("s=titles") && a.hostId === "h-prod-db"
           ? "\x1b]1;icon-name\x07\x1b]2;vim app.toml\x07"
           : "";
-      const screen = location.search.includes("s=task-highlights")
-        ? TASK_SCREEN
-        : location.search.includes("s=colour")
-          ? COLOUR_SCREEN
-          : SCREEN;
+      const screen = location.search.includes("s=task-osc")
+        ? TASK_OSC_SCREEN
+        : location.search.includes("s=task-highlights")
+          ? TASK_SCREEN
+          : location.search.includes("s=colour")
+            ? COLOUR_SCREEN
+            : SCREEN;
       const bytes = enc.encode(osc + screen);
       if (data instanceof Channel) setTimeout(() => data.onmessage(bytes.buffer), 50);
       return `backend-${next++}`;
