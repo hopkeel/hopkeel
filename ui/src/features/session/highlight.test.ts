@@ -105,3 +105,16 @@ it("slow_rule_turned_off_with_reason", () => {
   removeRule(slow);
   expect(ids()).toEqual([word]);
 });
+
+it("without lookbehind support the same whole-word, any-case matches come from a neighbour check", () => {
+  const cases = [
+    ["error", "x ERROR y Error error errors terror error_x"],
+    ["a.b", "axb a.b"],
+    ["[ERR]", "x[err]y"],
+    ["loss", "日本 Loss lossé élloss loss"],
+    ["日本", "日本 日本語 x日本"],
+    ["𝒜b", "𝒜b x𝒜b 𝒜bc 𝒜b"],
+  ] as const;
+  for (const [word, text] of cases) expect(wordHits(word, text, false), word).toEqual(wordHits(word, text, true));
+  expect(wordHits("error", "x ERROR errors", false)).toEqual([[2, 5]]);
+});

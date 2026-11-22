@@ -13,6 +13,13 @@ beforeEach(() => {
   setSetting({ finishedNotices: true });
 });
 
+it("says once when pattern highlighting isn't available in this window (no rule is blamed)", () => {
+  useHighlights.setState({ unavailable: true });
+  render(<Highlighting />);
+  expect(screen.getByRole("status")).toHaveTextContent("Pattern highlighting isn't available in this window.");
+  useHighlights.setState({ unavailable: false });
+});
+
 it("adds a word, refuses a bad pattern with its reason, says why a rule is off, and switches the notice", async () => {
   render(<Highlighting />);
   expect(screen.getByText("Turned off: this pattern took too long on one line.")).toBeInTheDocument();

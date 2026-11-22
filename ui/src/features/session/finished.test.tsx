@@ -483,6 +483,36 @@ it("a stream of changing OSC 9;4 reports writes the store at most once per frame
   off();
 });
 
+it("a held progress report never outlives the command: it lands before the end, which then clears it", () => {
+  render(<Shell />);
+  // A marked shell: the program reports 99 then 100 and exits without 9;4;0; the shell sends D, all in one write.
+  act(() => {
+    onOsc133(b, "C");
+    onOsc9(b, "4;1;99");
+    onOsc9(b, "4;1;100");
+    at(20_000);
+    onOsc133(b, "D;0");
+  });
+  act(() => flushProgress());
+  expect(useTasks.getState().tasks[b]?.progress).toBeNull();
+  expect(useTasks.getState().tasks[b]?.run).toBeNull();
+  expect(tab(/bravo/)).not.toHaveTextContent("%");
+  // A shell without marks: the run started by Enter still ends by the idle fallback once output stops.
+  act(() => {
+    userEnter(a, false);
+    onOsc9(a, "4;1;99");
+    onOsc9(a, "4;1;100");
+  });
+  at(40_000);
+  act(() => sessionOutput(a));
+  act(() => flushProgress());
+  at(44_000);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(useTasks.getState().tasks[a]?.run).toBeNull();
+  expect(useTasks.getState().tasks[a]?.progress).toBeNull();
+  expect(tab(/alpha/)).not.toHaveTextContent("%");
+});
+
 it("the left row's card stays inside the window: near the bottom it opens upwards", () => {
   setSetting({ tabMode: "left", barCollapsed: false });
   render(<Shell />);

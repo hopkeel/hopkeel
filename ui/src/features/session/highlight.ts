@@ -72,7 +72,9 @@ function save(rules: HighlightRule[]) {
   }
 }
 
-type Store = { rules: HighlightRule[]; turnOffSlow: (id: string) => void };
+/** `unavailable`: this window's regex worker never loaded (or failed); /patterns/ mark nothing until a restart. */
+type Store = { rules: HighlightRule[]; unavailable?: boolean; turnOffSlow: (id: string) => void };
+export const UNAVAILABLE_NOTE = "Pattern highlighting isn't available in this window.";
 export const useHighlights = create<Store>(() => ({
   rules: readRules(),
   // Only a /pattern/ can be too slow: words run in linear time and are never turned off.
@@ -121,29 +123,62 @@ export function compileRule(pattern: string): { ok: true; rule: Compiled } | { o
 }
 
 const WORD_CHAR = /^[\p{L}\p{N}_]$/u;
-const words = new Map<string, RegExp>();
-/** A word as a whole-word, any-case pattern (owner 2026-11-22): the escaped text, with a word-boundary lookaround
- * only on a side where the word starts or ends with a letter, digit or underscore (so "[ERR]" matches anywhere). An
- * escaped literal with fixed-width lookarounds runs in linear time: it stays on the main thread, never timed. */
-function wordPattern(word: string): RegExp {
-  let re = words.get(word);
-  if (!re) {
+/** Lookbehind needs WebKitGTK 2.40 / Safari 16.4; older engines get the neighbour check below (detected once). */
+const HAS_LOOKBEHIND = (() => {
+  try {
+    return new RegExp("(?<!a)b", "u").test("b");
+  } catch {
+    return false;
+  }
+})();
+const words = new Map<string, { re: RegExp; start: boolean; end: boolean }>();
+/** A word as a whole-word, any-case pattern (owner 2026-11-22): the escaped text, with a word-boundary check only on
+ * a side where the word starts or ends with a letter, digit or underscore (so "[ERR]" matches anywhere). An escaped
+ * literal with fixed-width checks runs in linear time: it stays on the main thread, never timed. */
+function wordPattern(word: string, lookbehind: boolean) {
+  const key = `${lookbehind ? 1 : 0}${word}`;
+  let w = words.get(key);
+  if (!w) {
     const chars = [...word];
     const edge = (c: string | undefined) => c !== undefined && WORD_CHAR.test(c);
+    const start = edge(chars[0]);
+    const end = edge(chars[chars.length - 1]);
     const body = word.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-    const before = edge(chars[0]) ? "(?<![\\p{L}\\p{N}_])" : "";
-    const after = edge(chars[chars.length - 1]) ? "(?![\\p{L}\\p{N}_])" : "";
-    re = new RegExp(`${before}${body}${after}`, "giu");
-    words.set(word, re);
+    const before = lookbehind && start ? "(?<![\\p{L}\\p{N}_])" : "";
+    const after = lookbehind && end ? "(?![\\p{L}\\p{N}_])" : "";
+    w = { re: new RegExp(`${before}${body}${after}`, "giu"), start, end };
+    words.set(key, w);
   }
-  return re;
+  return w;
 }
-/** A word's places in a row, as [start, length] string offsets: whole words, any case. */
-export function wordHits(word: string, text: string): [number, number][] {
-  const re = wordPattern(word);
+/** The code point just before `i` (a surrogate pair read whole), or "". */
+function charBefore(text: string, i: number): string {
+  if (i <= 0) return "";
+  const c = text.charCodeAt(i - 1);
+  const pair = c >= 0xdc00 && c <= 0xdfff && i >= 2;
+  return String.fromCodePoint(text.codePointAt(pair ? i - 2 : i - 1) ?? 0);
+}
+const charAt = (text: string, i: number) => (i < text.length ? String.fromCodePoint(text.codePointAt(i) ?? 0) : "");
+
+/** A word's places in a row, as [start, length] string offsets: whole words, any case. `lookbehind` is for tests. */
+export function wordHits(word: string, text: string, lookbehind = HAS_LOOKBEHIND): [number, number][] {
+  const { re, start, end } = wordPattern(word, lookbehind);
   const hits: [number, number][] = [];
   re.lastIndex = 0;
-  for (let m = re.exec(text); m && hits.length < MAX_HITS; m = re.exec(text)) hits.push([m.index, m[0].length]);
+  for (let m = re.exec(text); m && hits.length < MAX_HITS; m = re.exec(text)) {
+    const at = m.index;
+    const len = m[0].length;
+    // Without lookbehind: the neighbours are checked here; a miss moves on by one character.
+    if (
+      !lookbehind &&
+      ((start && WORD_CHAR.test(charBefore(text, at))) || (end && WORD_CHAR.test(charAt(text, at + len))))
+    ) {
+      // A whole code point on: under the u flag an index inside a surrogate pair is moved back to its start.
+      re.lastIndex = at + ((text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1);
+      continue;
+    }
+    hits.push([at, len]);
+  }
   return hits;
 }
 /** The line under the add field. */

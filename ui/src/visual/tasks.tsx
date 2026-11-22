@@ -37,7 +37,7 @@ const running = (command: string | null, ago: number, percent: number | null, st
   marks: true,
   alt: false,
   run: { at: Date.now() - ago, command, out: Date.now(), enter: false },
-  progress: percent === null ? null : { state, percent, at: Date.now() - ago },
+  progress: percent === null ? null : { state, percent, at: Date.now() - ago, last: Date.now() },
   done: null,
 });
 

@@ -6,6 +6,7 @@ import {
   COLOUR_NAME,
   HIGHLIGHT_COLOURS,
   SLOW_NOTE,
+  UNAVAILABLE_NOTE,
   WORD_NOTE,
   addRule,
   removeRule,
@@ -21,6 +22,7 @@ const FINISHED_LABEL = "Tell me when a long command finishes in a tab I'm not lo
 /** Settings › Terminal: Highlighting (word or /pattern/, colour, switch) and the command-finished notice (Task 21). */
 export function Highlighting() {
   const rules = useHighlights((s) => s.rules);
+  const unavailable = useHighlights((s) => !!s.unavailable);
   const finished = useSettings((s) => s.finishedNotices);
   const [pattern, setPattern] = useState("");
   const [colour, setColour] = useState<HighlightColour>("red");
@@ -35,6 +37,11 @@ export function Highlighting() {
       <div>
         <h3>Highlighting</h3>
         <p className="set-note">Words or /patterns/ to colour in every terminal on this device.</p>
+        {unavailable && rules.some((r) => r.pattern.startsWith("/")) && (
+          <p className="hl-note" role="status">
+            {UNAVAILABLE_NOTE}
+          </p>
+        )}
         {rules.length > 0 && (
           <ul className="hl-list" aria-label="Highlights">
             {rules.map((r) => (

@@ -166,6 +166,7 @@ export function attachHighlights(
         rows,
         kind,
         alive: () => !stopped && entries.some((e) => !e.dead && !e.marker.isDisposed),
+        rowAlive: (i) => !entries[i]?.dead && !entries[i]?.marker.isDisposed,
         done: (i, hits) => {
           const e = entries[i];
           if (!e || stopped) return;

@@ -16,6 +16,7 @@ export const IDLE_MS = 3_000;
 const COMMAND_MAX = 80;
 const OSC_MAX = 1024;
 const DESKTOP_GAP_MS = 60_000;
+const STALE_PROGRESS_MS = 5 * 60_000;
 /** When each session last raised a desktop notice (memory only; a few entries per run). */
 const lastDesktop = new Map<string, number>();
 
@@ -30,7 +31,8 @@ export type Task = {
   alt: boolean;
   run: Run | null;
   /** OSC 9;4: 1 normal, 2 error, 3 no percent, 4 paused. */
-  progress: { state: 1 | 2 | 3 | 4; percent: number | null; at: number } | null;
+  /** `at`: the first report; `last`: the latest (a bar that stopped moving long ago holds no run open). */
+  progress: { state: 1 | 2 | 3 | 4; percent: number | null; at: number; last: number } | null;
   done: Done | null;
 };
 export type TaskEvent =
@@ -80,8 +82,11 @@ export function step(task: Task, ev: TaskEvent, now: number): { task: Task; fini
       return { task: { ...task, run: { ...task.run, out: now } } };
     case "tick": {
       const r = task.run;
-      // A command that still reports progress is running, however quiet its output.
-      if (!r || !r.enter || task.alt || task.progress || now - r.out < IDLE_MS) return { task };
+      // A command that still reports progress is running, however quiet its output; a full bar, or one that stopped
+      // moving five minutes ago, holds nothing open.
+      const p = task.progress;
+      const reporting = p && p.percent !== 100 && now - p.last < STALE_PROGRESS_MS;
+      if (!r || !r.enter || task.alt || reporting || now - r.out < IDLE_MS) return { task };
       return r.out - r.at >= LONG_MS ? finish(r, null, r.out) : { task: { ...task, run: null } };
     }
     case "alt":
@@ -90,7 +95,9 @@ export function step(task: Task, ev: TaskEvent, now: number): { task: Task; fini
       if (ev.state === 0) return { task: task.progress ? { ...task, progress: null } : task };
       // The same report again (programs repeat it): nothing changes.
       if (task.progress?.state === ev.state && task.progress.percent === ev.percent) return { task };
-      return { task: { ...task, progress: { state: ev.state, percent: ev.percent, at: task.progress?.at ?? now } } };
+      return {
+        task: { ...task, progress: { state: ev.state, percent: ev.percent, at: task.progress?.at ?? now, last: now } },
+      };
     case "end":
       return { task: task.run || task.progress ? { ...task, run: null, progress: null } : task };
   }
@@ -106,9 +113,17 @@ export function feed(id: string, ev: TaskEvent) {
   const s = useSessions.getState().sessions[id];
   if (!s || s.state !== "up") return;
   const now = Date.now();
-  const was = useTasks.getState().tasks[id] ?? EMPTY;
+  const stored = useTasks.getState().tasks[id] ?? EMPTY;
+  let was = stored;
+  // A progress report held for the next frame lands before anything else of this session (so a command's end clears
+  // it, never the other way round).
+  const held = ev.t === "progress" ? undefined : pendingProgress.get(id);
+  if (held) {
+    pendingProgress.delete(id);
+    was = step(was, held, now).task;
+  }
   const { task, finished } = step(was, ev, now);
-  if (task !== was) useTasks.setState((st) => ({ tasks: { ...st.tasks, [id]: task }, now }));
+  if (task !== stored) useTasks.setState((st) => ({ tasks: { ...st.tasks, [id]: task }, now }));
   if (finished) announce(id, finished);
 }
 
@@ -307,7 +322,12 @@ export function watchTasks() {
     const next = Object.fromEntries(
       Object.entries(tasks).flatMap(([id, t]): [string, Task][] => {
         const x = s.sessions[id];
-        if (!x) return [];
+        // An ended session's held progress goes with it; a closed one's desktop-notice time too.
+        if (x?.state !== "up") pendingProgress.delete(id);
+        if (!x) {
+          lastDesktop.delete(id);
+          return [];
+        }
         return [[id, x.state === "up" ? t : step(t, { t: "end" }, Date.now()).task]];
       }),
     );

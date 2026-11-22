@@ -13,11 +13,14 @@ export const MAX_QUEUED = 4;
 
 export type WorkerLike = {
   onmessage: ((e: MessageEvent) => void) | null;
+  /** A worker that fails to load (an older engine, a missing asset). */
+  onerror?: ((e: ErrorEvent) => void) | null;
   postMessage: (m: { id: number; source: string; flags: string; rows: string[] }) => void;
   terminate: () => void;
 };
 type RowHits = [number, number][];
-/** One rule over some rows of one attachment (`owner`); `alive` is false once none of its rows is still there. */
+/** One rule over some rows of one attachment (`owner`); `alive` is false once none of its rows is still there,
+ * `rowAlive` (when given) says it per row. */
 export type Job = {
   owner: object;
   rule: string;
@@ -26,9 +29,11 @@ export type Job = {
   rows: readonly string[];
   kind: "screen" | "backlog";
   alive: () => boolean;
+  rowAlive?: (row: number) => boolean;
   done: (row: number, hits: RowHits) => void;
 };
-type Batch = Job & { from: number };
+type Item = { text: string; alive: () => boolean; done: (hits: RowHits) => void };
+type Batch = Pick<Job, "owner" | "rule" | "source" | "flags" | "kind"> & { items: Item[] };
 
 const isReply = (v: unknown): v is { id: number; hits: RowHits[] } =>
   typeof v === "object" && v !== null && "id" in v && "hits" in v && typeof v.id === "number" && Array.isArray(v.hits);
@@ -42,28 +47,41 @@ export class RegexRunner {
   private seq = 0;
   /** Rules cut off by the limit: their later batches are dropped until revived. */
   private dead = new Set<string>();
+  /** The worker never loaded (or failed): no more pattern work in this window, and no rule is blamed. */
+  private unavailable = false;
 
   constructor(
     private make: () => WorkerLike,
     private onSlow: (rule: string) => void,
+    private onUnavailable: () => void = () => {},
   ) {}
 
   /** Queues `job`, split into batches of at most BATCH_ROWS rows; `done` gets each row's hits by its index in
    * `job.rows`, unless the rule is cut off or the attachment cancelled. */
   run(job: Job) {
-    if (this.dead.has(job.rule)) return;
-    for (let i = 0; i < job.rows.length; i += BATCH_ROWS)
-      this.queue.push({ ...job, rows: job.rows.slice(i, i + BATCH_ROWS), from: i });
-    this.trim(job.owner, job.rule);
+    if (this.unavailable || this.dead.has(job.rule)) return;
+    const { owner, rule, source, flags, kind } = job;
+    const items = job.rows.map((text, i): Item => ({
+      text,
+      alive: () => job.alive() && (job.rowAlive?.(i) ?? true),
+      done: (hits) => job.done(i, hits),
+    }));
+    for (let i = 0; i < items.length; i += BATCH_ROWS)
+      this.queue.push({ owner, rule, source, flags, kind, items: items.slice(i, i + BATCH_ROWS) });
+    this.trim(owner, rule);
     this.next();
   }
-  /** Keeps at most MAX_QUEUED batches of one attachment and rule: the oldest backlog ones go first. */
+  /** Keeps at most MAX_QUEUED batches of one attachment and rule: the oldest backlog ones go first. A dropped screen
+   * batch's rows that are still there ride on the newest screen batch (the scan asks again only for changed rows). */
   private trim(owner: object, rule: string) {
     const mine = () => this.queue.filter((b) => b.owner === owner && b.rule === rule);
     while (mine().length > MAX_QUEUED) {
       const all = mine();
       const drop = all.find((b) => b.kind === "backlog") ?? all[0];
+      if (!drop) return;
       this.queue = this.queue.filter((b) => b !== drop);
+      const newest = [...mine()].reverse().find((b) => b.kind === "screen");
+      if (drop.kind === "screen" && newest) newest.items.push(...drop.items.filter((it) => it.alive()));
     }
   }
   /** Batches waiting for an attachment (tests and diagnostics). */
@@ -83,11 +101,13 @@ export class RegexRunner {
     while (!this.busy) {
       const batch = this.queue.shift();
       if (!batch) return;
-      if (this.dead.has(batch.rule) || !batch.alive()) continue;
+      if (this.unavailable || this.dead.has(batch.rule)) continue;
+      batch.items = batch.items.filter((it) => it.alive());
+      if (!batch.items.length) continue;
       const w = (this.worker ??= this.start());
       const id = ++this.seq;
       this.busy = { id, batch, timer: this.arm(id, this.ready ? BATCH_MS : START_MS), graced: false };
-      w.postMessage({ id, source: batch.source, flags: batch.flags, rows: [...batch.rows] });
+      w.postMessage({ id, source: batch.source, flags: batch.flags, rows: batch.items.map((it) => it.text) });
     }
   }
 
@@ -106,6 +126,8 @@ export class RegexRunner {
       b.timer = this.arm(id, performance.now() - due > BATCH_MS / 2 ? BATCH_MS : 0);
       return;
     }
+    // Never said it was ready: the worker, not the rule, is at fault.
+    if (!this.ready) return this.giveUp();
     // Still running: stop it here; the rule goes off and its other batches with it.
     this.worker?.terminate();
     this.worker = null;
@@ -118,9 +140,24 @@ export class RegexRunner {
     this.next();
   }
 
+  /** Pattern highlighting is unavailable in this window: stop, drop the queue, tell once; rules stay as they are. */
+  private giveUp() {
+    if (this.busy) clearTimeout(this.busy.timer);
+    this.busy = null;
+    this.queue = [];
+    this.worker?.terminate();
+    this.worker = null;
+    if (this.unavailable) return;
+    this.unavailable = true;
+    this.onUnavailable();
+  }
+
   private start(): WorkerLike {
     const w = this.make();
     this.ready = false;
+    w.onerror = () => {
+      if (w === this.worker) this.giveUp();
+    };
     w.onmessage = (e) => {
       if (w !== this.worker) return;
       const b = this.busy;
@@ -138,7 +175,7 @@ export class RegexRunner {
       this.ready = true;
       clearTimeout(b.timer);
       this.busy = null;
-      e.data.hits.forEach((h, k) => b.batch.done(b.batch.from + k, h));
+      e.data.hits.forEach((h, k) => b.batch.items[k]?.done(h));
       this.next();
     };
     return w;
@@ -155,11 +192,12 @@ export class RegexRunner {
 
 /** The window's one runner (lazily, with the real worker). */
 let shared: RegexRunner | null = null;
-export function sharedRunner(onSlow: (rule: string) => void): RegexRunner | null {
+export function sharedRunner(onSlow: (rule: string) => void, onUnavailable: () => void): RegexRunner | null {
   if (typeof Worker === "undefined") return null;
   shared ??= new RegexRunner(
     () => new Worker(new URL("./regex.worker.ts", import.meta.url), { type: "module" }),
     onSlow,
+    onUnavailable,
   );
   return shared;
 }

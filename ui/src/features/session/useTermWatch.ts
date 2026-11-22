@@ -39,7 +39,10 @@ export function useHighlightMarks(term: Terminal | null, themeId: ThemeId) {
       term,
       rules,
       fills,
-      sharedRunner((id) => useHighlights.getState().turnOffSlow(id)),
+      sharedRunner(
+        (id) => useHighlights.getState().turnOffSlow(id),
+        () => useHighlights.setState({ unavailable: true }),
+      ),
     );
   }, [term, rules, themeId]);
 }

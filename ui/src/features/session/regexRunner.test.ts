@@ -155,3 +155,49 @@ it("cancel drops an attachment's queued batches; dead rows are skipped; the queu
   expect(done).toContain("a45");
   runner.dispose();
 });
+
+it("a dropped screen batch's live rows ride on the newest screen batch, so visible rows still get their marks", async () => {
+  const runner = new RegexRunner(
+    () => new Fake(() => false, 10),
+    () => {},
+  );
+  const a = {};
+  const done: string[] = [];
+  for (let i = 0; i < 8; i++)
+    runner.run(job("r", "x", [`s${i}`], () => done.push(`s${i}`), { owner: a, kind: "screen" }));
+  expect(runner.queued(a)).toBeLessThanOrEqual(MAX_QUEUED);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(done.sort()).toEqual(["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
+  runner.dispose();
+});
+
+it("a worker that never loads (or fails) turns no rule off: pattern highlighting is unavailable in this window", async () => {
+  const slow = vi.fn();
+  const gone = vi.fn();
+  // Never ready, never answers.
+  const silent = new RegexRunner(() => ({ onmessage: null, postMessage: () => {}, terminate: () => {} }), slow, gone);
+  silent.run(job("r1", "x", ["x"], () => {}));
+  silent.run(job("r2", "y", ["y"], () => {}));
+  await vi.advanceTimersByTimeAsync(START_MS * 3);
+  expect(slow).not.toHaveBeenCalled();
+  expect(gone).toHaveBeenCalledTimes(1);
+  // A worker that fails to load: the same, and nothing more is tried in this window.
+  let made = 0;
+  const failing = new RegexRunner(
+    () => {
+      made++;
+      const w: WorkerLike = { onmessage: null, onerror: null, postMessage: () => {}, terminate: () => {} };
+      queueMicrotask(() => w.onerror?.(new ErrorEvent("error")));
+      return w;
+    },
+    slow,
+    gone,
+  );
+  failing.run(job("r1", "x", ["x"], () => {}));
+  await vi.advanceTimersByTimeAsync(1);
+  failing.run(job("r2", "y", ["y"], () => {}));
+  await vi.advanceTimersByTimeAsync(START_MS * 3);
+  expect(slow).not.toHaveBeenCalled();
+  expect(gone).toHaveBeenCalledTimes(2);
+  expect(made).toBe(1);
+});
