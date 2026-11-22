@@ -10,9 +10,9 @@ import { setSetting, tabOrder, useSettings } from "../state/tabs";
 import { Icon, IconButton } from "./icons";
 import { CLOSE_KEY } from "./platform";
 import { useMenu, viaBackdrop } from "./menus";
-import { MARK_LABEL, rowMark, statusWords, useUnseen, type Mark } from "./sessionMarks";
+import { MARK_LABEL, rowMark, statusWords, type Mark } from "./sessionMarks";
 import { STATUS_LABEL } from "./tabInfo";
-import { useSessionView } from "./tabView";
+import { progressFill, useSessionView } from "./tabView";
 import { isPickClick, togglePick } from "../features/split/split";
 import { PickNum, pickHandlers, useSplitFace, type SplitFace } from "../features/split/pickFace";
 
@@ -124,11 +124,12 @@ function SessionRow({
   acts: RowActs;
 }) {
   const v = useSessionView(id, active);
-  const unseen = useUnseen((s) => s.tabs.includes(id));
   const split = useSplitFace(id);
   if (!v) return null;
-  const mark = rowMark(v, unseen);
+  const mark = rowMark(v, !!v.done);
   const words = statusWords(v);
+  // Task 21: a running command's progress takes the second line's status words.
+  const sub = v.percent != null ? `${v.percent}% done` : v.elapsed ? `running ${v.elapsed}` : words;
   const name = [
     v.name,
     mark && MARK_LABEL[mark].toLowerCase(),
@@ -145,6 +146,7 @@ function SessionRow({
       onActivate={onActivate}
       className="lb-srow"
       split={split}
+      percent={v.percent}
       onAux={() => !v.pinned && acts.onClose(id)}
       onMenu={() => acts.onMenu(id)}
       close={
@@ -179,7 +181,7 @@ function SessionRow({
           {v.saving && <span className="tab-sv">Saving</span>}
         </span>
         <span className="lb-sub">
-          {v.vaultShort}, {words}
+          {v.vaultShort}, {sub}
         </span>
       </span>
       {split.picked > 0 && <PickNum n={split.picked} colour={v.colour} />}
@@ -255,10 +257,17 @@ export function Row(p: {
   close?: ReactNode;
   /** Session rows: picked to split the screen (Ctrl/⌘-click, Ctrl/⌘+Space), lit while in the view on screen. */
   split?: SplitFace;
+  /** Session rows: the percent a running command reports, as a fill behind the row. */
+  percent?: number | null;
 }) {
   const split = p.split;
   return (
-    <span className="lb-wrap" data-lit={split?.lit || undefined}>
+    <span
+      className="lb-wrap"
+      data-lit={split?.lit || undefined}
+      data-prog={p.percent != null || undefined}
+      style={progressFill(p.percent)}
+    >
       <button
         type="button"
         role="tab"

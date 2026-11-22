@@ -163,6 +163,7 @@ function Row({ n, now, close }: { n: Notice; now: number; close: () => void }) {
               <button
                 key={a.label}
                 className={a.primary ? "tb pri" : "tb"}
+                aria-label={a.name}
                 onClick={() => {
                   if (a.dialog) close();
                   a.run();

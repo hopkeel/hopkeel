@@ -31,6 +31,7 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     unicode = { activeVersion: "" };
     options = {};
+    buffer = { active: { type: "normal" }, onBufferChange: () => ({ dispose() {} }) };
     cols = 80;
     rows = 24;
     refresh() {}
@@ -38,6 +39,14 @@ vi.mock("@xterm/xterm", () => ({
     open() {}
     attachCustomKeyEventHandler() {}
     dispose() {}
+    // Task 21's prompt-mark, progress and output watch (session/useTermWatch.ts).
+    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    onWriteParsed() {
+      return { dispose() {} };
+    }
+    onData() {
+      return { dispose() {} };
+    }
     onTitleChange() {
       return { dispose() {} };
     }

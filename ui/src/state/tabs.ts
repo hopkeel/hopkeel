@@ -43,6 +43,8 @@ export type Settings = {
   vaultColours: Readonly<Record<string, string>>;
   /** The vault last opened in view on this device (null: Personal); it comes back after lock and restart. */
   lastVault: string | null;
+  /** Tell me when a long command finishes in a tab I'm not looking at (Task 21). */
+  finishedNotices: boolean;
 };
 export type TabMode = "top" | "left";
 export const BAR_MIN = 220;
@@ -76,6 +78,7 @@ const DEFAULTS: Settings = {
   groupByVault: false,
   vaultColours: {},
   lastVault: null,
+  finishedNotices: true,
 };
 const HEX = /^#[0-9a-f]{6}$/i;
 const toColours = (v: unknown): Record<string, string> =>
@@ -119,6 +122,7 @@ export function readSettings(): Settings {
       groupByVault: bool(p.groupByVault, DEFAULTS.groupByVault),
       vaultColours: toColours(p.vaultColours),
       lastVault: typeof p.lastVault === "string" && p.lastVault ? p.lastVault : null,
+      finishedNotices: bool(p.finishedNotices, DEFAULTS.finishedNotices),
     };
   } catch {
     return DEFAULTS;
@@ -151,6 +155,7 @@ export function setSetting(patch: Partial<Settings>) {
         groupByVault: s.groupByVault,
         vaultColours: s.vaultColours,
         lastVault: s.lastVault,
+        finishedNotices: s.finishedNotices,
       }),
     );
   } catch {

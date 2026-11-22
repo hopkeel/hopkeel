@@ -265,6 +265,18 @@ const SCENES: [string, number, number, string?][] = [
   ...["sess-run-on-connect", "sess-ask", "sess-ask-team", "sess-save-menu", "sess-saving", "sess-saving-split"].map(
     (s): [string, number, number] => [s, 1400, 820],
   ),
+  // Task 21 (M3Sessions): highlights in the terminal, Settings › Highlighting, a finished command in another tab
+  // (tick and toast), progress on tabs (percent and elapsed), the busy tab's hover card; tabs on top and on the left.
+  ...[
+    "task-highlights",
+    "task-settings",
+    "task-finished",
+    "task-finished-left",
+    "task-progress",
+    "task-progress-left",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
+  ["task-hover", 1400, 820, "pointer:.tab-wrap[data-prog] [role=tab]"],
+  ["task-hover-elapsed", 1400, 820, "pointer:.tab-wrap:not([data-prog]):has(.tab-task) [role=tab]"],
   // Owner R1 (OwnerTabs, OwnerVaultTab): the vault tab with Hosts and Keychain fixed beside it, its menu; the left bar
   // expanded, grouped by vault, collapsed and peeking; Settings › Appearance › Tabs; the strip's menu; the Keychain.
   ...[

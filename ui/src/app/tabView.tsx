@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
 import { osGlyph, osName, type Glyph } from "../features/os/osGlyph";
@@ -12,6 +12,9 @@ import { useBroadcast } from "../features/panes/Broadcast";
 import { useFocused } from "../features/panes/panes";
 import { useOnScreen } from "../features/split/split";
 import { isTabPinned, useSessions } from "../state/sessions";
+import { useTaskFace } from "../features/session/finished";
+import { Icon } from "./icons";
+import { useUnseen } from "./sessionMarks";
 import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle, useUnverified, type Status } from "./tabInfo";
 
 /** What a tab shows, for its tab in the strip and its row in the "+N" menu. */
@@ -27,10 +30,26 @@ export type TabFaceProps = {
   attention?: boolean;
   /** A pane of the tab is saving its output (P96): "Saving" after the name. */
   saving?: boolean;
+  /** Task 21: the percent a command reports (OSC 9;4), else how long a long command has run ("18 min"). */
+  percent?: number | null;
+  elapsed?: string | null;
+  /** A command (or the session) finished out of sight and the tab hasn't been seen since: a tick. */
+  done?: boolean;
 };
 
 /** Lead mark, label, program, env tag and the Broadcast / attention marks: the inside of a tab. */
-export function TabFace({ label, program, lead, env, broadcast, attention, saving }: Readonly<TabFaceProps>) {
+export function TabFace({
+  label,
+  program,
+  lead,
+  env,
+  broadcast,
+  attention,
+  saving,
+  percent,
+  elapsed,
+  done,
+}: Readonly<TabFaceProps>) {
   return (
     <>
       {lead}
@@ -43,10 +62,24 @@ export function TabFace({ label, program, lead, env, broadcast, attention, savin
       )}
       {broadcast && <span className="env tab-bc">Broadcast</span>}
       {saving && <span className="tab-sv">Saving</span>}
+      {percent != null ? (
+        <span className="tab-task">{percent}%</span>
+      ) : (
+        elapsed && <span className="tab-task">{elapsed}</span>
+      )}
+      {done && (
+        <span className="tab-done" aria-hidden="true">
+          <Icon name="check" />
+        </span>
+      )}
       {attention && <span className="tab-attn" aria-hidden="true" />}
     </>
   );
 }
+
+/** The tab's (or row's) background fill to the reported percent; tabbar.css draws it where `data-prog` is set. */
+export const progressFill = (percent: number | null | undefined): CSSProperties =>
+  percent == null ? {} : ({ "--p": `${percent}%` } as CSSProperties); // a custom property is not in CSSProperties
 
 export type SessionView = TabFaceProps & {
   pinned: boolean;
@@ -90,7 +123,10 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
   const look = useVaultLook(useVaultOf(hostId));
   // A pane of the view on screen is seen, as the active tab is.
   const seen = useOnScreen(id) || active;
+  const { percent, elapsed } = useTaskFace(sid);
+  const done = useUnseen((u) => u.tabs.includes(id));
   if (!s) return null;
+  const task = percent != null ? `, ${percent}% done` : elapsed ? `, running ${elapsed}` : "";
   const st = sessionStatus(s);
   const os = s.target.local ? localOs : (s.os ?? cached ?? null);
   const glyph = osGlyph(os);
@@ -116,6 +152,9 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     env,
     broadcast,
     saving,
+    percent,
+    elapsed,
+    done,
     status: st,
     glyph,
     osText,
@@ -128,9 +167,11 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
         ? [pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ") +
           (broadcast ? ", broadcast on" : "") +
           (saving ? ", saving output" : "") +
+          task +
           (unverified ? ", unverified change waiting" : "")
         : [pinned && "Pinned", state, s.title, env, broadcast && "Broadcast"].filter(Boolean).join(" ") +
           (saving ? ", saving output" : "") +
+          task +
           (unverified ? ", unverified change waiting" : ""),
   };
 }

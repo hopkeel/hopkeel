@@ -13,7 +13,7 @@ let setTitle: (t: string) => void = () => {};
 const titleDisposed = vi.fn();
 type KeyHandler = (e: KeyboardEvent) => boolean;
 const keyHandlers: KeyHandler[] = [];
-const buffer = { active: { type: "normal" } };
+const buffer = { active: { type: "normal" }, onBufferChange: () => ({ dispose() {} }) };
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     unicode = { activeVersion: "" };
@@ -34,6 +34,14 @@ vi.mock("@xterm/xterm", () => ({
     }
     dispose() {}
     onResize() {
+      return { dispose() {} };
+    }
+    // Task 21's prompt-mark, progress and output watch (session/useTermWatch.ts).
+    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    onWriteParsed() {
+      return { dispose() {} };
+    }
+    onData() {
       return { dispose() {} };
     }
     onTitleChange(cb: (t: string) => void) {

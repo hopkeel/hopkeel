@@ -1,0 +1,224 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("../../bindings", async (orig) => ({
+  ...(await orig<object>()),
+  // Every command the shell calls resolves to an empty list.
+  commands: new Proxy({}, { get: () => async () => [] }),
+}));
+vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => <div /> }));
+vi.mock("../hosts/HostsTab", () => ({ HostsTab: () => null }));
+vi.mock("../hosts/Keychain", () => ({ Keychain: () => null }));
+import { Shell } from "../../app/App";
+import { useUnseen } from "../../app/sessionMarks";
+import { useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { setSetting } from "../../state/tabs";
+import { setActive, useUi } from "../../state/ui";
+import { useLocalInfo } from "../local/local";
+import { useNotices } from "../notify/store";
+import { focusedOf, splitPane } from "../panes/panes";
+import { isOnScreen, useSplit } from "../split/split";
+import { useFinishedToast, useTasks, userEnter, onOsc133, onOsc9, sessionOutput } from "./finished";
+
+let a = "";
+let b = "";
+const T0 = new Date("2026-11-22T10:00:00Z").getTime();
+const tab = (name: RegExp) => screen.getByRole("tab", { name });
+const at = (ms: number) => act(() => vi.setSystemTime(T0 + ms));
+
+beforeEach(() => {
+  vi.useFakeTimers({
+    shouldAdvanceTime: false,
+    toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+  });
+  vi.setSystemTime(T0);
+  useSessions.setState({ sessions: {} });
+  useTasks.setState({ tasks: {} });
+  useNotices.setState({ items: [] });
+  useUnseen.setState({ tabs: [] });
+  useFinishedToast.setState({ toast: null });
+  useSplit.setState({ tree: null, picked: [] });
+  setSetting({ finishedNotices: true, tabMode: "top" });
+  useHosts.setState({ navVault: null });
+  a = useSessions.getState().open({ quick: "me@alpha" }, "alpha");
+  b = useSessions.getState().open({ quick: "me@bravo" }, "bravo");
+  useSessions.getState().markUp(a, "b-a");
+  useSessions.getState().markUp(b, "b-b");
+  setActive(a);
+  useLocalInfo.setState({ info: { os: null, shell: "/bin/sh", home: "/home/me" } as never });
+});
+afterEach(() => vi.useRealTimers());
+
+it("osc_9_4_progress_on_tab", () => {
+  render(<Shell />);
+  act(() => onOsc9(b, "4;1;42"));
+  expect(tab(/bravo/)).toHaveTextContent("42%");
+  expect(tab(/bravo/)).toHaveAccessibleName(/, 42% done/);
+  expect(tab(/bravo/).closest(".tab-wrap")).toHaveStyle({ "--p": "42%" });
+  // Out-of-range percents are clamped; 9;4;0 clears it; a plain OSC 9 (a message) changes nothing.
+  act(() => onOsc9(b, "4;1;250"));
+  expect(tab(/bravo/)).toHaveTextContent("100%");
+  act(() => onOsc9(b, "4;0"));
+  expect(tab(/bravo/)).not.toHaveTextContent("%");
+  act(() => onOsc9(b, "hello"));
+  expect(tab(/bravo/)).not.toHaveTextContent("%");
+  // Left bar: the second line says it, and the row fills too.
+  act(() => onOsc9(b, "4;1;42"));
+  act(() => setSetting({ tabMode: "left" }));
+  expect(tab(/bravo/)).toHaveTextContent("42% done");
+  // The session ending clears it.
+  act(() => useSessions.getState().applyEvent(b, { type: "Closed", data: null }));
+  expect(tab(/bravo/)).not.toHaveTextContent("%");
+});
+
+it("elapsed_shown_after_10s_without_progress", () => {
+  render(<Shell />);
+  act(() => userEnter(b, false));
+  // 9 s in (the tick moves the clock a second): nothing yet; at 10 s the time shows.
+  at(8_000);
+  act(() => sessionOutput(b));
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(tab(/bravo/)).not.toHaveTextContent(/\d+ s|min/);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(tab(/bravo/)).toHaveTextContent("10 s");
+  // Output keeps coming: the command is still running at 18 minutes.
+  for (let m = 1; m <= 18; m++) {
+    at(m * 60_000);
+    act(() => sessionOutput(b));
+  }
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(tab(/bravo/)).toHaveTextContent("18 min");
+  expect(tab(/bravo/)).toHaveAccessibleName(/, running 18 min/);
+});
+
+it("finished_notice_only_when_backgrounded", () => {
+  render(<Shell />);
+  // A long command in the background tab: notice, toast and the tick.
+  act(() => onOsc133(b, "C"));
+  at(2 * 3600_000 + 14 * 60_000);
+  act(() => onOsc133(b, "D;0"));
+  const [n] = useNotices.getState().items;
+  expect(n).toMatchObject({ kind: "notice", title: "Finished on bravo" });
+  expect(n?.source).toBe("A command ran 2 h 14 min and exited 0");
+  const toast = screen.getByRole("status", { name: "Finished on bravo" });
+  expect(toast).toHaveTextContent("A command ran 2 h 14 min and exited 0.");
+  expect(within(toast).getByRole("button", { name: "Show bravo" })).toBeInTheDocument();
+  expect(useUnseen.getState().tabs).toContain(b);
+  expect(tab(/bravo/)).toHaveAccessibleName(/finished, not seen/);
+
+  // The same in the tab on screen: nothing.
+  useNotices.setState({ items: [] });
+  act(() => onOsc133(a, "C"));
+  at(3 * 3600_000);
+  act(() => onOsc133(a, "D;1"));
+  expect(useNotices.getState().items).toEqual([]);
+  expect(useUnseen.getState().tabs).not.toContain(a);
+
+  // A short one in the background: nothing.
+  act(() => onOsc133(b, "C"));
+  at(3 * 3600_000 + 9_000);
+  act(() => onOsc133(b, "D;0"));
+  expect(useNotices.getState().items).toEqual([]);
+
+  // With the setting off: no notice (the tab still gets its tick).
+  act(() => setSetting({ finishedNotices: false }));
+  useUnseen.setState({ tabs: [] });
+  act(() => onOsc133(b, "C"));
+  at(4 * 3600_000);
+  act(() => onOsc133(b, "D;0"));
+  expect(useNotices.getState().items).toEqual([]);
+  expect(useUnseen.getState().tabs).toContain(b);
+});
+
+it("the idle fallback: no prompt marks, output idle 3 s after a command ran 10 s or more", () => {
+  render(<Shell />);
+  act(() => userEnter(b, false));
+  at(30_000);
+  act(() => sessionOutput(b));
+  // The tick moves the clock on by a second too.
+  at(31_000);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(useNotices.getState().items).toEqual([]);
+  at(33_000);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(useNotices.getState().items[0]?.source).toBe("A command ran 30 s");
+});
+
+it("hover_card_shows_running_and_progress", () => {
+  render(<Shell />);
+  act(() => onOsc133(b, "C;cmdline=./sync-checkpoints.sh\x1b[31m"));
+  act(() => onOsc9(b, "4;1;42"));
+  at(12 * 60_000);
+  act(() => sessionOutput(b));
+  fireEvent.focus(tab(/bravo/));
+  const card = screen.getByRole("tooltip");
+  expect(card).toHaveTextContent("Running ./sync-checkpoints.sh");
+  expect(card).toHaveTextContent("12 min so far, 42% done");
+  act(() => onOsc9(b, "4;0"));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("No progress reported");
+  // Without command text: "a command".
+  act(() => onOsc133(b, "D;0"));
+  act(() => onOsc133(b, "C"));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Running a command");
+});
+
+it("finished_card_shows_exit", () => {
+  render(<Shell />);
+  act(() => onOsc133(b, "C;cmdline=train.sh"));
+  at(20_000);
+  act(() => onOsc133(b, "D;2"));
+  at(20_000 + 5 * 60_000);
+  fireEvent.focus(tab(/bravo/));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Finished 5 min ago, exit 2");
+  // An unknown exit is left out.
+  act(() => onOsc133(b, "C"));
+  at(20_000 + 6 * 60_000);
+  act(() => onOsc133(b, "A"));
+  expect(screen.getByRole("tooltip")).toHaveTextContent(/Finished just now$/);
+});
+
+it("finished_notice_show_jumps_to_the_tab", () => {
+  render(<Shell />);
+  const vault = useHosts.getState().navVault;
+  // A pane of a split tab: Show opens the tab and focuses that pane.
+  const pane = splitPane(b, "row");
+  useSessions.getState().markUp(pane, "b-b2");
+  setActive(a);
+  act(() => onOsc133(pane, "C"));
+  at(60_000);
+  act(() => onOsc133(pane, "D;0"));
+  fireEvent.click(
+    within(screen.getByRole("status", { name: "Finished on bravo" })).getByRole("button", { name: "Show bravo" }),
+  );
+  expect(useUi.getState().active).toBe(b);
+  expect(focusedOf(b)).toBe(pane);
+  expect(useHosts.getState().navVault).toBe(vault);
+
+  // A tab in the split view (owner R4): Show brings the view back on screen.
+  const c = useSessions.getState().open({ quick: "me@charlie" }, "charlie");
+  useSplit.setState({
+    tree: { kind: "row", ratio: 0.5, a: { kind: "leaf", sessionId: a }, b: { kind: "leaf", sessionId: b } } as never,
+  });
+  setActive(c);
+  act(() => onOsc133(a, "C"));
+  at(120_000);
+  act(() => onOsc133(a, "D;0"));
+  const n = useNotices.getState().items.find((x) => x.title === "Finished on alpha");
+  act(() => n?.actions[0]?.run());
+  expect(useUi.getState().active).toBe(a);
+  expect(isOnScreen(b)).toBe(true);
+
+  // The tab closed meanwhile: Show is gone and the entry says so.
+  setActive(c);
+  act(() => onOsc133(a, "C"));
+  at(240_000);
+  act(() => onOsc133(a, "D;0"));
+  act(() => useSessions.getState().closeTab(a));
+  const gone = useNotices.getState().items.find((x) => x.title === "Finished on alpha");
+  expect(gone?.actions).toEqual([]);
+  expect(gone?.meta).toEqual(["Tab closed"]);
+  const toast = screen.getByRole("status", { name: "Finished on alpha" });
+  expect(toast).toHaveTextContent("Tab closed");
+  expect(within(toast).queryByRole("button", { name: /Show/ })).toBeNull();
+});

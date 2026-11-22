@@ -1,0 +1,272 @@
+// Command-finished notices and task progress (Task 21, board M3Sessions). Fed by the terminal's OSC 133 prompt marks,
+// OSC 9;4 progress, Enter and output (useTaskWatch), with an idle fallback for shells that send no marks. Memory only:
+// command text is remote text, cleaned here, never saved and never put in a desktop notification.
+import { create } from "zustand";
+import { useUnseen } from "../../app/sessionMarks";
+import { hasTab, useSessions } from "../../state/sessions";
+import { activateTab, useSettings } from "../../state/tabs";
+import { cleanTitle } from "../terminal/programTitle";
+import { notify, useNotices } from "../notify/store";
+import { focusPane } from "../panes/panes";
+import { isOnScreen } from "../split/split";
+
+/** A command counts as long from 10 s; without prompt marks it ended once output is idle for 3 s. */
+export const LONG_MS = 10_000;
+export const IDLE_MS = 3_000;
+const COMMAND_MAX = 80;
+
+type Run = { at: number; command: string | null; out: number };
+type Done = { at: number; ran: number; exit: number | null; command: string | null };
+export type Task = {
+  /** The shell sends OSC 133 marks: the idle fallback is off. */
+  marks: boolean;
+  /** A full-screen program has the screen (alternate buffer): no fallback start or end. */
+  alt: boolean;
+  run: Run | null;
+  /** OSC 9;4: 1 normal, 2 error, 3 no percent, 4 paused. */
+  progress: { state: 1 | 2 | 3 | 4; percent: number | null; at: number } | null;
+  done: Done | null;
+};
+export type TaskEvent =
+  | { t: "A" | "B" }
+  | { t: "C"; command: string | null }
+  | { t: "D"; exit: number | null }
+  | { t: "enter" }
+  | { t: "out" }
+  | { t: "tick" }
+  | { t: "alt"; on: boolean }
+  | { t: "progress"; state: 0 | 1 | 2 | 3 | 4; percent: number | null }
+  | { t: "end" };
+
+const EMPTY: Task = { marks: false, alt: false, run: null, progress: null, done: null };
+
+/** One step of a session's task: the new state, and the finished command when it ran long enough to tell. */
+export function step(task: Task, ev: TaskEvent, now: number): { task: Task; finished?: Done } {
+  const finish = (run: Run, exit: number | null, at = now, extra: Partial<Task> = {}) => {
+    const done = { at, ran: at - run.at, exit, command: run.command };
+    return {
+      task: { ...task, ...extra, run: null, progress: null, done },
+      ...(done.ran >= LONG_MS ? { finished: done } : {}),
+    };
+  };
+  switch (ev.t) {
+    case "A":
+      // The prompt came back: whatever ran has ended (no D: exit unknown).
+      return task.run
+        ? finish(task.run, null, now, { marks: true })
+        : { task: task.marks ? task : { ...task, marks: true } };
+    case "B":
+      return { task: task.marks ? task : { ...task, marks: true } };
+    case "C":
+      return { task: { ...task, marks: true, run: { at: now, command: ev.command, out: now }, done: null } };
+    case "D":
+      return task.run ? finish(task.run, ev.exit, now, { marks: true }) : { task: { ...task, marks: true } };
+    case "enter":
+      if (task.run || task.alt) return { task };
+      return { task: { ...task, run: { at: now, command: null, out: now }, done: null } };
+    case "out":
+      // Output arrives every frame: the time is only needed to the half second.
+      if (!task.run || now - task.run.out < 500) return { task };
+      return { task: { ...task, run: { ...task.run, out: now } } };
+    case "tick": {
+      const r = task.run;
+      if (!r || task.marks || task.alt || now - r.out < IDLE_MS) return { task };
+      return r.out - r.at >= LONG_MS ? finish(r, null, r.out) : { task: { ...task, run: null } };
+    }
+    case "alt":
+      return { task: task.alt === ev.on ? task : { ...task, alt: ev.on } };
+    case "progress":
+      if (ev.state === 0) return { task: task.progress ? { ...task, progress: null } : task };
+      return { task: { ...task, progress: { state: ev.state, percent: ev.percent, at: task.progress?.at ?? now } } };
+    case "end":
+      return { task: task.run || task.progress ? { ...task, run: null, progress: null } : task };
+  }
+}
+
+export const useTasks = create<{ tasks: Readonly<Record<string, Task>>; now: number }>(() => ({
+  tasks: {},
+  now: Date.now(),
+}));
+
+/** Feeds one event to a session's task (an unknown or ended session is ignored). */
+export function feed(id: string, ev: TaskEvent) {
+  const s = useSessions.getState().sessions[id];
+  if (!s || s.state !== "up") return;
+  const now = Date.now();
+  const was = useTasks.getState().tasks[id] ?? EMPTY;
+  const { task, finished } = step(was, ev, now);
+  if (task !== was) useTasks.setState((st) => ({ tasks: { ...st.tasks, [id]: task }, now }));
+  if (finished) announce(id, finished);
+}
+
+/** OSC 133 (A prompt, B command line, C running, D;exit finished). `C;cmdline=` / `C;cmdline_url=` carry the
+ * command where the shell sends it. */
+export function onOsc133(id: string, data: string): boolean {
+  const [kind, ...rest] = data.split(";");
+  if (kind === "A" || kind === "B") feed(id, { t: kind });
+  else if (kind === "C") {
+    const raw = rest.join(";");
+    let command: string | null = null;
+    if (raw.startsWith("cmdline=")) command = raw.slice(8);
+    else if (raw.startsWith("cmdline_url="))
+      try {
+        command = decodeURIComponent(raw.slice(12));
+      } catch {
+        command = null;
+      }
+    feed(id, { t: "C", command: (command && cleanTitle(command, COMMAND_MAX)) || null });
+  } else if (kind === "D") {
+    const code = rest[0] ?? "";
+    feed(id, { t: "D", exit: /^-?\d{1,6}$/.test(code) ? Number(code) : null });
+  }
+  return true;
+}
+
+/** OSC 9;4;state;percent (0 clears). Any other OSC 9 (a message) is left alone. */
+export function onOsc9(id: string, data: string): boolean {
+  const m = /^4;([0-4])(?:;(\d{1,6}))?$/.exec(data);
+  if (!m) return false;
+  const state = Number(m[1]) as 0 | 1 | 2 | 3 | 4; // the regex allows only 0-4
+  const percent = state === 3 || m[2] === undefined ? null : Math.min(100, Number(m[2]));
+  feed(id, { t: "progress", state, percent });
+  return true;
+}
+/** Enter reached the terminal; on the alternate screen it belongs to the full-screen program. */
+export const userEnter = (id: string, alt: boolean) => void (alt || feed(id, { t: "enter" }));
+export const sessionOutput = (id: string) => feed(id, { t: "out" });
+export const setAlt = (id: string, on: boolean) => feed(id, { t: "alt", on });
+
+/** "45 s", "18 min", "2 h 14 min". */
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
+}
+/** "Finished just now", "Finished 5 min ago, exit 2". */
+export function finishedLine(d: Done, now: number): string {
+  const m = Math.floor((now - d.at) / 60_000);
+  const when = m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ago`;
+  return `Finished ${when}${d.exit === null ? "" : `, exit ${d.exit}`}`;
+}
+
+/** What a tab shows: the reported percent, else the time a long command has run. */
+export function taskFace(task: Task | undefined, now: number): { percent: number | null; elapsed: string | null } {
+  const percent = task?.progress?.percent ?? null;
+  const since = task?.run?.at ?? task?.progress?.at;
+  // In 10 s steps under a minute: a tab never counts every second (nothing moves on it).
+  const ms = since === undefined ? 0 : now - since;
+  const elapsed = percent === null && ms >= LONG_MS ? duration(ms < 60_000 ? ms - (ms % 10_000) : ms) : null;
+  return { percent, elapsed };
+}
+export function useTaskFace(sessionId: string) {
+  const percent = useTasks((st) => taskFace(st.tasks[sessionId], st.now).percent);
+  const elapsed = useTasks((st) => taskFace(st.tasks[sessionId], st.now).elapsed);
+  return { percent, elapsed };
+}
+
+/** The finished toast: the latest notice, with the tab it came from. */
+export type FinishedToast = { notice: string; tab: string; pane: string; title: string; body: string; place: string };
+export const useFinishedToast = create<{ toast: FinishedToast | null }>(() => ({ toast: null }));
+export const TAB_CLOSED = "Tab closed";
+
+/** Switches to the tab (and focuses its pane, also inside a split view); never changes the open vault. */
+export function showTab(tab: string, pane: string) {
+  const { sessions } = useSessions.getState();
+  if (!hasTab(sessions, tab)) return;
+  activateTab(tab);
+  const id = sessions[pane]?.tab === tab ? pane : tab;
+  focusPane(tab, id);
+  // The panel is shown on the next frame; its terminal takes the keys then.
+  requestAnimationFrame(() => focusPane(tab, id, true));
+}
+
+/** A long command ended. Out of sight: the tab's tick, and (setting on) the notice, the toast and, with the window in
+ * the background, a desktop notification that names no command. */
+function announce(id: string, done: Done) {
+  const s = useSessions.getState().sessions[id];
+  if (!s || isOnScreen(s.tab)) return;
+  const tab = s.tab;
+  useUnseen.setState((u) => (u.tabs.includes(tab) ? u : { tabs: [...u.tabs, tab] }));
+  if (!useSettings.getState().finishedNotices) return;
+  const title = `Finished on ${s.title}`;
+  const tail = `ran ${duration(done.ran)}${done.exit === null ? "" : ` and exited ${done.exit}`}`;
+  const body = `${done.command ?? "A command"} ${tail}`;
+  // One live notice per session: a program that loops its marks can't flood the bell.
+  const key = `finished:${id}`;
+  const old = notify.find(key);
+  if (old) notify.resolve(old);
+  const notice = notify.post({
+    key,
+    kind: "notice",
+    title,
+    source: body,
+    ...(s.hostId ? { hostId: s.hostId } : {}),
+    link: { tab, pane: id },
+    place: s.title,
+    actions: [{ label: "Show", name: `Show ${s.title}`, run: () => showTab(tab, id) }],
+  });
+  useFinishedToast.setState({ toast: { notice, tab, pane: id, title, body, place: s.title } });
+  if (!document.hasFocus()) desktopNotice(title, `A command ${tail}.`, () => showTab(tab, id));
+}
+
+/** The webview's own notification, where it has one and it is allowed; clicking it brings the window back. */
+function desktopNotice(title: string, body: string, onClick: () => void) {
+  if (typeof Notification === "undefined") return;
+  const show = () => {
+    const n = new Notification(title, { body });
+    n.onclick = () => {
+      window.focus();
+      onClick();
+    };
+  };
+  if (Notification.permission === "granted") show();
+  else if (Notification.permission === "default")
+    void Notification.requestPermission()
+      .then((p) => p === "granted" && show())
+      .catch(() => {});
+}
+
+/** While unlocked: the clock for elapsed times and the idle fallback, ended sessions' tasks, and closed tabs' notices.
+ * Returns the unsubscribe. */
+export function watchTasks() {
+  const timer = setInterval(() => {
+    const { tasks } = useTasks.getState();
+    const ids = Object.keys(tasks);
+    if (!ids.length) return;
+    useTasks.setState({ now: Date.now() });
+    for (const id of ids) if (tasks[id]?.run) feed(id, { t: "tick" });
+  }, 1000);
+  const off = useSessions.subscribe((s) => {
+    const { tasks } = useTasks.getState();
+    const next = Object.fromEntries(
+      Object.entries(tasks).flatMap(([id, t]): [string, Task][] => {
+        const x = s.sessions[id];
+        if (!x) return [];
+        return [[id, x.state === "up" ? t : step(t, { t: "end" }, Date.now()).task]];
+      }),
+    );
+    if (
+      Object.keys(next).some((id) => next[id] !== tasks[id]) ||
+      Object.keys(next).length !== Object.keys(tasks).length
+    )
+      useTasks.setState({ tasks: next });
+    // A finished notice whose tab closed loses Show and says so.
+    const stale = useNotices
+      .getState()
+      .items.some((n) => n.key?.startsWith("finished:") && n.actions.length && !hasTab(s.sessions, n.link.tab ?? ""));
+    if (stale)
+      useNotices.setState((st) => ({
+        items: st.items.map((n) =>
+          n.key?.startsWith("finished:") && n.actions.length && !hasTab(s.sessions, n.link.tab ?? "")
+            ? { ...n, actions: [], meta: [TAB_CLOSED], link: {}, place: undefined }
+            : n,
+        ),
+      }));
+  });
+  return () => {
+    clearInterval(timer);
+    off();
+  };
+}

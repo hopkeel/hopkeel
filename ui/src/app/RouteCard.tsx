@@ -1,9 +1,10 @@
-import { Fragment } from "react";
+import { Fragment, useEffect } from "react";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
 import { osName } from "../features/os/osGlyph";
 import { useFocused } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
+import { duration, finishedLine, useTasks } from "../features/session/finished";
 import { Icon } from "./icons";
 import {
   hopStatus,
@@ -25,6 +26,7 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
   const localOs = useLocalInfo((x) => x.info?.os ?? null);
   const program = useProgramTitle(sessionId);
   const unverified = useUnverified(s?.hostId);
+  const running = useTasks((st) => !!(st.tasks[sessionId]?.run || st.tasks[sessionId]?.progress));
   if (!s) return null;
   const route = isDirect(s, hops) ? [] : s.progress;
   const os = s.target.local ? localOs : (s.os ?? cached);
@@ -32,7 +34,7 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
     <div role="tooltip" id={id} className="route-card" style={{ top, left }} data-tauri-drag-region="false">
       <span className="route-status">{routeLine(s, hops)}</span>
       {os && <span className="route-os">{osName(os)}</span>}
-      {program && <span className="route-run">Running: {program}</span>}
+      {program && !running && <span className="route-run">Running: {program}</span>}
       {unverified > 0 && (
         <span className="route-unv">
           <Icon name="shieldAlert" />
@@ -58,6 +60,35 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
           </span>
         </div>
       ))}
+      <TaskLines sessionId={sessionId} />
     </div>
   );
+}
+
+/** Task 21: what is running and how far along, or how the last command finished. */
+function TaskLines({ sessionId }: { sessionId: string }) {
+  const t = useTasks((st) => st.tasks[sessionId]);
+  // The clock re-renders it each second; opening the card reads the time at once.
+  const now = useTasks((st) => st.now);
+  useEffect(() => useTasks.setState({ now: Date.now() }), []);
+  const since = t?.run?.at ?? t?.progress?.at;
+  if (t && since !== undefined) {
+    const percent = t.progress?.percent ?? null;
+    return (
+      <span className="route-task">
+        <span>Running {t.run?.command ?? "a command"}</span>
+        <span>
+          {duration(now - since)} so far{percent === null ? "" : `, ${percent}% done`}
+        </span>
+        {percent === null ? (
+          <span>No progress reported</span>
+        ) : (
+          <span className="route-bar" aria-hidden="true">
+            <i style={{ width: `${percent}%` }} />
+          </span>
+        )}
+      </span>
+    );
+  }
+  return t?.done ? <span className="route-task">{finishedLine(t.done, now)}</span> : null;
 }

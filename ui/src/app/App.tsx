@@ -67,6 +67,8 @@ import { PanelBoundary } from "./PanelBoundary";
 import { isBarShortcut, isBrowseFilesShortcut, isNewHostShortcut, isSettingsShortcut } from "./shortcuts";
 import { BAR_COLLAPSED, LeftBar } from "./LeftBar";
 import { rememberClosed, watchUnseen } from "./sessionMarks";
+import { watchTasks } from "../features/session/finished";
+import { FinishedToast } from "../features/session/FinishedToast";
 import { watchVaultColours } from "../features/vaults/colours";
 import { setSetting, useSettings } from "../state/tabs";
 import { runCommand } from "../features/palette/commands";
@@ -156,6 +158,8 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   // Each vault's colour (handed out on first sight) and the tabs that finished out of sight, while unlocked.
   useEffect(watchVaultColours, []);
   useEffect(watchUnseen, []);
+  // Running commands' clock, idle fallback and finished notices (Task 21).
+  useEffect(watchTasks, []);
   // The open vault was removed: Personal comes into view, and is remembered (only against a loaded list, never the
   // empty one at unlock).
   useEffect(
@@ -299,6 +303,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <CloseConfirm onClose={closeNow} />
       <BroadcastDialog />
       <PasteDialog />
+      <FinishedToast />
     </div>
   );
 }
