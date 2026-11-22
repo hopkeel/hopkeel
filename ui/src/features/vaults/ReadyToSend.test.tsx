@@ -25,7 +25,7 @@ vi.mock("../../bindings", () => ({
     vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
   },
 }));
-import { commands } from "../../bindings";
+import { commands, type SyncStateDto } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { openSendSheet, ReadyToSend, useSendSheet } from "./ReadyToSend";
 
@@ -64,6 +64,23 @@ it("lists_each_waiting_change_and_sends_one_or_all", async () => {
   expect(commands.sendChanges).toHaveBeenCalledWith("t1", A);
   await userEvent.click(within(sheet).getByRole("button", { name: "Send all 2" }));
   await waitFor(() => expect(commands.sendChanges).toHaveBeenLastCalledWith("t1", B));
+});
+
+it("row_buttons_wait_while_a_send_runs", async () => {
+  let done: (v: SyncStateDto) => void = () => {};
+  vi.mocked(commands.sendChanges).mockImplementationOnce(() => new Promise((r) => (done = r)));
+  render(<ReadyToSend />);
+  openSendSheet("t1");
+  const sheet = await screen.findByRole("dialog", { name: "Ready to send" });
+  const items = await within(sheet).findAllByRole("listitem");
+  await userEvent.click(within(items[0] as HTMLElement).getByRole("button", { name: "Send You added key deploy" }));
+  for (const b of within(items[1] as HTMLElement).getAllByRole("button", { name: /^(Send|Discard) / }))
+    expect(b).toBeDisabled();
+  expect(within(items[0] as HTMLElement).getByRole("button", { name: "Discard You added key deploy" })).toBeDisabled();
+  done({ type: "UpToDate" });
+  await waitFor(() =>
+    expect(within(items[0] as HTMLElement).getByRole("button", { name: "Discard You added key deploy" })).toBeEnabled(),
+  );
 });
 
 it("view_diff_shows_the_change_and_discard_asks_first", async () => {

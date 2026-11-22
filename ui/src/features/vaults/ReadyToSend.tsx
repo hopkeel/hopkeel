@@ -18,9 +18,18 @@ function Row({
   vaultId,
   o,
   above,
+  busy,
   onSend,
   onDiscard,
-}: Readonly<{ vaultId: string; o: OutgoingDto; above: number; onSend: () => void; onDiscard: () => void }>) {
+}: Readonly<{
+  vaultId: string;
+  o: OutgoingDto;
+  above: number;
+  /** A send runs: Send and Discard wait for it. */
+  busy: boolean;
+  onSend: () => void;
+  onDiscard: () => void;
+}>) {
   const [diff, setDiff] = useState<ChangeDiffDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const toggle = () => {
@@ -41,7 +50,13 @@ function Row({
         >
           View diff
         </button>
-        <button type="button" className="btn btn-sm" aria-label={`Discard ${o.text}`} onClick={onDiscard}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          aria-label={`Discard ${o.text}`}
+          disabled={busy}
+          onClick={onDiscard}
+        >
           Discard
         </button>
         <button
@@ -49,6 +64,7 @@ function Row({
           className="btn btn-sm"
           aria-label={above ? `Send ${o.text} and ${changes(above)} above it` : `Send ${o.text}`}
           title={above ? `Also sends the ${changes(above)} above it` : undefined}
+          disabled={busy}
           onClick={onSend}
         >
           Send
@@ -126,6 +142,7 @@ function Sheet({ vaultId }: Readonly<{ vaultId: string }>) {
               vaultId={vaultId}
               o={o}
               above={i}
+              busy={busy}
               onSend={() => void send(o.id)}
               onDiscard={() => setDiscard({ o, n: rows.length - i })}
             />

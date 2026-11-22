@@ -9,6 +9,8 @@ vi.mock("../../bindings", () => ({
     setTotp: vi.fn(async () => null),
     setTotpOptions: vi.fn(async () => null),
     removeTotp: vi.fn(async () => null),
+    firstSecret: vi.fn(async () => null),
+    firstSecretDone: vi.fn(async () => null),
     listHosts: vi.fn(async () => []),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
@@ -70,6 +72,25 @@ it("empty field: a password-type paste input, saved and cleared, and the key nev
   // Replace… shows an empty input again, never the saved key.
   await userEvent.click(screen.getByRole("button", { name: "Replace…" }));
   expect(screen.getByLabelText("Paste key or otpauth:// link")).toHaveValue("");
+});
+
+it("a one-time code key saved for a team vault's host asks the first-secret confirm first (owner R2 F5)", async () => {
+  const { useHosts } = await import("../../state/hosts");
+  useHosts.setState({
+    vault: { id: "p", name: "Personal" },
+    hosts: [{ id: "h1", label: "db-5", folder: ["prod"], vault_id: "t1" }] as never,
+  });
+  vi.mocked(commands.firstSecret).mockResolvedValue({ vault: "Platform team", names: [] });
+  totpCode.mockResolvedValue(null);
+  render(<TotpField target={HOST} />);
+  await userEvent.type(await screen.findByLabelText("Paste key or otpauth:// link"), KEY);
+  await userEvent.click(screen.getByRole("button", { name: "Save one-time code key" }));
+  const ask = await screen.findByRole("dialog", { name: "Save the one-time code key for db-5 in Platform team?" });
+  expect(commands.firstSecret).toHaveBeenCalledWith("t1", ["prod"]);
+  expect(commands.setTotp).not.toHaveBeenCalled();
+  await userEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+  expect(commands.setTotp).not.toHaveBeenCalled();
+  useHosts.setState({ hosts: [] });
 });
 
 it("the note sits behind an info button (tooltip), not under the field", async () => {

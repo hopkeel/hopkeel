@@ -93,7 +93,7 @@ export function KeysPanel() {
     const vaultId = createVaultId();
     if (!vaultId) return setErr("Choose a vault");
     try {
-      const answer = await first.ask(vaultId, "keys from ~/.ssh");
+      const answer = await first.ask({ vaultId, name: "keys from ~/.ssh" });
       if (answer === "cancel") return;
       setReport(await commands.importSshDir(answer === "personal" ? personalVaultId() : vaultId));
       first.confirmed(vaultId);
@@ -376,7 +376,7 @@ export function NewKeyDialog({
     if (!vaultId) return setErr("Choose a vault");
     let answer: FirstSecretAnswer;
     try {
-      answer = await first.ask(vaultId, label);
+      answer = await first.ask({ vaultId, name: label });
     } catch (x) {
       return setErr(errText(x));
     }

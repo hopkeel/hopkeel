@@ -2,7 +2,8 @@ import { copyText } from "../../app/clipboard";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, useHosts } from "../../state/hosts";
+import { errText, mutate, personalVaultId, useHosts } from "../../state/hosts";
+import { hasNewSecrets, useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { reloadFailed, reloadLanded } from "../../state/ui";
 import {
   AgentForwardRow,
@@ -124,6 +125,7 @@ export function HostEditor({
   }, [loaded, section]);
   const dirty = f !== null && (env.dirty || !same({ f, folderText }, initial));
   useEditorDirty(dirty ? f.label.trim() || "the new host" : null);
+  const first = useFirstSecret();
 
   if (!f)
     return (
@@ -167,9 +169,27 @@ export function HostEditor({
       jump: f.jump && same(f.jump, inhJump?.value ?? []) ? null : f.jump,
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
     };
-    const e = await mutate(() => commands.saveHost(form));
-    if (e) setErr(e);
-    else onSaved();
+    // A sealed value or proxy password into a team vault: the first-secret confirm first (owner R2 F5).
+    const into = form.vault_id;
+    let answer: FirstSecretAnswer = "save";
+    if (into && hasNewSecrets(form)) {
+      try {
+        answer = await first.ask({
+          vaultId: into,
+          name: f.label || "this host",
+          folder: form.folder,
+          personal: !hostId,
+        });
+      } catch (x) {
+        return setErr(errText(x));
+      }
+      if (answer === "cancel") return;
+    }
+    const saving = answer === "personal" ? { ...form, vault_id: personalVaultId() } : form;
+    const e = await mutate(() => commands.saveHost(saving));
+    if (e) return setErr(e);
+    if (into) first.confirmed(into);
+    onSaved();
   }
 
   return (
@@ -199,6 +219,7 @@ export function HostEditor({
       }
     >
       <SavedIn id={f.vault_id} />
+      {first.dialog}
       <p>Values from the folders above are shown dimmed; change one to set it for this host only.</p>
       <form
         id={formId}

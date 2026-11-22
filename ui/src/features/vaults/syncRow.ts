@@ -26,8 +26,8 @@ export function agoText(at: number, now: number): string {
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ago`;
 }
 
-/** What the footer shows for `v`: a running Sync now first, then a failed round's sign-in, the loud states, then the
- * quiet ones. `lastAt` (unix seconds) is the last round's time. */
+/** What the footer shows for `v`: a running Sync now first, then the loud states, then a sign-in (owner R2: a loud
+ * state wins over it), then the quiet ones. `lastAt` (unix seconds) is the last round's time. */
 export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: number; now: number }): Row {
   const { state: s, attention: a } = v;
   if (o.running)
@@ -36,23 +36,6 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
       dot: "sync",
       label: "Syncing…",
       detail: "pull, verify, push",
-    };
-  // https through the credential helper: background rounds can't use it (owner R2), so it reads as sign-in.
-  if (v.helper_sign_in)
-    return {
-      kind: "loud",
-      tone: "warn",
-      title: "Sign in to sync",
-      detail: "Background sync can't use your git credential helper",
-      buttons: [{ id: "token", label: "Add a token…" }],
-    };
-  if (a?.type === "SignIn")
-    return {
-      kind: "loud",
-      tone: "warn",
-      title: "Sign in to sync",
-      detail: "Hopkeel needs your answer to reach the remote",
-      buttons: [{ id: "signin", label: "Sync now" }],
     };
   switch (s.type) {
     case "WaitingForReview":
@@ -92,6 +75,27 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
       };
     default:
   }
+  // https through the credential helper: background rounds can't use it (owner R2), so it reads as sign-in. Sync now
+  // runs the helper (the user started it); a token makes background rounds work.
+  if (v.helper_sign_in && s.type !== "PushFailed")
+    return {
+      kind: "loud",
+      tone: "warn",
+      title: "Sign in to sync",
+      detail: "Background sync can't use your git credential helper",
+      buttons: [
+        { id: "signin", label: "Sync now" },
+        { id: "token", label: "Add a token…" },
+      ],
+    };
+  if (a?.type === "SignIn" && s.type !== "PushFailed")
+    return {
+      kind: "loud",
+      tone: "warn",
+      title: "Sign in to sync",
+      detail: "Hopkeel needs your answer to reach the remote",
+      buttons: [{ id: "signin", label: "Sync now" }],
+    };
   if (a?.type === "Error")
     return {
       kind: "quiet",

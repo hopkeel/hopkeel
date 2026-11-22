@@ -50,6 +50,8 @@ vi.mock("../../bindings", () => ({
     vaultLoadErrors: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "v", name: "personal" })),
     listVaults: vi.fn(async () => []),
+    firstSecret: vi.fn(async () => null),
+    firstSecretDone: vi.fn(async () => null),
   },
 }));
 import { commands, type IdentitySummary, type ProxyForm } from "../../bindings";
@@ -283,4 +285,26 @@ it("copy_link_gives_the_hosts_connect_link", async () => {
   await open();
   await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
   expect(clip.copyText).toHaveBeenCalledWith("hopkeel://connect/01J0VAULT/h1");
+});
+
+it("a sealed value saved into a team vault asks the first-secret confirm, naming its folder's readers (owner R2 F5)", async () => {
+  const base = await commands.getHost("h1");
+  vi.mocked(commands.getHost).mockResolvedValueOnce({ ...base, vault_id: "t1" });
+  vi.mocked(commands.firstSecret).mockResolvedValue({ vault: "Platform team", names: ["Priya"] });
+  await open();
+  vi.mocked(commands.saveHost).mockClear();
+  await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Name, row 1" }), "API_TOKEN");
+  await userEvent.type(screen.getByRole("textbox", { name: "Value of API_TOKEN" }), "t0k");
+  await userEvent.click(screen.getByRole("button", { name: "Seal API_TOKEN" }));
+  await save();
+  const ask = await screen.findByRole("dialog", { name: "Save db-5 in Platform team?" });
+  expect(commands.firstSecret).toHaveBeenCalledWith("t1", ["prod", "replicas"]);
+  expect(within(ask).getByText("Encrypted for Priya and you.")).toBeInTheDocument();
+  // A saved host stays in its vault: no Personal choice.
+  expect(within(ask).queryByRole("button", { name: "Keep it in Personal instead" })).toBeNull();
+  expect(commands.saveHost).not.toHaveBeenCalled();
+  await userEvent.click(within(ask).getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(commands.saveHost).toHaveBeenCalled());
+  expect(commands.firstSecretDone).toHaveBeenCalledWith("t1");
 });

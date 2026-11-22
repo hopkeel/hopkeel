@@ -49,13 +49,6 @@ pub struct Entry {
     /// Joined with an invite and not approved yet (M3-R20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joining: Option<Joining>,
-    /// "Ask before sending changes" (owner R2, device-local): every change waits in Ready to
-    /// send. Written only when on, so an older build still reads this file.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ask_before_sending: bool,
-    /// The first-secret confirm was answered on this device (owner R2): asked once per vault.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub first_secret_ok: bool,
 }
 
 /// The joiner's "awaiting approval" marker: the join request's ref, and whether it disappeared
@@ -108,6 +101,74 @@ impl Registry {
     }
 }
 
+/// One vault's device-local choices (owner R2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prefs {
+    /// "Ask before sending changes": every change waits in Ready to send.
+    #[serde(default)]
+    pub ask_before_sending: bool,
+    /// The first-secret confirm was answered with Save on this device: not asked again.
+    #[serde(default)]
+    pub first_secret_ok: bool,
+}
+
+/// `<data>/vault-prefs.toml`: [`Prefs`] by vault id, kept apart from `vaults.toml` so a build
+/// that predates them still reads the registry (its entries reject unknown fields). Unknown keys
+/// here are ignored; a missing or unreadable file is every vault's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultPrefs {
+    #[serde(default, rename = "vault")]
+    vaults: std::collections::BTreeMap<String, Prefs>,
+}
+
+impl VaultPrefs {
+    /// Beside the registry at `registry`.
+    pub fn path(registry: &Path) -> PathBuf {
+        registry.with_file_name("vault-prefs.toml")
+    }
+
+    /// Never fails: anything but a readable file is the defaults (the confirm then asks again;
+    /// "Ask before sending" is off, as for a new vault).
+    pub fn load(registry: &Path) -> VaultPrefs {
+        std::fs::read_to_string(Self::path(registry))
+            .ok()
+            .and_then(|t| toml::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn get(&self, id: EntityId) -> Prefs {
+        self.vaults
+            .get(&id.to_string())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Changes vault `id`'s prefs with `f` and saves the file (atomic replace).
+    pub fn update(registry: &Path, id: EntityId, f: impl FnOnce(&mut Prefs)) -> Result<()> {
+        let mut all = Self::load(registry);
+        f(all.vaults.entry(id.to_string()).or_default());
+        let body = toml::to_string(&all).map_err(|e| AppError::new("Internal", e.to_string()))?;
+        let path = Self::path(registry);
+        let tmp = path.with_extension("toml.tmp");
+        let io = |e: std::io::Error| AppError::from(hopkeel_core::CoreError::from(e));
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(io)?;
+        }
+        std::fs::write(&tmp, body).map_err(io)?;
+        std::fs::rename(&tmp, path).map_err(io)
+    }
+
+    /// A removed vault's choices go with it (best effort).
+    pub fn forget(registry: &Path, id: EntityId) {
+        let mut all = Self::load(registry);
+        if all.vaults.remove(&id.to_string()).is_some() {
+            let _ = toml::to_string(&all)
+                .ok()
+                .map(|b| std::fs::write(Self::path(registry), b));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,8 +190,6 @@ mod tests {
                     ca_pem: None,
                     paused: false,
                     joining: None,
-                    ask_before_sending: false,
-                    first_secret_ok: false,
                 },
                 Entry {
                     id: EntityId::new(),
@@ -142,8 +201,6 @@ mod tests {
                     ca_pem: Some("-----BEGIN CERTIFICATE-----".into()),
                     paused: true,
                     joining: None,
-                    ask_before_sending: false,
-                    first_secret_ok: false,
                 },
             ],
         };

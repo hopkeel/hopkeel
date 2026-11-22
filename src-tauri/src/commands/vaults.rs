@@ -31,7 +31,7 @@ use tauri::{AppHandle, State};
 
 use super::session::{quick_hop, AppEmitter, SessionEvent, Sink};
 use crate::error::{AppError, Result};
-use crate::registry::{Auth, Entry, Registry};
+use crate::registry::{Auth, Entry, Registry, VaultPrefs};
 use crate::state::{blocking, guard, parse_id, AppState, Emitter, LastSync, OpenVault, Unlocked};
 use crate::sync_service::{offline, Op, SyncAttention};
 
@@ -562,7 +562,8 @@ fn summary(
         }
     });
     VaultSummaryDto {
-        ready_to_send: n(hopkeel_core::sync::outbox::waiting(v, &*u.keys).map_or(0, |w| w.len())),
+        // Filled in by `list_vaults`, outside the state lock (`outbox::Counts`).
+        ready_to_send: 0,
         admin_only_secrets: !personal && v.policy().admin_only_secrets,
         helper_sign_in: entry.is_some_and(|e| e.auth == Auth::CredentialHelper),
         replace_remote: personal && replace_pending(v),
@@ -674,7 +675,11 @@ impl AppState {
                     let signer: Arc<dyn Signer + Send + Sync> = keys.clone();
                     let (mut vault, _) =
                         Vault::open_clone(&e.path, Some(signer), trust.trusted_head.as_ref())?;
-                    vault.set_hold_all(e.ask_before_sending);
+                    vault.set_hold_all(
+                        VaultPrefs::load(&self.paths.registry)
+                            .get(e.id)
+                            .ask_before_sending,
+                    );
                     if vault.id() != e.id {
                         return Err(AppError::new("Conflict", "the clone is another vault"));
                     }
@@ -698,7 +703,7 @@ impl AppState {
 
     pub fn list_vaults(&self) -> Result<Vec<VaultSummaryDto>> {
         let reg = Registry::load(&self.paths.registry)?;
-        self.with(|u| {
+        let mut list: Vec<VaultSummaryDto> = self.with(|u| {
             Ok(u.vaults
                 .iter()
                 .map(|o| {
@@ -708,7 +713,14 @@ impl AppState {
                     d
                 })
                 .collect())
-        })
+        })?;
+        let counts = self.outbox_counts();
+        for d in &mut list {
+            if let Some(n) = parse_id(&d.id).ok().and_then(|id| counts.get(&id)) {
+                d.ready_to_send = *n;
+            }
+        }
+        Ok(list)
     }
 
     /// The remote connection for `url`: ssh dials through the app's route code (the pool, strict
@@ -1104,8 +1116,6 @@ impl AppState {
                 ca_pem,
                 paused: false,
                 joining: None,
-                ask_before_sending: false,
-                first_secret_ok: false,
             });
             if let Err(e) = reg.save(&self.paths.registry) {
                 undo(u, &mut reg, &auth);
@@ -1364,8 +1374,6 @@ impl AppState {
                             ca_pem: ca,
                             paused: false,
                             joining: None,
-                            ask_before_sending: false,
-                            first_secret_ok: false,
                         });
                         reg.save(&s.paths.registry)
                     });
@@ -1453,6 +1461,7 @@ impl AppState {
             )?;
             reg.vaults.retain(|e| e.id != id);
             reg.save(&self.paths.registry)?;
+            VaultPrefs::forget(&self.paths.registry, id);
             guard(&self.helper_creds).remove(&id);
             // Last, after every write that can fail.
             if held {
@@ -1573,7 +1582,9 @@ impl AppState {
                 paused: e.paused,
                 can_rename: !v.read_only() && is_admin(u, v),
                 format: v.format_version().to_owned(),
-                ask_before_sending: e.ask_before_sending,
+                ask_before_sending: VaultPrefs::load(&self.paths.registry)
+                    .get(id)
+                    .ask_before_sending,
             })
         })
     }
@@ -2189,9 +2200,9 @@ fn engine_round<P: SyncProvider<Store = GitStore>>(
         }
     }
     // "Ask before sending changes" as this device has it now (owner R2).
-    let ask = Registry::load(&s.paths.registry)?
+    let ask = VaultPrefs::load(&s.paths.registry)
         .get(o.vault.id())
-        .is_some_and(|e| e.ask_before_sending);
+        .ask_before_sending;
     o.vault.set_hold_all(ask);
     let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts)?;
     trust.save(&s.paths.trust)?;

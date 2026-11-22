@@ -145,7 +145,12 @@ export function IdentityEditor({
     if (keyVault && ((auth === "key" && keyMode !== "saved") || (auth === "password" && password))) {
       let answer: FirstSecretAnswer;
       try {
-        answer = await first.ask(keyVault, label.trim() || "this identity", undefined, !identityId, !identityId);
+        answer = await first.ask({
+          vaultId: keyVault,
+          name: label.trim() || "this identity",
+          personal: !identityId,
+          used: !!identityId,
+        });
       } catch (x) {
         return setErr(errText(x));
       }

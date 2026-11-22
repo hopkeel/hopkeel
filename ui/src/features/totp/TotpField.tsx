@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { commands, type TotpCode, type TotpTarget } from "../../bindings";
-import { mutate } from "../../state/hosts";
+import { errText, mutate, useHosts } from "../../state/hosts";
+import { useFirstSecret } from "../vaults/FirstSecret";
 import { InfoTip } from "../../app/InfoTip";
 import { InheritRow } from "../hosts/common";
 import { CodeRing } from "./CodeRing";
@@ -46,12 +47,32 @@ function CodeBox({ code, children }: { code: TotpCode; children?: ReactNode }) {
 function PasteKey({ target, onSaved, onCancel }: { target: TotpTarget; onSaved: () => void; onCancel?: () => void }) {
   const [input, setInput] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const first = useFirstSecret();
   // Through mutate: the host list refreshes, so the rail card and palette see the new code at once.
   const save = async () => {
+    // A secret into a team vault: the first-secret confirm first (owner R2 F5). The key stays with its host or
+    // identity, so there is no Personal choice; an identity's hosts widen who reads it, so no one is named.
+    const { hosts, identities } = useHosts.getState();
+    const owner =
+      target.type === "Host" ? hosts.find((h) => h.id === target.value) : identities.find((i) => i.id === target.value);
+    if (owner) {
+      try {
+        const answer = await first.ask({
+          vaultId: owner.vault_id,
+          name: `the one-time code key for ${owner.label}`,
+          ...("folder" in owner ? { folder: owner.folder } : { used: true }),
+          personal: false,
+        });
+        if (answer === "cancel") return;
+      } catch (x) {
+        return setErr(errText(x));
+      }
+    }
     const e = await mutate(() => commands.setTotp(target, input));
     setErr(e);
     if (e) return;
     setInput("");
+    if (owner) first.confirmed(owner.vault_id);
     onSaved();
   };
   return (
@@ -94,6 +115,7 @@ function PasteKey({ target, onSaved, onCancel }: { target: TotpTarget; onSaved: 
           {err}
         </p>
       )}
+      {first.dialog}
     </>
   );
 }

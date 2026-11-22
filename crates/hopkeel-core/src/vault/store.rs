@@ -838,6 +838,7 @@ impl Vault {
     /// Write `.hopkeel/members/<slug>.toml` and commit it.
     pub fn put_members(&mut self, m: &Member) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
+        self.refuse_if_waiting()?;
         validate_segment(&m.slug)?;
         let rel = PathBuf::from(MEMBERS_DIR).join(format!("{}.toml", m.slug));
         let verb = if self.guard.occupied(&rel) {
@@ -853,6 +854,7 @@ impl Vault {
     /// Replace `.hopkeel/access.toml` with `grants` and commit it.
     pub fn put_access(&mut self, grants: &[Grant]) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
+        self.refuse_if_waiting()?;
         let rel = PathBuf::from(ACCESS_FILE);
         self.guard
             .write(&rel, crate::policy::access_toml(grants)?)?;
@@ -864,6 +866,12 @@ impl Vault {
     /// and commit it. Admins only (`Forbidden`); peers refuse anyone else's write of it too.
     pub fn put_admin_only_secrets(&mut self, on: bool) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
+        if !self.team {
+            return Err(CoreError::InvalidInput(
+                "only a team vault has rules".into(),
+            ));
+        }
+        self.refuse_if_waiting()?;
         let admin = match (&self.signer, self.trusted.as_ref()) {
             (Some(s), Some(t)) => reseal::is_admin(t, &**s),
             (Some(s), None) => reseal::is_admin(&self.policy, &**s),
@@ -883,6 +891,25 @@ impl Vault {
             vec![rel],
             Some("keys and passwords".into()),
         )
+    }
+
+    /// Security changes (members, access, rules) never wait to be sent, so one made behind a
+    /// waiting change would sit unsent while the UI says it is done: refused (`WaitingToSend`)
+    /// while any change of this device waits (owner R2). Personal vaults never wait.
+    fn refuse_if_waiting(&self) -> Result<()> {
+        let (Some(s), Some(repo), true) = (&self.signer, &self.repo, self.team) else {
+            return Ok(());
+        };
+        // Never fetched (a vault not published yet): no one else holds it, nothing to fall behind.
+        if repo.get_ref(crate::sync::INCOMING)?.is_none() {
+            return Ok(());
+        }
+        let scope = crate::sync::outbox::Scope {
+            team: true,
+            hold_all: self.hold_all,
+            trusted: None,
+        };
+        crate::sync::outbox::refuse_if_waiting(repo, &**s, scope)
     }
 
     /// Refused (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) when this team vault's admin-only rule is on
@@ -925,6 +952,7 @@ impl Vault {
     /// read; see `policy::rotation_list`. The caller checks the role (Task 14).
     pub fn remove_member(&mut self, person: EntityId) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
+        self.refuse_if_waiting()?;
         let slug = self
             .policy
             .member(person)

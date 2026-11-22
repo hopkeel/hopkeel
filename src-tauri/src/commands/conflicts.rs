@@ -727,7 +727,10 @@ mod tests {
         send(&a, id).await.unwrap();
         cara.add_team_vault(emitter(), form(&url)).await.unwrap();
         cara.trust_first_use(t.id.clone()).unwrap();
-        assert_eq!(send(&cara, id).await.unwrap(), SyncStateDto::UpToDate);
+        assert_eq!(
+            round(&cara, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
         World {
             _dirs: vec![rt, da, dc],
             url,

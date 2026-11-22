@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { SyncAttention, SyncStateDto, VaultSummaryDto } from "../../bindings";
@@ -125,6 +125,22 @@ it("untrusted_and_conflict_rows_are_loud_boxes_with_buttons", async () => {
   await waitFor(() =>
     expect(useUi.getState().editor).toEqual({ kind: "conflict", vaultId: "t1", path: "hosts/prod/db-1.toml" }),
   );
+});
+
+it("loud_states_win_over_the_credential_helper_sign_in_and_it_keeps_sync_now", async () => {
+  show({ type: "Conflicts", paths: ["hosts/prod/db-1.toml"] }, { helper_sign_in: true });
+  expect(screen.getByText("1 conflict")).toBeInTheDocument();
+  expect(screen.queryByText("Sign in to sync")).toBeNull();
+  cleanup();
+  show({ type: "UpToDate" }, { helper_sign_in: true });
+  const box = screen.getAllByRole("status").find((el) => el.classList.contains("v-loud")) as HTMLElement;
+  expect(
+    within(box)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["Sync now", "Add a token…"]);
+  await userEvent.click(within(box).getByRole("button", { name: "Sync now" }));
+  expect(commands.syncNow).toHaveBeenCalledWith("t1");
 });
 
 it("sign_in_box_offers_sync_now_and_it_runs", async () => {

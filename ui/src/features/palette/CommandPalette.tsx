@@ -26,8 +26,11 @@ type Item = {
   note?: string;
   /** Runs without closing the palette (the "Also in other vaults" line). */
   keep?: boolean;
-  /** The vault an "Other vaults" match is in, by name. */
+  /** The vault an "Other vaults" match is in: its id (the group), and its name (the heading). */
   group?: string;
+  groupName?: string;
+  /** The "Also in other vaults" line: whether its matches show. */
+  expanded?: boolean;
   run: () => void | Promise<unknown>;
 };
 
@@ -172,19 +175,24 @@ function otherVaults(q: string, allHosts: ReturnType<typeof useHosts.getState>["
         .filter((s): s is number => s !== null);
       return scores.length ? Math.max(...scores) : null;
     },
-  )
-    .slice(0, CAP)
-    .map((r) => r.x);
+  ).map((r) => r.x);
   if (!hits.length) return [];
+  // The real count; the list itself is capped like every other.
   const more: Item = {
     id: "others",
     section: "Other vaults",
     label: `Also in other vaults: ${hits.length} ${hits.length === 1 ? "match" : "matches"}`,
     keep: true,
+    expanded: scope.expanded,
     run: scope.onMore,
   };
   if (!scope.expanded) return [more];
-  const byVault = [...hits].sort((a, b) => scope.vaultName(a.vault_id).localeCompare(scope.vaultName(b.vault_id)));
+  const byVault = hits
+    .slice(0, CAP)
+    .sort(
+      (a, b) =>
+        scope.vaultName(a.vault_id).localeCompare(scope.vaultName(b.vault_id)) || a.vault_id.localeCompare(b.vault_id),
+    );
   return [
     more,
     ...byVault.map((h): Item => {
@@ -192,7 +200,8 @@ function otherVaults(q: string, allHosts: ReturnType<typeof useHosts.getState>["
       return {
         id: `other:${h.id}`,
         section: "Other vaults",
-        group: name,
+        group: h.vault_id,
+        groupName: name,
         label: `Connect: ${[...h.folder, h.label].join("/")}`,
         note: `Opens in ${name}`,
         run: () => {
@@ -387,6 +396,8 @@ function Option({
       onClick={() => onRun(it)}
     >
       <span>{it.label}</span>
+      {/* An option can't carry aria-expanded: its name says whether the matches show (owner R2 F11). */}
+      {it.keep && <span className="sr">{it.expanded ? ", shown below" : ", select to show"}</span>}
       {it.note && <span className="dim">{it.note}</span>}
       {it.shortcut && <kbd>{it.shortcut}</kbd>}
     </div>
@@ -403,6 +414,7 @@ function OtherVaults({
   const rows = items.map((it, i) => ({ it, i })).filter((r) => r.it.section === "Other vaults");
   const more = rows.find((r) => r.it.keep);
   if (!more) return null;
+  // By vault id: two vaults with one name stay apart.
   const groups = [...new Set(rows.flatMap((r) => (r.it.group ? [r.it.group] : [])))];
   return (
     <>
@@ -410,7 +422,7 @@ function OtherVaults({
       {groups.map((g, n) => (
         <div key={g} role="group" aria-labelledby={`pal-ov-${n}`}>
           <div className="pal-head" id={`pal-ov-${n}`} role="presentation">
-            {g}
+            {rows.find((r) => r.it.group === g)?.it.groupName}
           </div>
           {rows
             .filter((r) => r.it.group === g)

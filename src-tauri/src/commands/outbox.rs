@@ -1,15 +1,20 @@
 //! Owner R2, one vault in view: the safety steps. Ready to send (a team vault's changes that add
 //! or change a secret, or every change with "Ask before sending changes", wait here until sent),
 //! the first-secret confirm (asked once per vault on this device, naming who can open it from the
-//! team's verified policy only), and the two per-vault rules in Vault settings. Everything goes
-//! through the open `Vault` and the engine (`hopkeel_core::sync::outbox`): no store calls here.
-use std::sync::Arc;
+//! team's verified policy only), and the two per-vault rules in Vault settings. The waiting changes
+//! come from the engine (`hopkeel_core::sync::outbox`); their reads run outside the state lock.
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hopkeel_core::change::summary::describe;
-use hopkeel_core::model::FolderPath;
-use hopkeel_core::sync::outbox;
-use hopkeel_core::verify::TeamView;
+use hopkeel_core::change::Signer;
+use hopkeel_core::model::{EntityId, FolderPath};
+use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
+use hopkeel_core::sync::outbox::{self, Scope};
+use hopkeel_core::sync::{SyncState, INCOMING};
+use hopkeel_core::verify::{TeamView, TrustState};
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -18,8 +23,8 @@ use super::changes::change_id;
 use super::session::AppEmitter;
 use super::vaults::SyncStateDto;
 use crate::error::{AppError, Result};
-use crate::registry::Registry;
-use crate::state::{blocking, parse_id, AppState, Emitter};
+use crate::registry::VaultPrefs;
+use crate::state::{blocking, guard, parse_id, AppState, Emitter, OpenVault};
 use crate::sync_service::{round, Op};
 
 /// One change waiting to be sent, in words ("You added key deploy").
@@ -49,55 +54,157 @@ fn stamp() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// What decides a vault's waiting changes: HEAD, the last fetch, the sent mark, the trusted head
+/// and "Ask before sending". The count is worked out again only when one of them moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    head: Option<ChangeId>,
+    incoming: Option<ChangeId>,
+    released: Option<ChangeId>,
+    trusted: Option<ChangeId>,
+    hold_all: bool,
+}
+
+/// Each team vault's Ready to send count by its [`Key`] (see `AppState::outbox_counts`).
+#[derive(Default)]
+pub struct Counts(Mutex<HashMap<EntityId, (Key, u32)>>);
+
+/// A team vault, as read under the lock for work done outside it: None while nothing can be
+/// listed (Personal, no trust, or a state that isn't verified: History rewritten, waiting for
+/// review).
+struct Snap {
+    id: EntityId,
+    path: PathBuf,
+    key: Key,
+    trust: TrustState,
+}
+
+fn snap(o: &OpenVault) -> Option<Snap> {
+    let trust = o.trust.as_ref()?;
+    if !o.vault.is_team() {
+        return None;
+    }
+    if matches!(
+        o.last.as_ref().map(|l| &l.state),
+        Some(SyncState::HistoryRewritten | SyncState::WaitingForReview { .. })
+    ) {
+        return None;
+    }
+    let st = o.vault.store()?;
+    let key = Key {
+        head: st.head().ok()?,
+        incoming: st.get_ref(INCOMING).ok()?,
+        released: st.get_ref(outbox::RELEASED).ok()?,
+        trusted: trust.trusted_head.clone(),
+        hold_all: o.vault.hold_all(),
+    };
+    Some(Snap {
+        id: o.vault.id(),
+        path: o.path.clone(),
+        key,
+        trust: trust.clone(),
+    })
+}
+
+/// The waiting changes of `s`, read from its own store (outside the state lock).
+fn waiting_at(s: &Snap, signer: &dyn Signer) -> Result<(GitStore, Vec<ChangeId>)> {
+    let st = GitStore::open(&s.path)?;
+    let scope = Scope {
+        team: true,
+        hold_all: s.key.hold_all,
+        trusted: s.trust.trusted_head.as_ref(),
+    };
+    let rows = outbox::waiting_in(&st, signer, scope)?;
+    Ok((st, rows))
+}
+
+/// A waiting change in words: "You added key deploy", with its items.
+fn words(st: &dyn VaultStore, view: &TeamView, c: ChangeId) -> OutgoingDto {
+    let (text, detail) = match describe(st, &c, view).ok().flatten() {
+        Some(g) => {
+            let what = g.text.strip_prefix(&g.who).unwrap_or(&g.text).trim();
+            let items: Vec<String> = g
+                .items
+                .iter()
+                .take(MAX_DETAIL)
+                .map(|i| i.text.clone())
+                .collect();
+            (
+                format!("You {what}"),
+                (!items.is_empty()).then(|| items.join(" \u{b7} ")),
+            )
+        }
+        None => ("You made a change".to_owned(), None),
+    };
+    OutgoingDto {
+        id: c.0,
+        text,
+        detail,
+    }
+}
+
 impl AppState {
-    /// The registry entry's flags for team vault `id`; `InvalidInput` for any other vault.
-    fn team_entry(&self, id: hopkeel_core::model::EntityId) -> Result<crate::registry::Entry> {
-        Registry::load(&self.paths.registry)?
-            .get(id)
-            .cloned()
-            .ok_or_else(|| AppError::invalid("only a team vault has this"))
+    /// Team vault `id` and this device's choices for it; `InvalidInput` for Personal or any vault
+    /// that isn't a team vault open here.
+    fn team_vault(&self, id: EntityId) -> Result<()> {
+        self.with(|u| {
+            let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
+            if !o.vault.is_team() || o.trust.is_none() {
+                return Err(AppError::invalid("only a team vault has this"));
+            }
+            Ok(())
+        })
     }
 
-    /// Team vault `vault_id`'s waiting changes, oldest first, in words.
+    /// Every team vault's Ready to send count. Keys are read under the lock; a vault whose key
+    /// moved is classified again outside it (opening sealed values to compare them).
+    pub(crate) fn outbox_counts(&self) -> HashMap<EntityId, u32> {
+        let mut out = HashMap::new();
+        let mut misses = vec![];
+        let signer = self
+            .with(|u| {
+                let cache = guard(&self.outbox_counts.0);
+                for o in u.vaults.iter() {
+                    let Some(s) = snap(o) else { continue };
+                    match cache.get(&s.id).filter(|(k, _)| *k == s.key) {
+                        Some((_, n)) => {
+                            out.insert(s.id, *n);
+                        }
+                        None => misses.push(s),
+                    }
+                }
+                Ok(u.keys.clone())
+            })
+            .ok();
+        let Some(signer) = signer else {
+            return out;
+        };
+        for s in misses {
+            let Ok((_, rows)) = waiting_at(&s, &*signer) else {
+                continue;
+            };
+            let n = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+            guard(&self.outbox_counts.0).insert(s.id, (s.key.clone(), n));
+            out.insert(s.id, n);
+        }
+        out
+    }
+
+    /// Team vault `vault_id`'s waiting changes, oldest first, in words; none while its state isn't
+    /// verified. Read outside the state lock.
     pub fn ready_to_send(&self, vault_id: &str) -> Result<Vec<OutgoingDto>> {
         let id = parse_id(vault_id)?;
-        let ask = self.team_entry(id)?.ask_before_sending;
-        self.with(|u| {
-            let o = u.vaults.get_mut(id).ok_or_else(|| self.vault_missing(id))?;
-            o.vault.set_hold_all(ask);
-            let rows = outbox::waiting(&o.vault, &*u.keys)?;
-            let (Some(st), Some(trust)) = (o.vault.store(), o.trust.as_ref()) else {
-                return Ok(vec![]);
-            };
-            let view = TeamView::new(st, trust);
-            Ok(rows
-                .into_iter()
-                .map(|c| {
-                    let g = describe(st, &c, &view).ok().flatten();
-                    let (text, detail) = match g {
-                        Some(g) => {
-                            let what = g.text.strip_prefix(&g.who).unwrap_or(&g.text).trim();
-                            let items: Vec<String> = g
-                                .items
-                                .iter()
-                                .take(MAX_DETAIL)
-                                .map(|i| i.text.clone())
-                                .collect();
-                            (
-                                format!("You {what}"),
-                                (!items.is_empty()).then(|| items.join(" \u{b7} ")),
-                            )
-                        }
-                        None => ("You made a change".to_owned(), None),
-                    };
-                    OutgoingDto {
-                        id: c.0,
-                        text,
-                        detail,
-                    }
-                })
-                .collect())
-        })
+        self.team_vault(id)?;
+        let (s, signer) = self.with(|u| {
+            let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
+            Ok((snap(o), u.keys.clone()))
+        })?;
+        let Some(s) = s else {
+            return Ok(vec![]);
+        };
+        let (st, rows) = waiting_at(&s, &*signer)?;
+        let view = TeamView::new(&st, &s.trust);
+        Ok(rows.into_iter().map(|c| words(&st, &view, c)).collect())
     }
 
     /// Sends waiting change `upto` (and every one beneath it: history is a line), then syncs now.
@@ -111,11 +218,21 @@ impl AppState {
         let id = parse_id(vault_id)?;
         let c = change_id(upto)?;
         blocking(self, move |s| {
-            let ask = s.team_entry(id)?.ask_before_sending;
+            s.team_vault(id)?;
             s.with(|u| {
                 let o = u.vaults.get_mut(id).ok_or_else(|| s.vault_missing(id))?;
-                o.vault.set_hold_all(ask);
-                Ok(outbox::release(&mut o.vault, &*u.keys, &c)?)
+                if snap(o).is_none() {
+                    return Err(AppError::invalid(
+                        "nothing can be sent while sync can't verify",
+                    ));
+                }
+                let trusted = o.trust.as_ref().and_then(|t| t.trusted_head.clone());
+                Ok(outbox::release(
+                    &mut o.vault,
+                    &*u.keys,
+                    trusted.as_ref(),
+                    &c,
+                )?)
             })
         })
         .await?;
@@ -127,22 +244,27 @@ impl AppState {
     pub fn discard_waiting(&self, vault_id: &str, change: &str) -> Result<()> {
         let id = parse_id(vault_id)?;
         let c = change_id(change)?;
-        let ask = self.team_entry(id)?.ask_before_sending;
+        self.team_vault(id)?;
         let _run = self
             .sync
             .begin(id)
             .ok_or_else(|| AppError::new("Busy", "this vault is syncing: try again"))?;
         self.with(|u| {
             let o = u.vaults.get_mut(id).ok_or_else(|| self.vault_missing(id))?;
-            o.vault.set_hold_all(ask);
-            outbox::discard(&mut o.vault, &*u.keys, &c, stamp())?;
+            if snap(o).is_none() {
+                return Err(AppError::invalid(
+                    "nothing can be discarded while sync can't verify",
+                ));
+            }
+            let trusted = o.trust.as_ref().and_then(|t| t.trusted_head.clone());
+            outbox::discard(&mut o.vault, &*u.keys, trusted.as_ref(), &c, stamp())?;
             Ok(())
         })
     }
 
-    /// The first-secret confirm to show before saving a key or password into vault `vault_id`
-    /// (for a host in `folder`, when given); None when there is nothing to ask: not a team vault,
-    /// or answered on this device before.
+    /// The first-secret confirm to show before saving a secret into vault `vault_id` (for a host
+    /// in `folder`, when given); None when there is nothing to ask: Personal or any vault that
+    /// isn't a team vault, or answered on this device before.
     pub fn first_secret(
         &self,
         vault_id: &str,
@@ -159,15 +281,15 @@ impl AppState {
             )),
             _ => None,
         };
-        let Some(e) = Registry::load(&self.paths.registry)?.get(id).cloned() else {
-            return Ok(None);
-        };
-        if e.first_secret_ok {
+        if VaultPrefs::load(&self.paths.registry)
+            .get(id)
+            .first_secret_ok
+        {
             return Ok(None);
         }
         self.with(|u| {
             let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
-            let Some(trust) = o.trust.as_ref() else {
+            let (Some(trust), true) = (o.trust.as_ref(), o.vault.is_team()) else {
                 return Ok(None);
             };
             Ok(Some(FirstSecretDto {
@@ -180,26 +302,16 @@ impl AppState {
     /// The first-secret confirm was answered with Save: not asked again for this vault here.
     pub fn first_secret_done(&self, vault_id: &str) -> Result<()> {
         let id = parse_id(vault_id)?;
-        self.with(|_| {
-            let mut reg = Registry::load(&self.paths.registry)?;
-            let e = reg
-                .get_mut(id)
-                .ok_or_else(|| AppError::invalid("only a team vault has this"))?;
-            e.first_secret_ok = true;
-            reg.save(&self.paths.registry)
-        })
+        self.team_vault(id)?;
+        VaultPrefs::update(&self.paths.registry, id, |p| p.first_secret_ok = true)
     }
 
     /// "Ask before sending changes" for team vault `vault_id` on this device.
     pub fn set_send_review(&self, vault_id: &str, ask: bool) -> Result<()> {
         let id = parse_id(vault_id)?;
+        self.team_vault(id)?;
         self.with(|u| {
-            let mut reg = Registry::load(&self.paths.registry)?;
-            let e = reg
-                .get_mut(id)
-                .ok_or_else(|| AppError::invalid("only a team vault has this"))?;
-            e.ask_before_sending = ask;
-            reg.save(&self.paths.registry)?;
+            VaultPrefs::update(&self.paths.registry, id, |p| p.ask_before_sending = ask)?;
             if let Some(o) = u.vaults.get_mut(id) {
                 o.vault.set_hold_all(ask);
             }
@@ -208,10 +320,10 @@ impl AppState {
     }
 
     /// The team rule "Only admins can add keys and passwords" (admins only; a signed change,
-    /// sent by the next sync).
+    /// sent by the next sync; refused while changes wait to be sent).
     pub fn set_admin_only_secrets(&self, vault_id: &str, on: bool) -> Result<()> {
         let id = parse_id(vault_id)?;
-        self.team_entry(id)?;
+        self.team_vault(id)?;
         self.with(|u| {
             u.vaults
                 .get_mut(id)
@@ -387,28 +499,120 @@ mod tests {
         // Ask before sending: an edit waits too; Discard drops it.
         s.set_send_review(&vid, true).unwrap();
         assert!(
-            Registry::load(&s.paths.registry)
-                .unwrap()
+            VaultPrefs::load(&s.paths.registry)
                 .get(id)
-                .unwrap()
                 .ask_before_sending
         );
-        s.with(|u| {
-            u.vaults.vault_mut(id)?.rename("Renamed")?;
-            Ok(())
-        })
-        .unwrap();
+        s.save_host(crate::commands::vaults::tests::host(&vid, "web"))
+            .unwrap();
         round(&s, emitter(), id, Op::Background).await.unwrap();
         let held = s.ready_to_send(&vid).unwrap();
         assert_eq!(held.len(), 1);
         s.discard_waiting(&vid, &held[0].id).unwrap();
         assert!(s.ready_to_send(&vid).unwrap().is_empty());
         assert_eq!(
-            s.with(|u| Ok(u.vaults.vault(id)?.name().to_owned()))
-                .unwrap(),
-            "Platform team"
+            s.with(|u| Ok(u.vaults.vault(id)?.hosts().count())).unwrap(),
+            0
         );
         assert_eq!(remote_main(&url), rows[0].id, "the edit never left");
+    }
+
+    /// F3: both flags live in their own file; `vaults.toml` stays byte for byte what m3 wrote.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn m3_registry_round_trips_unchanged_after_both_flags() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let id = team(&s, &url).await;
+        let vid = id.to_string();
+        round(&s, emitter(), id, Op::SyncNow).await.unwrap();
+        let before = std::fs::read_to_string(&s.paths.registry).unwrap();
+        s.set_send_review(&vid, true).unwrap();
+        s.first_secret_done(&vid).unwrap();
+        assert_eq!(std::fs::read_to_string(&s.paths.registry).unwrap(), before);
+        let p = VaultPrefs::load(&s.paths.registry).get(id);
+        assert!(p.ask_before_sending && p.first_secret_ok);
+        // What an m3 build parses: every entry with only the fields it knows.
+        let reg: toml::Table = before.parse().unwrap();
+        for v in reg["vault"].as_array().unwrap() {
+            let keys: Vec<&String> = v.as_table().unwrap().keys().collect();
+            assert!(
+                keys.iter().all(
+                    |k| ["id", "path", "url", "auth", "ca_pem", "paused", "joining"]
+                        .contains(&k.as_str())
+                ),
+                "{keys:?}"
+            );
+        }
+        // Personal never gets the confirm, nor rules.
+        let personal = s
+            .with(|u| Ok(u.vaults.personal().id().to_string()))
+            .unwrap();
+        assert!(s.first_secret(&personal, None).unwrap().is_none());
+        assert!(s.set_send_review(&personal, true).is_err());
+    }
+
+    /// Two people in one team vault: Anna (admin, creator) and Cara.
+    async fn pair(url: &str) -> (Vec<tempfile::TempDir>, Arc<AppState>, EntityId, String) {
+        let named = |name: &str| {
+            let (d, s) = crate::state::test_support::state();
+            s.setup("correct horse battery".into(), name.into())
+                .unwrap();
+            (d, Arc::new(s))
+        };
+        let (da, a) = named("anna");
+        let id = team(&a, url).await;
+        let (dc, cara) = named("cara");
+        let b = cara
+            .with(|u| crate::commands::members::my_bundle(u))
+            .unwrap();
+        a.add_person_bundle(
+            emitter(),
+            id,
+            &b,
+            hopkeel_core::policy::Role::Member,
+            &[] as &[crate::commands::members::AccessRuleDto],
+        )
+        .unwrap();
+        round(&a, emitter(), id, Op::SyncNow).await.unwrap();
+        let person = cara.with(|u| Ok(u.keys.person().to_string())).unwrap();
+        (vec![da, dc], a, id, person)
+    }
+
+    fn head_of(s: &AppState, id: EntityId) -> String {
+        s.with(|u| Ok(u.vaults.vault(id)?.store().unwrap().head()?.unwrap().0))
+            .unwrap()
+    }
+
+    /// F2: a removal never waits, even with "Ask before sending": a background round sends it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_goes_out_on_a_background_round_without_send() {
+        let (_r, url) = bare();
+        let (_d, a, id, cara) = pair(&url).await;
+        let vid = id.to_string();
+        a.set_send_review(&vid, true).unwrap();
+        a.remove_person(emitter(), &vid, &cara).unwrap();
+        assert!(a.ready_to_send(&vid).unwrap().is_empty());
+        round(&a, emitter(), id, Op::Background).await.unwrap();
+        assert_eq!(remote_main(&url), head_of(&a, id), "the removal went out");
+    }
+
+    /// F2: behind a waiting change a removal would wait too: refused, naming the count.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_is_refused_while_a_secret_waits() {
+        let (_r, url) = bare();
+        let (_d, a, id, cara) = pair(&url).await;
+        let vid = id.to_string();
+        put_secret(&a, id);
+        let e = a.remove_person(emitter(), &vid, &cara).unwrap_err();
+        assert_eq!(
+            (e.kind.as_str(), e.message.as_str()),
+            (
+                "WaitingToSend",
+                "Send or discard the 1 change waiting to be sent first."
+            )
+        );
+        let e = a.set_admin_only_secrets(&vid, true).unwrap_err();
+        assert_eq!(e.kind, "WaitingToSend");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -433,7 +637,7 @@ mod tests {
         let (_d, s) = app().await;
         let id = team(&s, &url).await;
         assert!(!s.list_vaults().unwrap()[1].helper_sign_in);
-        let mut reg = Registry::load(&s.paths.registry).unwrap();
+        let mut reg = crate::registry::Registry::load(&s.paths.registry).unwrap();
         let e = reg.get_mut(id).unwrap();
         e.url = "https://127.0.0.1:1/team/v.git".into();
         e.auth = crate::registry::Auth::CredentialHelper;

@@ -202,14 +202,35 @@ it("ctrl_k_open_vault_first_others_collapsed", async () => {
   expect(labels()).toContain("Connect: aria-utility");
   expect(labels().join("|")).not.toMatch(/utility-backup|infra-utility/);
   expect(screen.queryByRole("group", { name: "Infra Team" })).toBeNull();
-  // The muted line expands in place (the palette stays open).
-  await userEvent.click(screen.getByRole("option", { name: "Also in other vaults: 2 matches" }));
+  const more = screen.getByRole("option", { name: "Also in other vaults: 2 matches, select to show" });
+  // The muted line expands in place (the palette stays open), and its name says so.
+  await userEvent.click(more);
+  expect(screen.getByRole("option", { name: "Also in other vaults: 2 matches, shown below" })).toBeInTheDocument();
   const infra = screen.getByRole("group", { name: "Infra Team" });
   expect(screen.getByRole("group", { name: "Personal" })).toHaveTextContent("Connect: utility-backup");
   await userEvent.click(screen.getByRole("option", { name: /Connect: infra-utility/ }));
   expect(infra).toHaveTextContent("Opens in Infra Team");
   expect(useHosts.getState().navVault).toBe("t2");
   expect(Object.values(useSessions.getState().sessions).map((s) => s.hostId)).toEqual(["c1"]);
+});
+
+it("the other vaults' count is the real one, and two vaults with one name stay apart (owner R2 F11)", async () => {
+  const at = (id: string, label: string, vault_id: string) => ({ ...host, id, label, folder: [], vault_id });
+  const look = { state: { type: "UpToDate" }, attention: null, joining: null, ready_to_send: 0 };
+  useHosts.setState({
+    vault: { id: "p", name: "Personal" },
+    vaults: [
+      { id: "p", name: "Personal", role: "owner", ...look },
+      { id: "t1", name: "Infra", role: "admin", ...look },
+      { id: "t2", name: "Infra", role: "member", ...look },
+    ] as never,
+    navVault: null,
+    hosts: [...Array.from({ length: 60 }, (_, i) => at(`a${i}`, `edge-${i}`, "t1")), at("b1", "edge", "t2")],
+  });
+  const input = await openPalette();
+  await userEvent.type(input, "edge");
+  await userEvent.click(screen.getByRole("option", { name: /^Also in other vaults: 61 matches/ }));
+  expect(screen.getAllByRole("group", { name: "Infra" })).toHaveLength(2);
 });
 
 it("a pick while the palette is closing does nothing: one Enter connects once, a second Enter or click is ignored", async () => {

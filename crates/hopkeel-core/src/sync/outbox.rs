@@ -7,6 +7,10 @@
 //! What was sent is recorded, not what waits: [`RELEASED`] points at the newest change the person
 //! sent. A change that waits is pushed only when it is that change or beneath it, so a change id
 //! a re-encryption or a merge mints anew waits again (it fails safe).
+//!
+//! Security changes never wait: a change of `.hopkeel/` files (members, access, rules) and sealed
+//! files whose values all stay goes out with the next round. Behind a waiting change it would wait
+//! too, so [`Vault`]'s security actions refuse while one waits ([`refuse_if_waiting`]).
 
 use std::collections::BTreeSet;
 
@@ -25,16 +29,25 @@ pub use crate::policy::ADMIN_ONLY_SECRETS;
 /// The newest change the person sent (device-local; never pushed).
 pub const RELEASED: &str = "refs/hopkeel/released";
 
-/// This device's changes the remote (`remote`, as last fetched) does not hold: the first-parent
-/// line from HEAD back to the first change the remote holds (to the root without one), oldest
-/// first. Merges of incoming changes sit on it; the changes they bring in do not.
-fn line(store: &dyn VaultStore, remote: Option<&ChangeId>) -> Result<Vec<ChangeId>> {
+/// What decides which of a vault's changes wait: a team vault, its "Ask before sending" flag and
+/// this device's trusted head (the line never reaches below it).
+#[derive(Debug, Clone, Copy)]
+pub struct Scope<'a> {
+    pub team: bool,
+    pub hold_all: bool,
+    pub trusted: Option<&'a ChangeId>,
+}
+
+/// The first-parent line from HEAD back to the first change any of `bounds` holds (to the root
+/// without one), oldest first. Merges of incoming changes sit on it; the changes they bring in do
+/// not.
+fn line(store: &dyn VaultStore, bounds: &[&ChangeId]) -> Result<Vec<ChangeId>> {
     let mut out = vec![];
     let mut c = store.head()?;
-    while let Some(id) = c {
-        if let Some(r) = remote {
-            if store.is_ancestor(&id, r)? {
-                break;
+    'walk: while let Some(id) = c {
+        for b in bounds {
+            if store.is_ancestor(&id, b)? {
+                break 'walk;
             }
         }
         c = store.parents(&id)?.into_iter().next();
@@ -44,33 +57,44 @@ fn line(store: &dyn VaultStore, remote: Option<&ChangeId>) -> Result<Vec<ChangeI
     Ok(out)
 }
 
-/// Whether change `c` waits for the person: one of their own changes (one parent, not an
-/// endorse or anchor) that adds a sealed secret or changes one's value, or with `all` changes
-/// anything else. A change of sealed files alone, every value kept (a re-seal: who reads it
-/// moved), never waits; a value this device can't open to compare does.
+/// One of this device's own changes: one parent, a signed `Change` manifest by `signer`'s device.
+/// Merges, endorses, anchors, unsigned commits and anyone else's change are never "yours".
+fn own(store: &dyn VaultStore, c: &ChangeId, signer: &dyn Signer) -> Result<bool> {
+    if store.parents(c)?.len() != 1 {
+        return Ok(false);
+    }
+    Ok(match extract(&store.message(c)?) {
+        Some(Ok(s)) => {
+            s.manifest.kind == Kind::Change
+                && s.manifest.device == signer.device()
+                && s.manifest.person == signer.person()
+        }
+        _ => false,
+    })
+}
+
+/// Whether change `c` waits for the person: one of their own changes that adds a sealed secret or
+/// changes one's value, or with `all` changes anything outside `.hopkeel/`. A change of `.hopkeel/`
+/// files and sealed files alone, every value kept (a revoke, removal, grant, rule or device change
+/// and its re-seal), never waits; a sealed value this device can't open to compare does.
 fn holds(store: &dyn VaultStore, c: &ChangeId, signer: &dyn Signer, all: bool) -> Result<bool> {
-    let parents = store.parents(c)?;
-    let [parent] = parents.as_slice() else {
+    if !own(store, c, signer)? {
+        return Ok(false);
+    }
+    let Some(parent) = store.parents(c)?.into_iter().next() else {
         return Ok(false);
     };
-    if let Some(Ok(s)) = extract(&store.message(c)?) {
-        if s.manifest.kind != Kind::Change {
-            return Ok(false);
-        }
-    }
-    // Even with `all`, a change of sealed files alone whose values all stay (an automatic re-seal
-    // for a new reader) goes out: holding it would keep a new device from reading.
     let mut other = false;
-    for path in store.changed_paths(Some(parent), c)? {
+    for path in store.changed_paths(Some(&parent), c)? {
         if secret_of(&path).is_none() {
-            other = true;
+            other |= !path.starts_with(".hopkeel/");
             continue;
         }
         let Some(after) = store.read_at(c, &path)? else {
             other = true;
             continue;
         };
-        let before = store.read_at(parent, &path)?;
+        let before = store.read_at(&parent, &path)?;
         if !same_secret(signer, before.as_deref(), Some(&after)) {
             return Ok(true);
         }
@@ -86,9 +110,29 @@ fn released(store: &dyn VaultStore, c: &ChangeId, sent: Option<&ChangeId>) -> Re
     }
 }
 
-/// What a round may push on top of `remote`: the newest change of the line before the first one
-/// that waits and was not sent; `remote` itself when the line starts with one (nothing to push).
-/// A personal vault never holds anything back: HEAD.
+/// The newest change of `line` before the first one that waits and was not sent; `base` when the
+/// line starts with one.
+fn point_on(
+    store: &dyn VaultStore,
+    signer: &dyn Signer,
+    hold_all: bool,
+    line: &[ChangeId],
+    base: Option<&ChangeId>,
+) -> Result<Option<ChangeId>> {
+    let sent = store.get_ref(RELEASED)?;
+    let mut last = base.cloned();
+    for c in line {
+        if holds(store, c, signer, hold_all)? && !released(store, c, sent.as_ref())? {
+            break;
+        }
+        last = Some(c.clone());
+    }
+    Ok(last)
+}
+
+/// What a round may push on top of `remote` (the trusted head the engine just verified): the
+/// newest change of the line before the first one that waits and was not sent; `remote` itself
+/// when the line starts with one (nothing to push). A personal vault never holds back: HEAD.
 pub(crate) fn push_point(
     v: &Vault,
     signer: &dyn Signer,
@@ -98,27 +142,35 @@ pub(crate) fn push_point(
     if !v.is_team() {
         return store.head();
     }
-    let sent = store.get_ref(RELEASED)?;
-    let mut last = remote.cloned();
-    for c in line(store, remote)? {
-        if holds(store, &c, signer, v.hold_all())? && !released(store, &c, sent.as_ref())? {
-            break;
-        }
-        last = Some(c);
-    }
-    Ok(last)
+    let line = line(store, &remote.into_iter().collect::<Vec<_>>())?;
+    point_on(store, signer, v.hold_all(), &line, remote)
 }
 
-/// The changes waiting to be sent, oldest first: this device's own changes on the line from the
-/// first one a round can't push (as of the last fetch). Empty for a personal vault.
-pub fn waiting(v: &Vault, signer: &dyn Signer) -> Result<Vec<ChangeId>> {
-    if !v.is_team() {
+/// The remote no longer builds on the trusted head (rewound, or its `main` gone): nothing is
+/// listed or discarded then.
+fn rewritten(store: &dyn VaultStore, trusted: Option<&ChangeId>) -> Result<bool> {
+    let Some(t) = trusted else {
+        return Ok(false);
+    };
+    Ok(match store.get_ref(INCOMING)? {
+        Some(i) => !store.is_ancestor(t, &i)?,
+        None => true,
+    })
+}
+
+/// [`waiting`] over any store of the vault (read outside the app's lock).
+pub fn waiting_in(
+    store: &dyn VaultStore,
+    signer: &dyn Signer,
+    scope: Scope<'_>,
+) -> Result<Vec<ChangeId>> {
+    if !scope.team || rewritten(store, scope.trusted)? {
         return Ok(vec![]);
     }
-    let store = v.git()?;
     let remote = store.get_ref(INCOMING)?;
-    let point = push_point(v, signer, remote.as_ref())?;
-    let line = line(store, remote.as_ref())?;
+    let bounds: Vec<&ChangeId> = remote.iter().chain(scope.trusted).collect();
+    let line = line(store, &bounds)?;
+    let point = point_on(store, signer, scope.hold_all, &line, remote.as_ref())?;
     // A point the remote doesn't build on can't be pushed: the whole line waits.
     let pushable = match (&point, &remote) {
         (Some(p), Some(r)) => store.is_ancestor(r, p)?,
@@ -131,22 +183,58 @@ pub fn waiting(v: &Vault, signer: &dyn Signer) -> Result<Vec<ChangeId>> {
     };
     let mut out = vec![];
     for c in &line[from..] {
-        let own = store.parents(c)?.len() == 1
-            && match extract(&store.message(c)?) {
-                Some(Ok(s)) => s.manifest.kind == Kind::Change,
-                _ => true,
-            };
-        if own {
+        if own(store, c, signer)? {
             out.push(c.clone());
         }
     }
     Ok(out)
 }
 
+/// The changes waiting to be sent, oldest first: this device's own signed changes on the line
+/// above the last fetch and `trusted` (this device's trusted head), from the first one a round
+/// can't push. Empty for a personal vault, and while the remote's history is rewritten.
+pub fn waiting(
+    v: &Vault,
+    signer: &dyn Signer,
+    trusted: Option<&ChangeId>,
+) -> Result<Vec<ChangeId>> {
+    waiting_in(
+        v.git()?,
+        signer,
+        Scope {
+            team: v.is_team(),
+            hold_all: v.hold_all(),
+            trusted,
+        },
+    )
+}
+
+/// Refused (`WaitingToSend`, naming the count) while any change waits to be sent: a security
+/// change made now would sit behind it, unsent, while the UI said it was done.
+pub fn refuse_if_waiting(
+    store: &dyn VaultStore,
+    signer: &dyn Signer,
+    scope: Scope<'_>,
+) -> Result<()> {
+    let n = waiting_in(store, signer, scope)?.len();
+    if n == 0 {
+        return Ok(());
+    }
+    Err(CoreError::WaitingToSend(format!(
+        "{n} {}",
+        if n == 1 { "change" } else { "changes" }
+    )))
+}
+
 /// Send waiting change `upto`, and every one beneath it (a line can't skip one): the next round
 /// pushes them. Refused (`InvalidInput`) for a change that isn't waiting.
-pub fn release(v: &mut Vault, signer: &dyn Signer, upto: &ChangeId) -> Result<()> {
-    if !waiting(v, signer)?.contains(upto) {
+pub fn release(
+    v: &mut Vault,
+    signer: &dyn Signer,
+    trusted: Option<&ChangeId>,
+    upto: &ChangeId,
+) -> Result<()> {
+    if !waiting(v, signer, trusted)?.contains(upto) {
         return Err(CoreError::InvalidInput(
             "that change isn't waiting to be sent".into(),
         ));
@@ -167,10 +255,11 @@ pub fn release(v: &mut Vault, signer: &dyn Signer, upto: &ChangeId) -> Result<()
 pub fn discard(
     v: &mut Vault,
     signer: &dyn Signer,
+    trusted: Option<&ChangeId>,
     change: &ChangeId,
     stamp: u64,
 ) -> Result<String> {
-    if !waiting(v, signer)?.contains(change) {
+    if !waiting(v, signer, trusted)?.contains(change) {
         return Err(CoreError::InvalidInput(
             "that change isn't waiting to be sent".into(),
         ));

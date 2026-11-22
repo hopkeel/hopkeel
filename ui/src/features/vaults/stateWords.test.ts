@@ -28,4 +28,6 @@ it("a_vault_out_of_view_keeps_its_loud_state_over_ready_to_send", () => {
   expect(stateWords(v({ type: "HistoryRewritten" }))).toBe("History rewritten");
   expect(stateWords(v({ type: "PushFailed", reason: "x" }))).toBe("Push failed");
   expect(stateWords(v({ type: "UpToDate" }, { helper_sign_in: true }))).toBe("Sign in to sync");
+  // A loud state wins over "Sign in to sync" too (owner R2 F7).
+  expect(stateWords(v({ type: "Conflicts", paths: ["a"] }, { helper_sign_in: true }))).toBe("Conflicts");
 });

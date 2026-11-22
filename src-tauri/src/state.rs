@@ -485,6 +485,9 @@ pub struct AppState {
     pub links: crate::commands::links::Links,
     /// Host badges per vault (unverified changes waiting); lock drops them.
     pub badges: crate::commands::signing::Badges,
+    /// Each team vault's Ready to send count, by what decides it (owner R2): worked out outside the
+    /// state lock, only when the key moves.
+    pub outbox_counts: crate::commands::outbox::Counts,
     #[cfg(test)]
     pub hooks: test_support::Hooks,
 }
@@ -565,6 +568,7 @@ impl AppState {
             nearby: Default::default(),
             links: Default::default(),
             badges: Default::default(),
+            outbox_counts: Default::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),
         }

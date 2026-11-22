@@ -14,19 +14,20 @@ import { syncText } from "./syncText";
 export const stateWords = (v: VaultSummaryDto) =>
   v.joining === "waiting"
     ? "Waiting for approval"
-    : v.attention?.type === "SignIn" || v.helper_sign_in
-      ? "Sign in to sync"
-      : v.ready_to_send > 0 && QUIET.has(v.state.type)
-        ? `${v.ready_to_send} to send`
-        : syncText(v.state).label;
-/** States that say nothing needs a look: "N to send" may stand in for them in the vault menu (owner R2). */
-const QUIET: ReadonlySet<VaultSummaryDto["state"]["type"]> = new Set([
-  "UpToDate",
-  "Offline",
-  "Behind",
-  "LocalOnly",
-  "Paused",
-  "NotSynced",
+    : LOUD.has(v.state.type)
+      ? syncText(v.state).label
+      : v.attention?.type === "SignIn" || v.helper_sign_in
+        ? "Sign in to sync"
+        : v.ready_to_send > 0
+          ? `${v.ready_to_send} to send`
+          : syncText(v.state).label;
+/** States that need a look: they win over "Sign in to sync" and "N to send" in the vault menu (owner R2). */
+const LOUD: ReadonlySet<VaultSummaryDto["state"]["type"]> = new Set([
+  "Conflicts",
+  "WaitingForReview",
+  "LocalChangesRefused",
+  "HistoryRewritten",
+  "PushFailed",
 ]);
 
 /** The open vault's id: the vault tab's team vault, else the personal vault. */

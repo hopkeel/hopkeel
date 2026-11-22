@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { commands, type ImportReportDto } from "../../bindings";
 import { tracked } from "../../state/busy";
-import { errText, useCreateTarget, useHosts } from "../../state/hosts";
+import { errText, personalVaultId, useCreateTarget, useHosts } from "../../state/hosts";
+import { useFirstSecret } from "../vaults/FirstSecret";
 import { Modal, SavedIn, pickFile } from "./common";
 
 export function ReportView({ r }: { r: ImportReportDto }) {
@@ -52,13 +53,20 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   // Taken when the dialog opened: a vault switch meanwhile never moves the save (owner R1 review F1).
   const { id: createIn, block } = useCreateTarget();
 
+  const first = useFirstSecret();
+
   async function run() {
     const vaultId = createIn;
     if (!vaultId) return setErr("Choose a vault");
-    setBusy(true);
     setErr(null);
     try {
-      setReport(await tracked(() => commands.importSshConfig(vaultId, path)));
+      // Keys it finds go into the vault: asked once per import (owner R2 F5).
+      const answer = await first.ask({ vaultId, name: "the keys and passwords from this SSH config" });
+      if (answer === "cancel") return;
+      setBusy(true);
+      const into = answer === "personal" ? personalVaultId() : vaultId;
+      setReport(await tracked(() => commands.importSshConfig(into, path)));
+      first.confirmed(vaultId);
     } catch (e) {
       setErr(errText(e));
     }
@@ -68,6 +76,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="Import SSH config" onClose={onClose}>
+      {first.dialog}
       {report ? (
         <ReportView r={report} />
       ) : (

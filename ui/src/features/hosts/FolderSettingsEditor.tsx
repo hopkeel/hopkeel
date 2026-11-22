@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type FolderSettingsForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, inVault, mutate, teamIds, useHosts } from "../../state/hosts";
+import { hasNewSecrets, useFirstSecret } from "../vaults/FirstSecret";
 import {
   AgentForwardRow,
   DetectOsRow,
@@ -97,6 +98,7 @@ export function FolderSettingsEditor({
 
   const name = levelName(folder);
   useEditorDirty(f !== null && (env.dirty || !same({ f }, initial)) ? name : null);
+  const first = useFirstSecret();
   if (!f)
     return (
       <Flyover title={`Folder: ${name}`} onClose={onClose}>
@@ -128,9 +130,19 @@ export function FolderSettingsEditor({
       jump: f.jump && same(f.jump, inhJump?.value ?? []) ? null : f.jump,
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
     };
+    // A sealed value or proxy password into a team vault: the first-secret confirm first (owner R2 F5).
+    if (hasNewSecrets(form)) {
+      try {
+        const answer = await first.ask({ vaultId, name: `folder ${name}`, folder, personal: false });
+        if (answer === "cancel") return;
+      } catch (x) {
+        return setErr(errText(x));
+      }
+    }
     const e = await mutate(() => commands.saveFolderSettings(vaultId, folder, form));
-    if (e) setErr(e);
-    else onSaved();
+    if (e) return setErr(e);
+    first.confirmed(vaultId);
+    onSaved();
   }
 
   return (
@@ -149,6 +161,7 @@ export function FolderSettingsEditor({
       }
     >
       <SavedIn id={vaultId} />
+      {first.dialog}
       <p>
         Every host in {name} gets these settings.
         {parent && (

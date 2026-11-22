@@ -12,6 +12,14 @@ vi.mock("../../bindings", () => ({
     importKey: vi.fn(async () => ({ id: "k9" })),
     saveIdentity: vi.fn(async () => "i9"),
     getIdentity: vi.fn(),
+    importSshConfig: vi.fn(async () => ({
+      hosts_added: 1,
+      identities_added: 0,
+      keys_added: 1,
+      tunnels_added: 0,
+      skipped: [],
+      notes: [],
+    })),
     importSshDir: vi.fn(async () => ({
       hosts_added: 0,
       identities_added: 0,
@@ -34,6 +42,7 @@ vi.mock("../../bindings", () => ({
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { IdentityEditor } from "../hosts/IdentityEditor";
+import { ImportDialog } from "../hosts/ImportDialog";
 import { KeysPanel, NewKeyDialog } from "../hosts/KeysPanel";
 import { encryptedFor } from "./FirstSecret";
 
@@ -125,7 +134,7 @@ it("a_saved_identitys_password_names_no_one_and_stays_in_its_vault", async () =>
   await userEvent.type(await screen.findByLabelText(/New password/), "pw2");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   const ask = await screen.findByRole("dialog", { name: "Save ops in ARIA Team Vault?" });
-  expect(within(ask).getByText(encryptedFor(null))).toBeInTheDocument();
+  expect(within(ask).getByText(encryptedFor(null, "used"))).toBeInTheDocument();
   expect(within(ask).queryByRole("button", { name: "Keep it in Personal instead" })).toBeNull();
 });
 
@@ -142,7 +151,23 @@ it("encrypted_for_reads_as_a_sentence_and_never_guesses", () => {
   expect(encryptedFor([])).toBe("Encrypted for you.");
   expect(encryptedFor(["Priya"])).toBe("Encrypted for Priya and you.");
   expect(encryptedFor(["Priya", "Ben"])).toBe("Encrypted for Priya, Ben and you.");
+  // Two different reasons, each said truly (owner R2 F10).
   expect(encryptedFor(null)).toBe(
+    "Hopkeel can't confirm this vault's members yet; it will be encrypted for them once it can.",
+  );
+  expect(encryptedFor(null, "used")).toBe(
     "Who else can open it can't be listed here: it follows who reads the hosts that use it.",
   );
+});
+
+it("an_ssh_config_import_into_a_team_vault_asks_once", async () => {
+  render(<ImportDialog onClose={() => {}} />);
+  await userEvent.click(screen.getByRole("button", { name: "Import" }));
+  const ask = await screen.findByRole("dialog", {
+    name: "Save the keys and passwords from this SSH config in ARIA Team Vault?",
+  });
+  expect(commands.importSshConfig).not.toHaveBeenCalled();
+  await userEvent.click(within(ask).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(commands.importSshConfig).toHaveBeenCalledWith("t1", null));
+  expect(commands.firstSecret).toHaveBeenCalledTimes(1);
 });

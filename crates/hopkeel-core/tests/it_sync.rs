@@ -767,12 +767,19 @@ mod team {
         }
         /// Send everything waiting (owner R2, Ready to send › Send all), then a round.
         pub fn send(&mut self) -> SyncOutcome {
-            let last = outbox::waiting(&self.vault, &*self.dev.ks)
-                .unwrap()
-                .last()
-                .cloned();
+            let last =
+                outbox::waiting(&self.vault, &*self.dev.ks, self.trust.trusted_head.as_ref())
+                    .unwrap()
+                    .last()
+                    .cloned();
             if let Some(last) = last {
-                outbox::release(&mut self.vault, &*self.dev.ks, &last).unwrap();
+                outbox::release(
+                    &mut self.vault,
+                    &*self.dev.ks,
+                    self.trust.trusted_head.as_ref(),
+                    &last,
+                )
+                .unwrap();
             }
             self.sync()
         }
@@ -1254,7 +1261,7 @@ mod team {
         let mut m = member_of(&c.ks, &priya.dev.ks);
         m.role = Role::Admin;
         priya.vault.put_members(&m).unwrap();
-        assert_eq!(priya.send().state, SyncState::UpToDate);
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
         let (mut cara, err) = join(&w, "marco", c, &rt);
         assert!(err.is_none(), "{err:?}");
         let admins = [
@@ -1280,8 +1287,8 @@ mod team {
             )
             .unwrap();
         assert_eq!(priya.send().state, SyncState::UpToDate);
-        let _ = cara.send();
-        let _ = marco.send();
+        let _ = cara.sync();
+        let _ = marco.sync();
         let rel = format!("secrets/{s}.age");
         let mks = marco.dev.ks.clone();
         let marco_opens = |p: &Peer| {
@@ -1294,8 +1301,8 @@ mod team {
             "S is not Marco's"
         );
         priya.vault.delete_hosts(&[y]).unwrap();
-        assert_eq!(priya.send().pushed, 1);
-        let _ = marco.send();
+        assert_eq!(priya.sync().pushed, 1);
+        let _ = marco.sync();
         assert!(!marco.root.join(&rel).exists());
         let db = "hosts/prod/db.toml";
         let text = std::fs::read_to_string(marco.root.join(db)).unwrap();
@@ -1304,7 +1311,7 @@ mod team {
             text.replace("db.example.com", "marco-db.example.com")
         );
         signed_change(&marco, db, text.as_bytes(), "host: point Db at S");
-        let o = marco.send();
+        let o = marco.sync();
         assert_eq!(
             (o.state.clone(), o.pushed),
             (SyncState::UpToDate, 1),
@@ -1312,7 +1319,7 @@ mod team {
         );
 
         cara.edit("Db", |h| h.hostname = "cara-db.example.com".into());
-        let o = cara.send();
+        let o = cara.sync();
         assert_eq!(o.conflicts, vec![db.to_string()], "{o:?}");
         assert!(!cara.root.join(&rel).exists(), "the delete came in");
         let before = cara.head();
@@ -1349,7 +1356,7 @@ mod team {
         let mut m = member_of(&c.ks, &priya.dev.ks);
         m.role = Role::Admin;
         priya.vault.put_members(&m).unwrap();
-        assert_eq!(priya.send().state, SyncState::UpToDate);
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
         let (mut cara, err) = join(&w, "marco", c, &rt);
         assert!(err.is_none(), "{err:?}");
         let readers = [priya.dev.ks.device_recipient()];
@@ -1381,12 +1388,12 @@ mod team {
         signed_change(&priya, &format!("secrets/{s}.age"), &blob, "secret: reseal");
         priya.vault = Vault::open(&priya.root, Some(priya.dev.ks.clone())).unwrap();
         assert_eq!(priya.send().state, SyncState::UpToDate);
-        let _ = cara.send();
+        let _ = cara.sync();
         priya.vault.delete_hosts(&[z]).unwrap();
         let _ = priya.send();
         cara.edit("Z", |h| h.hostname = "cara-z.example.com".into());
         let path = "hosts/prod/z.toml";
-        assert_eq!(cara.send().conflicts, vec![path.to_string()]);
+        assert_eq!(cara.sync().conflicts, vec![path.to_string()]);
         let before = cara.head();
         let r = resolve_checked(
             &mut cara.vault,
@@ -2144,7 +2151,7 @@ mod team {
             )
             .unwrap();
         let _ = priya.send();
-        let _ = marco.send();
+        let _ = marco.sync();
         let st = priya.vault.store().unwrap();
         let head = priya.head();
         let blob2 = st
@@ -2172,7 +2179,7 @@ mod team {
                 (&format!("secrets/{s1}.age"), blob2.clone()),
             ],
         );
-        let _ = marco.send();
+        let _ = marco.sync();
         let diff = review::change_diff(marco.vault.store().unwrap(), &u).unwrap();
         let text = format!("{diff:?}");
         for bad in ["hunter2-pw", "other-pw", "age-encryption"] {
@@ -2415,7 +2422,7 @@ mod team {
             )
             .unwrap();
         let _ = priya.send();
-        let _ = marco.send();
+        let _ = marco.sync();
         let from = marco.head();
         let st = priya.vault.store().unwrap();
         let head = priya.head();
@@ -2445,7 +2452,7 @@ mod team {
                 }),
             ],
         );
-        let _ = marco.send();
+        let _ = marco.sync();
         let _ = review::accept_change(
             &mut marco.vault,
             &mut marco.trust,
@@ -3338,7 +3345,7 @@ mod team {
             )
             .unwrap();
         let _ = priya.send();
-        let _ = marco.send();
+        let _ = marco.sync();
         let st = priya.vault.store().unwrap();
         let head = priya.head();
         let blob = |s| {
@@ -3364,7 +3371,7 @@ mod team {
         );
         // ...and one only swaps the bytes of the sealed value the trusted host points at.
         let u2 = outside_files(&w, &rt, &[(&format!("secrets/{s1}.age"), blob2.clone())]);
-        let _ = marco.send();
+        let _ = marco.sync();
         let ws = waiting(&marco);
         let vault = marco.host("Vault").id.to_string();
         let text = format!("{ws:?}");
@@ -4029,8 +4036,8 @@ mod team {
                 },
             ])
             .unwrap();
-        assert_eq!(priya.send().pushed, 2);
-        assert_eq!(marco.send().state, SyncState::UpToDate);
+        assert_eq!(priya.sync().pushed, 2);
+        assert_eq!(marco.sync().state, SyncState::UpToDate);
 
         // Marco, offline, queues two hosts with sealed proxy passwords: sealed to Ana as well.
         let to = [
@@ -4070,7 +4077,7 @@ mod team {
 
         // Priya removes Ana and pushes.
         priya.vault.remove_member(ana.ks.person()).unwrap();
-        assert_eq!(priya.send().pushed, 1);
+        assert_eq!(priya.sync().pushed, 1);
 
         // Marco's round merges the removal and re-seals his queued secrets before the push: in
         // every change it pushes, not only the last.
@@ -4093,14 +4100,14 @@ mod team {
             );
         }
         // A second round has nothing left to re-seal and makes no change.
-        let o = marco.send();
+        let o = marco.sync();
         assert_eq!(
             (o.state, o.resealed.len(), o.pushed),
             (SyncState::UpToDate, 0, 0)
         );
         assert_eq!(marco.head(), pushed);
         // Priya verifies and applies all of it.
-        let o = priya.send();
+        let o = priya.sync();
         assert!(o.unverified.is_empty(), "{o:?}");
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert!(priya.has_host("Cache") && priya.has_host("Queue"));
@@ -4133,8 +4140,8 @@ mod team {
                 },
             ])
             .unwrap();
-        assert_eq!(priya.send().pushed, 2);
-        assert_eq!(marco.send().state, SyncState::UpToDate);
+        assert_eq!(priya.sync().pushed, 2);
+        assert_eq!(marco.sync().state, SyncState::UpToDate);
         let to = [
             marco.dev.ks.device_recipient(),
             marco.dev.ks.recovery_recipient(),
@@ -4163,7 +4170,7 @@ mod team {
         // Priya removes Ana before seeing Marco's change.
         priya.vault.remove_member(ana.ks.person()).unwrap();
         let trusted = priya.remote_tip().unwrap();
-        let o = priya.send();
+        let o = priya.sync();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert_eq!(o.resealed.len(), 1, "{o:?}");
         assert_eq!(o.resealed[0].kind, "proxy password");
@@ -4175,12 +4182,12 @@ mod team {
             open_at(&priya, &pushed, s, marco.dev.ks.device_identity()).as_deref(),
             Some("c-pw")
         );
-        let o = priya.send();
+        let o = priya.sync();
         assert_eq!(
             (o.state, o.resealed.len(), o.pushed),
             (SyncState::UpToDate, 0, 0)
         );
-        let o = marco.send();
+        let o = marco.sync();
         assert!(o.unverified.is_empty(), "{o:?}");
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
     }
@@ -4232,7 +4239,7 @@ mod team {
             )
             .unwrap();
         assert_eq!(priya.send().pushed, 3);
-        assert_eq!(marco.send().state, SyncState::UpToDate);
+        assert_eq!(marco.sync().state, SyncState::UpToDate);
         let path = format!("secrets/{s}.age");
 
         // Marco, offline, writes a new value sealed to everyone he knows of, Ana included.
@@ -4249,7 +4256,7 @@ mod team {
         signed_change(&marco, &path, &blob, "secret: update");
 
         priya.vault.remove_member(ana.ks.person()).unwrap();
-        assert_eq!(priya.send().pushed, 1);
+        assert_eq!(priya.sync().pushed, 1);
 
         let trusted = marco.remote_tip().unwrap();
         let o = marco.send();
@@ -4289,7 +4296,7 @@ mod team {
         );
         assert_eq!(marco.store_range_len(&trusted), 1);
         none_readable(&marco, &trusted, &marco.head(), ana.ks.device_identity());
-        let o = priya.send();
+        let o = priya.sync();
         assert!(o.unverified.is_empty(), "{o:?}");
         assert_eq!(
             open_at(&priya, &priya.head(), s, priya.dev.ks.device_identity()).as_deref(),
@@ -4308,7 +4315,7 @@ mod team {
         )
         .unwrap();
         assert_eq!(marco.head(), trusted);
-        let o = marco.send();
+        let o = marco.sync();
         assert_eq!(
             (o.state.clone(), o.pushed),
             (SyncState::UpToDate, 0),
@@ -4573,7 +4580,7 @@ mod team {
             "one change"
         );
         invites[0].used = true;
-        let o = priya.send();
+        let o = priya.sync();
         assert_eq!(
             (o.state.clone(), o.pushed),
             (SyncState::UpToDate, 1),
@@ -4593,7 +4600,7 @@ mod team {
         priya.remote.delete_ref(&fname).unwrap();
 
         // Ana's next sync: she is a member, writable, and can open the prod secret.
-        let o = ana.send();
+        let o = ana.sync();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert!(!ana.vault.read_only());
         let pw = ana.vault.get_secret(secret, &ana.dev.ks).unwrap();
@@ -4623,7 +4630,7 @@ mod team {
     }
 
     fn rows(p: &Peer) -> Vec<ChangeId> {
-        outbox::waiting(&p.vault, &*p.dev.ks).unwrap()
+        outbox::waiting(&p.vault, &*p.dev.ks, p.trust.trusted_head.as_ref()).unwrap()
     }
 
     /// A change that adds or changes a secret in a team vault waits on this device: a round
@@ -4665,7 +4672,13 @@ mod team {
         assert_eq!(rows(&marco), vec![secret.clone(), after.clone()]);
 
         // Sending the secret's row releases it (and what waits only behind it).
-        outbox::release(&mut marco.vault, &*marco.dev.ks, &secret).unwrap();
+        outbox::release(
+            &mut marco.vault,
+            &*marco.dev.ks,
+            marco.trust.trusted_head.as_ref(),
+            &secret,
+        )
+        .unwrap();
         let o = marco.sync();
         assert_eq!(
             (o.state.clone(), o.pushed),
@@ -4752,6 +4765,143 @@ mod team {
         assert!(rows(&marco).is_empty());
     }
 
+    // ---- R2 fix round 1 (security review) ----
+
+    /// Changing an existing secret's value (not a re-seal of the same value) waits too.
+    pub fn changing_an_existing_secret_value_waits(w: Where, rt: tokio::runtime::Handle) {
+        let (_priya, mut marco) = team(&w, &rt);
+        let (s, _) = marco
+            .vault
+            .put_secret(SecretString::from("old"), &to_me(&marco))
+            .unwrap();
+        assert!(marco.send().pushed > 0);
+        let blob = hopkeel_core::crypto::secrets::seal(
+            &secrecy::SecretSlice::from(b"new".to_vec()),
+            &to_me(&marco),
+        )
+        .unwrap();
+        signed_change(&marco, &format!("secrets/{s}.age"), &blob, "secret: update");
+        let changed = marco.head();
+        let o = marco.sync();
+        assert_eq!(o.pushed, 0, "{o:?}");
+        assert_eq!(rows(&marco), vec![changed]);
+    }
+
+    /// A rewound remote never turns teammates' changes into "yours": Ready to send lists nothing
+    /// while the history is rewritten, and nothing of theirs can be discarded.
+    pub fn a_rewound_remote_lists_nothing_and_discards_nothing(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let old = marco.head();
+        // Priya's secret (a change that waits on her device) comes onto Marco's line once sent.
+        priya
+            .vault
+            .put_secret(SecretString::from("p"), &to_me(&priya))
+            .unwrap();
+        assert_eq!(priya.send().pushed, 1);
+        let _ = marco.sync();
+        let theirs = marco.head();
+        assert!(rows(&marco).is_empty());
+        let mut s = GitStore::open(&priya.root).unwrap();
+        let tip = priya.remote.fetch(&mut s).unwrap().unwrap();
+        assert_eq!(
+            priya.remote.push(&s, &old, Some(&tip)).unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::HistoryRewritten, "{o:?}");
+        assert!(rows(&marco).is_empty(), "{:?}", rows(&marco));
+        let trusted = marco.trust.trusted_head.clone();
+        assert!(outbox::discard(
+            &mut marco.vault,
+            &*marco.dev.ks,
+            trusted.as_ref(),
+            &theirs,
+            3
+        )
+        .is_err());
+        assert_eq!(marco.head(), theirs, "nothing reset");
+        // Without the trusted head to bound it, only this device's own changes are ever listed.
+        assert!(outbox::waiting(&marco.vault, &*marco.dev.ks, None)
+            .unwrap()
+            .is_empty());
+        // An emptied remote (its main deleted) lists nothing either.
+        if let Where::Bare(p) = &w {
+            let r = git2::Repository::open_bare(p).unwrap();
+            r.find_reference("refs/heads/main")
+                .unwrap()
+                .delete()
+                .unwrap();
+            let o = marco.sync();
+            assert_eq!(o.state, SyncState::HistoryRewritten, "{o:?}");
+            assert!(rows(&marco).is_empty(), "{:?}", rows(&marco));
+        }
+    }
+
+    /// A revoke (a member removal) is never held, even with "Ask before sending" on: the next
+    /// round sends it without Send.
+    pub fn a_revoke_goes_out_without_send(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, marco) = team(&w, &rt);
+        priya.vault.set_hold_all(true);
+        priya.vault.remove_member(marco.dev.ks.person()).unwrap();
+        let o = priya.sync();
+        assert_eq!(o.pushed, 1, "{o:?}");
+        assert_eq!(priya.remote_tip(), Some(priya.head()));
+        assert!(rows(&priya).is_empty());
+    }
+
+    /// A revoke behind a waiting change would wait with it: it is refused instead, naming what
+    /// waits, and nothing is written.
+    pub fn a_revoke_is_refused_while_a_change_waits(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, marco) = team(&w, &rt);
+        priya
+            .vault
+            .put_secret(SecretString::from("pw"), &to_me(&priya))
+            .unwrap();
+        let head = priya.head();
+        let e = priya
+            .vault
+            .remove_member(marco.dev.ks.person())
+            .unwrap_err();
+        assert!(
+            matches!(&e, CoreError::WaitingToSend(n) if n == "1 change"),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.to_string(),
+            "Send or discard the 1 change waiting to be sent first."
+        );
+        assert_eq!(priya.head(), head);
+        assert!(priya.vault.put_admin_only_secrets(true).is_err());
+        // Once sent, it goes ahead.
+        assert!(priya.send().pushed > 0);
+        priya.vault.remove_member(marco.dev.ks.person()).unwrap();
+    }
+
+    /// A member's hand-signed `rules.toml` (turning the admin-only rule off) is refused by the
+    /// verifier: it never goes out.
+    pub fn the_verifier_refuses_a_members_rules_change(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.vault.put_admin_only_secrets(true).unwrap();
+        assert_eq!(priya.sync().pushed, 1);
+        let _ = marco.sync();
+        let tip = marco.remote_tip();
+        signed_change(
+            &marco,
+            ".hopkeel/rules.toml",
+            b"admin_only_secrets = false\n",
+            "vault: rules",
+        );
+        let o = marco.sync();
+        assert!(
+            matches!(o.state, SyncState::LocalChangesRefused { .. }),
+            "{o:?}"
+        );
+        assert_eq!(marco.remote_tip(), tip);
+    }
+
     /// Discarding a waiting change drops it from this device (a recovery ref keeps it); it never
     /// reaches the remote.
     pub fn discard_removes_waiting_change(w: Where, rt: tokio::runtime::Handle) {
@@ -4765,7 +4915,14 @@ mod team {
         let o = marco.sync();
         assert_eq!(o.pushed, 0, "{o:?}");
         assert_eq!(rows(&marco), vec![secret.clone()]);
-        let kept = outbox::discard(&mut marco.vault, &*marco.dev.ks, &secret, 9).unwrap();
+        let kept = outbox::discard(
+            &mut marco.vault,
+            &*marco.dev.ks,
+            marco.trust.trusted_head.as_ref(),
+            &secret,
+            9,
+        )
+        .unwrap();
         assert_eq!(kept, "refs/hopkeel/discarded/9");
         let st = GitStore::open(&marco.root).unwrap();
         assert_eq!(st.get_ref(&kept).unwrap(), Some(secret));
@@ -4777,7 +4934,14 @@ mod team {
         assert_eq!(marco.remote_tip(), Some(before));
         // Only a waiting change can be discarded.
         let head = marco.head();
-        assert!(outbox::discard(&mut marco.vault, &*marco.dev.ks, &head, 10).is_err());
+        assert!(outbox::discard(
+            &mut marco.vault,
+            &*marco.dev.ks,
+            marco.trust.trusted_head.as_ref(),
+            &head,
+            10
+        )
+        .is_err());
     }
 
     /// "Only admins can add keys and passwords": refused in core for a member, before a commit,
@@ -4813,7 +4977,13 @@ mod team {
         std::fs::create_dir_all(marco.root.join("secrets")).unwrap();
         signed_change(&marco, &format!("secrets/{id}.age"), &blob, "secret: add");
         let forged = marco.head();
-        outbox::release(&mut marco.vault, &*marco.dev.ks, &forged).unwrap();
+        outbox::release(
+            &mut marco.vault,
+            &*marco.dev.ks,
+            marco.trust.trusted_head.as_ref(),
+            &forged,
+        )
+        .unwrap();
         let o = marco.sync();
         assert!(
             matches!(o.state, SyncState::LocalChangesRefused { .. }),
@@ -5148,4 +5318,24 @@ scenario!(
 scenario!(
     a_reencrypted_waiting_change_still_waits,
     a_reencrypted_waiting_change_still_waits_on_gitea
+);
+scenario!(
+    changing_an_existing_secret_value_waits,
+    changing_an_existing_secret_value_waits_on_gitea
+);
+scenario!(
+    a_rewound_remote_lists_nothing_and_discards_nothing,
+    a_rewound_remote_lists_nothing_and_discards_nothing_on_gitea
+);
+scenario!(
+    a_revoke_goes_out_without_send,
+    a_revoke_goes_out_without_send_on_gitea
+);
+scenario!(
+    a_revoke_is_refused_while_a_change_waits,
+    a_revoke_is_refused_while_a_change_waits_on_gitea
+);
+scenario!(
+    the_verifier_refuses_a_members_rules_change,
+    the_verifier_refuses_a_members_rules_change_on_gitea
 );

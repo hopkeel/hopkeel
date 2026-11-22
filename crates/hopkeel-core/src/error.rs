@@ -77,6 +77,10 @@ pub enum CoreError {
     /// The vault's policy does not let this device make the change (an admin-only action).
     #[error("not allowed: {0}")]
     Forbidden(String),
+    /// A security change (members, access, rules) would sit behind changes waiting to be sent
+    /// (owner R2): the text is the count, "2 changes".
+    #[error("Send or discard the {0} waiting to be sent first.")]
+    WaitingToSend(String),
     /// A background task failed (panicked or was cancelled); the text says what it was doing.
     #[error("internal error: {0}")]
     Internal(String),
@@ -113,6 +117,7 @@ impl CoreError {
             CoreError::Remote(_) => "Remote",
             CoreError::NotAMember => "NotAMember",
             CoreError::Forbidden(_) => "Forbidden",
+            CoreError::WaitingToSend(_) => "WaitingToSend",
             CoreError::Internal(_) => "Internal",
         }
     }
