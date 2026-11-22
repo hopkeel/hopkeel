@@ -52,6 +52,7 @@
     "allow-delete-hosts",
     "allow-delete-folder",
     "allow-copy-entries",
+    "allow-copy-to-vault",
     "allow-get-folder-settings",
     "allow-save-folder-settings",
     "allow-list-identities",

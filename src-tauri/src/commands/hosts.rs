@@ -78,6 +78,46 @@ impl From<ExportNote> for ExportNoteDto {
 const EXPORT_MAX_HOSTS: usize = 1000;
 const COPY_MAX_ITEMS: usize = 1000;
 
+/// What `copy_to_vault` does: say what a copy or a move would bring and whether it may go ahead
+/// (nothing written), copy, or move (copy, then remove the originals).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyMode {
+    PreviewCopy,
+    PreviewMove,
+    Copy,
+    Move,
+}
+
+/// A copy or move between vaults, or its preview: counts and labels only, never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct CopyToVaultDto {
+    pub hosts: u32,
+    /// Identities copied anew (an equivalent one already in the target is reused); `keys` likewise.
+    pub identities: u32,
+    pub keys: u32,
+    /// Saved secrets sealed anew for the target vault's readers.
+    pub secrets: u32,
+    /// What was left out, e.g. "jump host bastion-eu".
+    pub not_copied: Vec<String>,
+    /// A move whose copy landed but whose originals stayed: why, naming both vaults.
+    pub kept: Option<String>,
+}
+
+impl CopyToVaultDto {
+    fn new(s: hopkeel_core::vault::CopySummary, kept: Option<String>) -> Self {
+        let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+        Self {
+            hosts: n(s.hosts),
+            identities: n(s.identities),
+            keys: n(s.keys),
+            secrets: n(s.secrets),
+            not_copied: s.not_copied,
+            kept,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct TerminalForm {
     pub theme: Option<String>,
@@ -909,6 +949,86 @@ impl AppState {
         })
     }
 
+    /// Copies or moves hosts and folders from vault `from` into folder `target` of vault `to`
+    /// (see `hopkeel_core::vault::copy_between`), or with a preview mode says what that would bring
+    /// and whether a move may go ahead, writing nothing. Secrets are decrypted and re-sealed in
+    /// core and never leave it. Both vaults sync after a write (their local-change rounds).
+    pub fn copy_to_vault(
+        &self,
+        from: String,
+        hosts: Vec<String>,
+        folders: Vec<Vec<String>>,
+        to: String,
+        target: Vec<String>,
+        mode: CopyMode,
+    ) -> Result<CopyToVaultDto> {
+        let (fid, tid) = (parse_id(&from)?, parse_id(&to)?);
+        if fid == tid {
+            return Err(AppError::invalid(
+                "both are the same vault: copy or move inside it",
+            ));
+        }
+        let n = hosts.len() + folders.len();
+        if n == 0 || n > COPY_MAX_ITEMS {
+            return Err(AppError::invalid(format!(
+                "copy 1 to {COPY_MAX_ITEMS} items at a time"
+            )));
+        }
+        let hosts = hosts
+            .iter()
+            .map(|h| parse_id(h))
+            .collect::<Result<Vec<_>>>()?;
+        let folders = folders
+            .into_iter()
+            .map(folder)
+            .collect::<Result<Vec<_>>>()?;
+        let target = folder(target)?;
+        hopkeel_core::vault::check_copy_items(&hosts, &folders)?;
+        let missing = |u: &crate::state::Unlocked| {
+            let gone = if u.vaults.get(fid).is_none() {
+                fid
+            } else {
+                tid
+            };
+            self.vault_missing(gone)
+        };
+        let out = self.with(|u| {
+            if u.vaults.get(fid).is_none() || u.vaults.get(tid).is_none() {
+                return Err(missing(u));
+            }
+            if let CopyMode::PreviewCopy | CopyMode::PreviewMove = mode {
+                let (Some(a), Some(b)) = (u.vaults.get(fid), u.vaults.get(tid)) else {
+                    return Err(AppError::invalid("unknown vault"));
+                };
+                // A move that would be refused says so now, before the confirm.
+                if mode == CopyMode::PreviewMove {
+                    a.vault.may_move_out(&hosts, &folders)?;
+                }
+                let plan = a
+                    .vault
+                    .plan_copy(&b.vault, &hosts, &folders, &target, &u.keys)?;
+                return Ok(CopyToVaultDto::new(plan.summary().clone(), None));
+            }
+            let Some((a, b)) = u.vaults.pair_mut(fid, tid) else {
+                return Err(AppError::invalid("unknown vault"));
+            };
+            let o = hopkeel_core::vault::copy_between(
+                a,
+                b,
+                &hosts,
+                &folders,
+                &target,
+                &u.keys,
+                mode == CopyMode::Move,
+            )?;
+            Ok(CopyToVaultDto::new(o.summary, o.kept))
+        })?;
+        if let CopyMode::Copy | CopyMode::Move = mode {
+            self.prune_tunnel_runs();
+        }
+        Ok(out)
+    }
+
     pub fn get_folder_settings(
         &self,
         vault_id: String,
@@ -1314,6 +1434,25 @@ pub async fn copy_entries(
     .await
 }
 
+/// Copies or moves `hosts` and `folders` from vault `from` into `target` in vault `to`, or
+/// previews it; see `AppState::copy_to_vault`.
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_to_vault(
+    state: State<'_, Arc<AppState>>,
+    from: String,
+    hosts: Vec<String>,
+    folders: Vec<Vec<String>>,
+    to: String,
+    target: Vec<String>,
+    mode: CopyMode,
+) -> Result<CopyToVaultDto> {
+    blocking(state.inner(), move |s| {
+        s.copy_to_vault(from, hosts, folders, to, target, mode)
+    })
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_folder_settings(
@@ -1372,6 +1511,179 @@ pub async fn save_identity(
 mod tests {
     use super::*;
     use crate::state::test_support::*;
+
+    /// A personal host in prod/ with a proxy password, and an empty team vault this person
+    /// administers: (temp dirs, state, host id, team id).
+    async fn personal_and_team() -> (
+        (tempfile::TempDir, tempfile::TempDir),
+        Arc<AppState>,
+        String,
+        String,
+    ) {
+        use crate::commands::vaults::tests::{app, bare, emitter, form};
+        let (r, url) = bare();
+        let (d, s) = app().await;
+        let t = s
+            .create_team_vault(emitter(), "ARIA".into(), form(&url))
+            .await
+            .unwrap();
+        let mut f = host_form("gpu-1").in_vault(&s);
+        f.proxy = Some(ProxyForm {
+            kind: ProxyType::Socks5,
+            host: "proxy.example.com".into(),
+            port: 1080,
+            username: Some("me".into()),
+            password: Some("pr0xy-s3cret".into()),
+            has_password: false,
+        });
+        let id = s.save_host(f).unwrap();
+        ((r, d), s, id, t.id)
+    }
+
+    #[tokio::test]
+    async fn copy_to_vault_previews_moves_and_never_returns_a_secret() {
+        let (_d, s, id, tid) = personal_and_team().await;
+        let p = pv(&s);
+        let run = |mode| {
+            s.copy_to_vault(
+                p.clone(),
+                vec![],
+                vec![vec!["prod".into()]],
+                tid.clone(),
+                vec!["aria".into()],
+                mode,
+            )
+        };
+        // Watched from here: the next local change in each vault is noticed.
+        s.with(|u| Ok(u.vaults.take_changed())).unwrap();
+
+        let pre = run(CopyMode::PreviewMove).unwrap();
+        assert_eq!((pre.hosts, pre.secrets), (1, 1));
+        assert_eq!(pre.kept, None);
+        let json = serde_json::to_string(&pre).unwrap();
+        assert!(
+            !json.contains("pr0xy") && !json.contains("age-encryption"),
+            "{json}"
+        );
+        assert_eq!(s.list_hosts().unwrap().len(), 1, "a preview writes nothing");
+
+        let done = run(CopyMode::Move).unwrap();
+        assert_eq!((done.hosts, done.secrets, &done.kept), (1, 1, &None));
+        let json = serde_json::to_string(&done).unwrap();
+        assert!(!json.contains("pr0xy"), "{json}");
+        let hosts = s.list_hosts().unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].vault_id, tid);
+        assert_eq!(hosts[0].folder, ["aria", "prod"]);
+        assert_ne!(hosts[0].id, id, "a new id in the team vault");
+        // The team vault syncs after (its local-change round).
+        let tvid = parse_id(&tid).unwrap();
+        let changed = s.with(|u| Ok(u.vaults.take_changed())).unwrap();
+        assert!(changed.contains(&tvid), "{changed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_move_preview_says_up_front_what_would_refuse_it() {
+        let (_d, s, id, tid) = personal_and_team().await;
+        let p = pv(&s);
+        // A host that stays in the personal vault jumps through gpu-1.
+        let mut f = host_form("db").in_vault(&s);
+        f.folder = vec!["ops".into()];
+        f.jump = Some(vec![id]);
+        s.save_host(f).unwrap();
+        let prod = || vec![vec!["prod".to_string()]];
+        let e = s
+            .copy_to_vault(
+                p.clone(),
+                vec![],
+                prod(),
+                tid.clone(),
+                vec![],
+                CopyMode::PreviewMove,
+            )
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        assert!(
+            e.message.contains("db jumps through gpu-1"),
+            "{}",
+            e.message
+        );
+        // A copy leaves gpu-1 where it is, so it may go.
+        let pre = s
+            .copy_to_vault(p, vec![], prod(), tid, vec![], CopyMode::PreviewCopy)
+            .unwrap();
+        assert_eq!(pre.hosts, 1);
+    }
+
+    #[tokio::test]
+    async fn copy_to_vault_validates_and_reports_a_busy_vault() {
+        let (_d, s, id, tid) = personal_and_team().await;
+        let p = pv(&s);
+        let kind = |r: Result<CopyToVaultDto>| r.unwrap_err().kind;
+        let prod = || vec![vec!["prod".to_string()]];
+        assert_eq!(
+            kind(s.copy_to_vault(p.clone(), vec![], prod(), p.clone(), vec![], CopyMode::Copy)),
+            "InvalidInput"
+        );
+        assert_eq!(
+            kind(s.copy_to_vault(
+                p.clone(),
+                vec![],
+                vec![],
+                tid.clone(),
+                vec![],
+                CopyMode::Copy
+            )),
+            "InvalidInput"
+        );
+        assert_eq!(
+            kind(s.copy_to_vault(
+                p.clone(),
+                vec![],
+                vec![vec!["..".into()]],
+                tid.clone(),
+                vec![],
+                CopyMode::Copy
+            )),
+            "InvalidInput"
+        );
+        assert_eq!(
+            kind(s.copy_to_vault(
+                p.clone(),
+                vec![id.clone()],
+                prod(),
+                tid.clone(),
+                vec![],
+                CopyMode::Copy
+            )),
+            "InvalidInput",
+            "a host inside a listed folder"
+        );
+        let unknown = EntityId::new().to_string();
+        assert_eq!(
+            kind(s.copy_to_vault(p.clone(), vec![], prod(), unknown, vec![], CopyMode::Copy)),
+            "InvalidInput"
+        );
+        // A round holds the team vault (it is out of the set): Busy, and nothing written.
+        let tvid = parse_id(&tid).unwrap();
+        let run = s.sync.begin(tvid).unwrap();
+        let held = s.with(|u| Ok(u.vaults.take(tvid))).unwrap().unwrap();
+        for mode in [CopyMode::PreviewCopy, CopyMode::Copy] {
+            assert_eq!(
+                kind(s.copy_to_vault(p.clone(), vec![], prod(), tid.clone(), vec![], mode)),
+                "Busy"
+            );
+        }
+        s.with(|u| u.vaults.put_back(held.0, held.1)).unwrap();
+        drop(run);
+        assert_eq!(s.list_hosts().unwrap().len(), 1);
+        // Back: the copy goes through.
+        let done = s
+            .copy_to_vault(p, vec![], prod(), tid, vec![], CopyMode::Copy)
+            .unwrap();
+        assert_eq!(done.hosts, 1);
+        assert_eq!(s.list_hosts().unwrap().len(), 2);
+    }
 
     fn host_form(label: &str) -> HostForm {
         HostForm {

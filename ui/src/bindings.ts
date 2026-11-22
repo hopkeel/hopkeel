@@ -68,6 +68,11 @@ export const commands = {
 	deleteFolder: (vaultId: string, path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_folder", { vaultId, path }, options),
 	/**  Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit. */
 	copyEntries: (vaultId: string, hosts: string[], folders: string[][], target: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_entries", { vaultId, hosts, folders, target }, options),
+	/**
+	 *  Copies or moves `hosts` and `folders` from vault `from` into `target` in vault `to`, or
+	 *  previews it; see `AppState::copy_to_vault`.
+	 */
+	copyToVault: (from: string, hosts: string[], folders: string[][], to: string, target: string[], mode: CopyMode, options?: InvokeOptions) => __TAURI_INVOKE<CopyToVaultDto>("copy_to_vault", { from, hosts, folders, to, target, mode }, options),
 	getFolderSettings: (vaultId: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { vaultId, folder }, options),
 	saveFolderSettings: (vaultId: string, folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { vaultId, folder, form }, options),
 	listIdentities: (options?: InvokeOptions) => __TAURI_INVOKE<IdentitySummary[]>("list_identities", undefined, options),
@@ -593,6 +598,26 @@ export type ConflictItemDto = {
 	label: string,
 	/**  The host it is, when it is one (its row shows the conflict icon). */
 	host_id: string | null,
+};
+
+/**
+ *  What `copy_to_vault` does: say what a copy or a move would bring and whether it may go ahead
+ *  (nothing written), copy, or move (copy, then remove the originals).
+ */
+export type CopyMode = "preview_copy" | "preview_move" | "copy" | "move";
+
+/**  A copy or move between vaults, or its preview: counts and labels only, never a value. */
+export type CopyToVaultDto = {
+	hosts: number,
+	/**  Identities copied anew (an equivalent one already in the target is reused); `keys` likewise. */
+	identities: number,
+	keys: number,
+	/**  Saved secrets sealed anew for the target vault's readers. */
+	secrets: number,
+	/**  What was left out, e.g. "jump host bastion-eu". */
+	not_copied: string[],
+	/**  A move whose copy landed but whose originals stayed: why, naming both vaults. */
+	kept: string | null,
 };
 
 /**  What the UI opens for the pending link. */

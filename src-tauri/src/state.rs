@@ -245,6 +245,21 @@ impl Vaults {
             .find(|o| o.vault.id() == id)
     }
 
+    /// Two different open vaults, both to change (a copy or move between them); None if either
+    /// is not open (out for a sync, or unknown) or they are the same.
+    pub fn pair_mut(&mut self, a: EntityId, b: EntityId) -> Option<(&mut Vault, &mut Vault)> {
+        let (mut x, mut y) = (None, None);
+        for o in std::iter::once(&mut self.personal).chain(&mut self.teams) {
+            let id = o.vault.id();
+            if id == a {
+                x = Some(&mut o.vault);
+            } else if id == b {
+                y = Some(&mut o.vault);
+            }
+        }
+        x.zip(y)
+    }
+
     pub fn personal(&self) -> &Vault {
         &self.personal.vault
     }

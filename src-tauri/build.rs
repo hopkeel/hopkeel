@@ -38,6 +38,7 @@ const COMMANDS: &[&str] = &[
     "delete_hosts",
     "delete_folder",
     "copy_entries",
+    "copy_to_vault",
     "get_folder_settings",
     "save_folder_settings",
     "list_identities",
