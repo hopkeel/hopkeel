@@ -157,8 +157,13 @@ it("a jump host outside the selection is ticked to copy along by default", async
   const box = await screen.findByRole("checkbox", { name: /Also copy bastion-eu/ });
   expect(box).toBeChecked();
   expect(lastAlso()).toEqual(["h3"]);
+  const confirm = screen.getByRole("dialog", { name: /^Move 1 host to/ });
   await userEvent.click(box);
   await waitFor(() => expect(lastAlso()).toEqual([]));
+  // The confirm stays up while it asks again, and the box keeps focus.
+  expect(confirm).toBeInTheDocument();
+  expect(box).toHaveFocus();
+  expect(box).not.toBeChecked();
   expect(modes().every((m) => m === "preview_move")).toBe(true);
 });
 
@@ -270,4 +275,26 @@ it("Copy to… on a host row in a team vault goes into Personal", async () => {
   // Into Personal: no one else to name, nothing waits.
   expect(screen.queryByText(/Encrypted for/)).toBeNull();
   expect(screen.queryByText(/Ready to send/)).toBeNull();
+});
+
+it("a destination in the source vault itself moves there as a Cut and Paste would, with no copy between vaults", async () => {
+  await ready();
+  fireEvent.contextMenu(await screen.findByRole("treeitem", { name: /^ARIA/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+  await userEvent.click(await screen.findByRole("radio", { name: "Personal › jump" }));
+  await userEvent.click(screen.getByRole("button", { name: "Move…" }));
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith("p", ["ARIA"], ["jump"]));
+  expect(commands.copyToVault).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("from a team vault, its own folders are not destinations (nothing moves inside a team vault)", async () => {
+  await ready();
+  act(() => showVault("t1"));
+  fireEvent.contextMenu(await screen.findByRole("row", { name: /^team-db\b/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Move to…" }));
+  const prod = await screen.findByRole("radio", { name: "ARIA Team Vault › prod" });
+  expect(prod).toBeDisabled();
+  expect(prod).toHaveAccessibleDescription("Same vault");
+  expect(screen.getByRole("radio", { name: "Personal › jump" })).toBeEnabled();
 });

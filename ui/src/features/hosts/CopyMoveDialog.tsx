@@ -167,7 +167,8 @@ export function CopyMoveDialog({
   }, [ask, f, mode]);
 
   const pending = !!ask && pre?.for !== ask;
-  const dto = !pending && pre?.dto;
+  // The last preview stays on screen while the next one loads (a ticked jump host): the confirm never blinks away.
+  const dto = !!ask && pre?.dto;
   const sameVault = dest?.vault === req.from;
   const nothing = mode === "move" ? "Nothing was moved." : "Nothing was copied.";
   const pickErr = !pending && pre?.err ? `${pre.err} ${nothing}` : null;
@@ -180,6 +181,7 @@ export function CopyMoveDialog({
       return onClose();
     }
     setJumps([]);
+    setPre(null);
     setAsk({ also: null });
   };
   const toggleJump = (id: string, on: boolean) => {
@@ -194,10 +196,13 @@ export function CopyMoveDialog({
       const out = await commands.copyToVault(body, mode);
       onDone({ mode, to: dest.vault, dto: out });
     } catch (e) {
-      setRun({ busy: false, err: `${errText(e)} ${nothing}` });
+      // Core's own words: a failed change leaves nothing, or says what it could not undo.
+      setRun({ busy: false, err: errText(e) });
     }
   }
 
+  // A Paste in another vault opens on the confirm: nothing shows until its first preview is in (or refused).
+  if (req.dest && !pre && pending) return null;
   if (dto && dest && target) {
     const team = dests.some((d) => d.vault.id === dest.vault && d.vault.role !== "owner");
     const place = [vaultName(dest.vault), ...target].join(" › ");
@@ -227,7 +232,7 @@ export function CopyMoveDialog({
     return (
       <Modal title={`${verb} ${n(dto.hosts, "host")} to ${place}?`} onClose={onClose}>
         {run.err && (
-          <p role="alert" className="err">
+          <p role="alert" className="err cm-refused">
             {run.err}
           </p>
         )}
@@ -260,7 +265,12 @@ export function CopyMoveDialog({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" disabled={run.busy} onClick={() => void commit()}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={run.busy || pending}
+            onClick={() => void commit()}
+          >
             {verb}
           </button>
         </div>
@@ -278,9 +288,11 @@ export function CopyMoveDialog({
     (h) => req.hosts.includes(h.id) || (inSrc(h) && req.folders.some((g) => within(h.folder, [...g]))),
   ).length;
   const isSource = (d: Dest) => d.vault === req.from && req.folders.some((g) => within([...d.path], [...g]));
+  // Inside a team vault nothing moves or pastes (as the tab): its own folders aren't destinations.
+  const teamSrc = teams.has(req.from);
   const option = (d: Dest, label: string, level: number, dot?: string) => {
     const k = keyOf(d);
-    const why = isSource(d) ? "Source" : refused[k];
+    const why = isSource(d) ? "Source" : teamSrc && d.vault === req.from ? "Same vault" : refused[k];
     const id = `${errId}-${k}`;
     return (
       <li key={k} className="cm-dest" data-on={dest && keyOf(dest) === k} style={{ paddingLeft: 8 + level * 16 }}>
@@ -311,7 +323,7 @@ export function CopyMoveDialog({
   return (
     <Modal title={`Copy or move ${what}`} onClose={onClose} wide>
       {pickErr && (
-        <p role="alert" className="err">
+        <p role="alert" className="err cm-refused">
           {pickErr}
         </p>
       )}

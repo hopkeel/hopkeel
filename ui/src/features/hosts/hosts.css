@@ -976,6 +976,8 @@ textarea {
 /* Copy to… / Move to… (owner R3, board OwnerCopyMove): fill and spacing, no outlines. */
 .cm-mode {
   display: inline-flex;
+  align-self: flex-start;
+  width: fit-content;
   gap: 2px;
   padding: 2px;
   border-radius: 6px;
@@ -1043,6 +1045,13 @@ textarea {
 }
 .cm-why {
   margin-left: auto;
+}
+/* E: a refusal in the dialog reads as one (outranks prompts.css's dim `.dlg p`). */
+.dlg .cm-refused {
+  padding: 8px 12px;
+  border-radius: 8px;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 .cm-foot {
   display: flex;
