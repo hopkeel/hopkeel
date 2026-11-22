@@ -189,3 +189,19 @@ it("a host an unverified change waits on shows the shield; its tooltip opens on 
   await userEvent.keyboard("{Enter}");
   expect(onOpen).not.toHaveBeenCalled();
 });
+
+it("the tile view shows the same shield", () => {
+  render(
+    <HostTable
+      {...props}
+      view="grid"
+      hosts={[{ ...h("a"), unverified_change: "A newer version…", unverified_waiting: 1 }, h("b")]}
+      onOpen={noop}
+    />,
+  );
+  const a = screen.getByRole("row", { name: /^a\b/ });
+  expect(within(a).getByRole("button", { name: "Unverified change waiting" })).toHaveAccessibleDescription(
+    "A newer version…",
+  );
+  expect(within(screen.getByRole("row", { name: /^b\b/ })).queryByRole("button", { name: /unverified/i })).toBeNull();
+});

@@ -266,4 +266,7 @@ it("host badges reload while changes wait for review and when they stop, though 
   expect(list).toHaveBeenCalledTimes(2);
   onSyncEvent(ev({ state: { type: "UpToDate" } }));
   expect(list).toHaveBeenCalledTimes(2);
+  // A change of kind (here into Conflicts) may also end or start a review: reload.
+  onSyncEvent(ev({ state: { type: "Conflicts", paths: ["hosts/db.toml"] } }));
+  expect(list).toHaveBeenCalledTimes(3);
 });

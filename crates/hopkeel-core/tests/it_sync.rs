@@ -2687,6 +2687,38 @@ mod team {
         );
         assert_eq!(ws.len(), 1, "U2 still waits for Priya: {ws:?}");
         assert_eq!(priya.remote_tip(), Some(u2), "the endorse is not pushed");
+
+        // An edit that leaves Web's file unparsable still badges Web (its id from the trusted
+        // side), and an outside delete of Db badges Db.
+        let g = outside(&w, &rt, "hosts/prod/web.toml", |_| b"not = [toml".to_vec());
+        let d = {
+            let dir = TempDir::new().unwrap();
+            let root = dir.path().join("c");
+            let r = remote(&w, "priya", &rt);
+            let mut s = r.clone_into(&root).unwrap();
+            let tip = s.get_ref(INCOMING).unwrap().unwrap();
+            s.fast_forward(&tip).unwrap();
+            std::fs::remove_file(root.join("hosts/prod/db.toml")).unwrap();
+            let d = s
+                .commit(&[PathBuf::from("hosts/prod/db.toml")], "web delete", None)
+                .unwrap();
+            assert_eq!(r.push(&s, &d, None).unwrap(), PushOutcome::Pushed);
+            d
+        };
+        let _ = marco.sync();
+        let db = marco.host("Db").id.to_string();
+        let ws = waiting(&marco);
+        let of = |c: &ChangeId| {
+            ws.iter()
+                .find(|x| &x.change == c)
+                .map(|x| (x.host.clone(), x.text.clone()))
+        };
+        assert_eq!(
+            of(&g),
+            Some((web.clone(), "host changed".to_owned())),
+            "{ws:?}"
+        );
+        assert_eq!(of(&d), Some((db, "host removed".to_owned())), "{ws:?}");
     }
 
     /// A badge's text holds no secret value, no ciphertext and no plain env value: a repointed

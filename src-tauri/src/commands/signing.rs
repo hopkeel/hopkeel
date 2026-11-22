@@ -322,3 +322,46 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod lead_tests {
+    use super::*;
+
+    fn w(reason: Reason, refused: Option<&str>) -> Waiting {
+        Waiting {
+            host: "h".into(),
+            change: ChangeId("0".repeat(40)),
+            reason,
+            refused: refused.map(str::to_owned),
+            text: "address set to 10.20.1.50".into(),
+        }
+    }
+
+    /// A badge names a member only from `refused` (the team's verifier), never from the reason.
+    #[test]
+    fn badge_names_only_whom_the_team_verifier_refused() {
+        let outside = || Reason::OutsideGrants {
+            person: "Marco".into(),
+            path: "hosts/edge.toml".into(),
+        };
+        let text = |x: &Waiting| badge_of(&[x], "Platform team").unwrap().text;
+        let unconfirmed = text(&w(outside(), None));
+        assert!(
+            unconfirmed.starts_with("A newer version, not signed by a member: "),
+            "{unconfirmed}"
+        );
+        assert!(!unconfirmed.contains("Marco"));
+        assert_eq!(
+            text(&w(outside(), Some("Marco"))),
+            "A newer version, outside Marco's write access: address set to 10.20.1.50. \
+             Hopkeel keeps using the trusted version. Review in Platform team › Changes."
+        );
+        let changed = text(&w(
+            Reason::AccessChangedSince {
+                person: "Marco".into(),
+            },
+            None,
+        ));
+        assert!(!changed.contains("Marco"), "{changed}");
+    }
+}

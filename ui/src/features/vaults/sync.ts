@@ -65,8 +65,12 @@ export function onSyncEvent(ev: SyncEvent) {
   const before = useHosts.getState().vaults.find((v) => v.id === id);
   const name = before?.name ?? "the vault";
   // Host badges follow what waits for review (M3Signing): a round that only fetches applies nothing, so reload hosts
-  // while anything waits or just stopped waiting, as well as after applied changes.
-  const reviewMoved = before?.state?.type === "WaitingForReview" || ev.state.type === "WaitingForReview";
+  // while anything waits or just stopped waiting, whenever the state changes kind (a review can end under another
+  // state), as well as after applied changes.
+  const reviewMoved =
+    before?.state?.type === "WaitingForReview" ||
+    ev.state.type === "WaitingForReview" ||
+    before?.state?.type !== ev.state.type;
   useHosts.setState((s) => ({
     vaults: s.vaults.map((v) => (v.id === id ? { ...v, state: ev.state, attention: ev.attention } : v)),
   }));

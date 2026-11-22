@@ -639,30 +639,33 @@ fn touched_hosts(store: &dyn VaultStore, id: &ChangeId) -> Result<BTreeMap<Strin
         }
     };
     for f in diff.iter().filter(|f| is_host_file(&f.path)) {
-        // A host added here isn't in the list yet; one too large to read has no id to show.
-        let Some(host) = f
-            .rows
-            .iter()
-            .find(|r| r.field == "id")
-            .map(|r| {
-                if r.before.is_empty() {
-                    &r.after
-                } else {
-                    &r.before
-                }
+        // The host as this device has it: its id from the trusted side (the first parent), so an
+        // edit that leaves the file unreadable or unparsable still badges it. A host added here
+        // isn't in the list yet; one whose old file can't be read has no id to show.
+        let Some(host) = parent
+            .as_ref()
+            .and_then(|p| table(store, Some(p), &f.path).ok().flatten())
+            .and_then(|t| match t.get("id") {
+                Some(toml::Value::String(h)) if h.parse::<EntityId>().is_ok() => Some(h.clone()),
+                _ => None,
             })
-            .filter(|h| h.parse::<EntityId>().is_ok())
         else {
             continue;
         };
-        match f.change {
-            FileChange::Added => {}
-            FileChange::Removed => add(host.clone(), "host removed".to_owned()),
-            FileChange::Changed => {
-                for p in badge_fields(store, id, parent.as_ref(), f, &names)? {
-                    add(host.clone(), p);
-                }
+        let parts = match f.change {
+            FileChange::Added => continue,
+            FileChange::Removed => vec!["host removed".to_owned()],
+            FileChange::Changed if f.file_diff == "file too large to show" => {
+                vec!["too large to show".to_owned()]
             }
+            FileChange::Changed => badge_fields(store, id, parent.as_ref(), f, &names)?,
+        };
+        if parts.is_empty() {
+            // Only formatting, a comment or the slug changed: still a change waiting on it.
+            add(host.clone(), "host changed".to_owned());
+        }
+        for p in parts {
+            add(host.clone(), p);
         }
     }
     let resealed: BTreeSet<&str> = diff
