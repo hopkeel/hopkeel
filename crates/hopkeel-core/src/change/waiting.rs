@@ -22,10 +22,12 @@ use crate::sync::INCOMING;
 use crate::verify::{security_relevant_from, Reason, TeamView, TrustState};
 use crate::{CoreError, Result};
 
-/// How much a part matters, most first: a security-relevant value, a sealed value, the rest.
-pub const SECURITY: u8 = 0;
-pub const SEALED: u8 = 1;
-pub const OTHER: u8 = 2;
+/// How much a part matters, most first: where a connection goes (address, jump hosts, proxy
+/// host), another security-relevant value, a sealed value, the rest.
+pub const ROUTE: u8 = 0;
+pub const SECURITY: u8 = 1;
+pub const SEALED: u8 = 2;
+pub const OTHER: u8 = 3;
 
 /// One thing a change does to a host, and how much it matters.
 pub type Part = (u8, String);
@@ -164,12 +166,13 @@ fn ordered(parts: &[Part]) -> Vec<Part> {
 /// several), so padding never pushes a security-relevant part out.
 pub fn words(parts: &[Part]) -> String {
     let mut seen = ordered(parts);
-    let more = seen.len().saturating_sub(MAX_PARTS);
-    seen.truncate(MAX_PARTS);
+    let cut = seen.split_off(MAX_PARTS.min(seen.len()));
     let text = seen.into_iter().map(|p| p.1).collect::<Vec<_>>().join(", ");
-    match more {
-        0 => text,
-        k => format!("{text}, and {k} more"),
+    let security = cut.iter().filter(|p| p.0 <= SECURITY).count();
+    match (cut.len(), security) {
+        (0, _) => text,
+        (k, 0) => format!("{text}, and {k} more"),
+        (k, j) => format!("{text}, and {k} more ({j} security-relevant)"),
     }
 }
 
@@ -203,13 +206,15 @@ fn touched(
         Err(CoreError::InvalidInput(_)) => BTreeMap::new(),
         r => r?.into_iter().collect(),
     };
+    // Where this change keeps each host id, read once and only if a move must be looked up.
+    let ids = HostIds::new(store, c, &paths);
     // Labels as the trusted version has them, for ids it knows (M-2).
     let names = Names::at(
         store,
         [Some(c), th].into_iter().flatten().cloned().collect(),
     );
     for path in &paths {
-        let detail = file_parts(store, idx, th, c, path, &sec, &names)?;
+        let detail = file_parts(&ids, idx, th, path, &sec, &names)?;
         for (host, parts) in idx.affected_by(store, Some(c), path, &detail) {
             out.entry(host).or_default().extend(parts);
         }
@@ -233,17 +238,17 @@ fn read(
     }
 }
 
-/// What `c`'s version of `path` does against the trusted one (`th`). Empty: changed, with
+/// What the change's version of `path` (`ids.c`) does against the trusted one (`th`). Empty: changed, with
 /// nothing more to say (formatting only, or a file that doesn't parse).
 fn file_parts(
-    store: &dyn VaultStore,
+    ids: &HostIds,
     idx: &Index,
     th: Option<&ChangeId>,
-    c: &ChangeId,
     path: &str,
     sec: &BTreeMap<String, Vec<String>>,
     names: &Names,
 ) -> Result<Vec<Part>> {
+    let (store, c) = (ids.store, ids.c);
     if path.starts_with("secrets/") {
         return Ok(vec![]);
     }
@@ -262,7 +267,7 @@ fn file_parts(
         (Some(_), None) if is_host_file(path) => idx
             .get(path)
             .and_then(|e| e.id.clone())
-            .map(|id| moved_to(store, c, &id))
+            .map(|id| ids.path_of(&id))
             .transpose()?
             .flatten()
             .map(|to| (path.to_owned(), to)),
@@ -276,8 +281,9 @@ fn file_parts(
             .strip_prefix("hosts/")
             .and_then(|p| p.rsplit_once('/'))
             .map_or_else(|| "the top folder".to_owned(), |(d, _)| format!("{d}/"));
+        // A move changes what it inherits (jump hosts, proxy): a route change, said first.
         let mut parts = vec![(
-            SECURITY,
+            ROUTE,
             format!("host moved to {}", bounded(&dir, LONGEST_LABEL)),
         )];
         let b = th
@@ -286,14 +292,21 @@ fn file_parts(
             .ok()
             .flatten()
             .flatten();
-        let a = store.read_at(c, &new).ok().flatten();
-        if let (Some(b), Some(a)) = (b, a) {
-            parts.extend(compare(
-                &b,
-                &a,
-                sec.get(&new).or_else(|| sec.get(&old)),
-                names,
-            ));
+        // The new file unreadable or not TOML still says so (M-2).
+        match read(store, c, &new)? {
+            Err(()) => parts.push((SECURITY, "too large to show".to_owned())),
+            Ok(Some(a)) if !parses(&a) => parts.push((SECURITY, "host changed".to_owned())),
+            Ok(Some(a)) => match b {
+                Some(b) => parts.extend(compare(
+                    &b,
+                    &a,
+                    sec.get(&new).or_else(|| sec.get(&old)),
+                    names,
+                )),
+                // The trusted file can't be read to compare with: say it changed.
+                None => parts.push((SECURITY, "host changed".to_owned())),
+            },
+            Ok(None) => {}
         }
         return Ok(parts);
     }
@@ -306,6 +319,19 @@ fn file_parts(
         (None, None) => Ok(vec![]),
         // New here: every field is new (an empty file before).
         (b, Some(a)) => Ok(compare(&b.unwrap_or_default(), &a, sec.get(path), names)),
+    }
+}
+
+fn parses(b: &[u8]) -> bool {
+    std::str::from_utf8(b).is_ok_and(|t| t.parse::<toml::Table>().is_ok())
+}
+
+/// Where a connection goes: the address, jump hosts and proxy host (M-1).
+fn route(k: &[String]) -> bool {
+    match k {
+        [one] => one == "hostname" || one == "jump",
+        [p, f] => p == "proxy" && (f == "host" || f == "port" || f == "kind"),
+        _ => false,
     }
 }
 
@@ -331,7 +357,10 @@ fn compare(b: &[u8], a: &[u8], sec: Option<&Vec<String>>, names: &Names) -> Vec<
         .filter(|k| bf.get(*k) != af.get(*k))
         .map(|k| match af.get(k) {
             _ if review::hidden(k) => (SEALED, field(k, bf.get(k), af.get(k), names, true)),
-            Some(v) if security(k) => (SECURITY, field(k, None, Some(v), names, true)),
+            Some(v) if security(k) => (
+                if route(k) { ROUTE } else { SECURITY },
+                field(k, None, Some(v), names, true),
+            ),
             None if security(k) => (SECURITY, format!("{} removed", quoted_word(k))),
             _ => (OTHER, format!("{} changed", quoted_word(k))),
         })
@@ -345,16 +374,50 @@ fn id_in(t: &toml::Table) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The host file in `c` that holds trusted id `id`, other than at its trusted path.
-fn moved_to(store: &dyn VaultStore, c: &ChangeId, id: &str) -> Result<Option<String>> {
-    for path in store.list_at(c)?.into_iter().filter(|p| is_host_file(p)) {
-        if let Ok(Some(t)) = table(store, Some(c), &path) {
-            if id_in(&t).as_deref() == Some(id) {
-                return Ok(Some(path));
-            }
+/// Change `c`'s host files by the id each holds, among the paths it changed against the trusted
+/// version (a moved host's new file is one of them): read once per change, and only when a move
+/// must be looked up, so removing many hosts stays linear (I-1).
+struct HostIds<'a> {
+    store: &'a dyn VaultStore,
+    c: &'a ChangeId,
+    paths: &'a BTreeSet<String>,
+    map: std::cell::RefCell<Option<BTreeMap<String, String>>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Host files `HostIds` parsed, for the linearity test.
+    static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl<'a> HostIds<'a> {
+    fn new(store: &'a dyn VaultStore, c: &'a ChangeId, paths: &'a BTreeSet<String>) -> Self {
+        Self {
+            store,
+            c,
+            paths,
+            map: std::cell::RefCell::new(None),
         }
     }
-    Ok(None)
+
+    /// The host file in `c` that holds `id`, if any.
+    fn path_of(&self, id: &str) -> Result<Option<String>> {
+        let mut map = self.map.borrow_mut();
+        if map.is_none() {
+            let mut m = BTreeMap::new();
+            for path in self.paths.iter().filter(|p| is_host_file(p)) {
+                #[cfg(test)]
+                PARSED.with(|n| n.set(n.get() + 1));
+                if let Ok(Some(t)) = table(self.store, Some(self.c), path) {
+                    if let Some(i) = id_in(&t) {
+                        m.entry(i).or_insert_with(|| path.clone());
+                    }
+                }
+            }
+            *map = Some(m);
+        }
+        Ok(map.as_ref().and_then(|m| m.get(id).cloned()))
+    }
 }
 
 /// A host file at `path` (not in the trusted tree) that holds the id of a trusted host whose own
@@ -913,6 +976,114 @@ mod tests {
         assert_eq!(
             words(&p),
             "address set to “evil”, password changed, env K0 changed, and 1999 more"
+        );
+    }
+
+    /// I-1: removing many hosts reads the change's host files once, not once per host; moving
+    /// them all reads each new file once.
+    #[test]
+    fn many_moves_and_removals_stay_linear() {
+        const N: usize = 300;
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let id = |i: usize| format!("01H{:023}", i);
+        let mut paths = vec![];
+        for i in 0..N {
+            paths.push(put(
+                &d,
+                &format!("hosts/h{i}.toml"),
+                &host(&id(i), &format!("h{i}"), "x"),
+            ));
+        }
+        let h = s.commit(&paths, "trusted", None).unwrap();
+        let mut trust = TrustState::new(EntityId::new());
+        trust.trusted_head = Some(h.clone());
+        // All removed.
+        for p in &paths {
+            std::fs::remove_file(d.path().join(p)).unwrap();
+        }
+        let gone = s.commit(&paths, "remove all", None).unwrap();
+        PARSED.with(|n| n.set(0));
+        let set = collect(&s, &trust, &[(gone.clone(), Reason::NoManifest)], &gone).unwrap();
+        assert_eq!(set.hosts.len(), N);
+        assert!(set.hosts.iter().all(|w| w.text == "host removed"));
+        assert!(
+            PARSED.with(|n| n.get()) <= N,
+            "{}",
+            PARSED.with(|n| n.get())
+        );
+        // All back, moved to lab/, the last one with its address changed.
+        let mut moved = vec![];
+        for i in 0..N {
+            let addr = if i == N - 1 { "y" } else { "x" };
+            let text = host(&id(i), &format!("h{i}"), addr);
+            moved.push(put(&d, &format!("hosts/lab/h{i}.toml"), &text));
+        }
+        let m = s.commit(&moved, "move all", None).unwrap();
+        let mut trust2 = trust.clone();
+        trust2.trusted_head = Some(h);
+        PARSED.with(|n| n.set(0));
+        let set = collect(&s, &trust2, &[(m.clone(), Reason::NoManifest)], &m).unwrap();
+        assert!(
+            PARSED.with(|n| n.get()) <= 2 * N,
+            "{}",
+            PARSED.with(|n| n.get())
+        );
+        let text = |i: usize| {
+            set.hosts
+                .iter()
+                .find(|w| w.host == id(i))
+                .map(|w| w.text.clone())
+                .unwrap()
+        };
+        assert_eq!(text(0), "host moved to lab/");
+        assert_eq!(text(N - 1), "host moved to lab/, address set to “y”");
+    }
+
+    #[test]
+    fn route_parts_come_first_and_the_cut_says_how_many_matter() {
+        let p: Vec<Part> = vec![
+            (OTHER, "tags changed".into()),
+            (SECURITY, "username set to “root”".into()),
+            (SEALED, "password changed".into()),
+            (SECURITY, "identity set to “x”".into()),
+            (ROUTE, "address set to “evil”".into()),
+        ];
+        assert_eq!(
+            words(&p),
+            "address set to “evil”, username set to “root”, identity set to “x”, and 2 more (0 security-relevant)"
+                .replace(" (0 security-relevant)", "")
+        );
+        let mut q = p.clone();
+        q.push((SECURITY, "port set to “2222”".into()));
+        assert_eq!(
+            words(&q),
+            "address set to “evil”, username set to “root”, identity set to “x”, and 3 more (1 security-relevant)"
+        );
+    }
+
+    /// M-1: a jump host set ranks above an identity set, though "identity" sorts first.
+    #[test]
+    fn a_route_change_is_said_before_other_security_changes() {
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let a = put(&d, "hosts/web.toml", &host(WEB, "web", "web.example.com"));
+        let h = s.commit(std::slice::from_ref(&a), "trusted", None).unwrap();
+        put(
+            &d,
+            "hosts/web.toml",
+            &format!(
+                "identity = \"{DB}\"\njump = [\"{DB}\"]\n{}",
+                host(WEB, "web", "web.example.com")
+            ),
+        );
+        let c = s.commit(&[a], "edit", None).unwrap();
+        let mut trust = TrustState::new(EntityId::new());
+        trust.trusted_head = Some(h);
+        let set = collect(&s, &trust, &[(c.clone(), Reason::NoManifest)], &c).unwrap();
+        assert_eq!(
+            set.hosts[0].text,
+            "jump through + “an unknown entry”, identity set to “an unknown entry”"
         );
     }
 }
