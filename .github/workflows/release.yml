@@ -1,6 +1,7 @@
 name: release
 # Tag vX.Y.Z-beta.N: a published pre-release with beta.json.
 # Tag vX.Y.Z: a draft release with latest.json, published by the owner after the GUI checklist.
+# Only tags on commits that are in main release; a tag anywhere else fails the `version` job.
 # Build jobs hold a read-only token; only the `release` job can write to the repository.
 on:
   push:
@@ -24,6 +25,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: The tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main: release tags go on commits in main only."
+            exit 1
+          fi
       - id: v
         env:
           TAG: ${{ github.ref_name }}

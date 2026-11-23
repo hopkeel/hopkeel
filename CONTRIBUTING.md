@@ -26,7 +26,7 @@ bindings check, and, when you touch SSH or sync code, the Docker integration tes
 gate output tails into your pull request.
 
 CI runs the same gates on Linux for every pull request. The full Linux, macOS and Windows matrix
-runs nightly and on release tags.
+runs on release tags and when started by hand.
 
 ## Clean room
 
@@ -56,7 +56,8 @@ Releases are made by the maintainer.
    `src-tauri/tauri.conf.json`, `ui/package.json` and `Cargo.lock`, then runs
    `scripts/check-version`. Move the Unreleased notes in `CHANGELOG.md` under the new version,
    and merge both to `main`.
-2. Tag `main` with `vX.Y.Z-beta.N` for a beta or `vX.Y.Z` for a stable release, and push the tag.
+2. Tag a commit on `main` with `vX.Y.Z-beta.N` for a beta or `vX.Y.Z` for a stable release, and
+   push the tag. A tag on a commit that is not in `main` fails the release workflow.
 3. The `release` workflow fails unless the tag matches every app version. It then builds Linux
    (AppImage, deb, rpm), macOS (universal dmg) and Windows (msi, nsis) bundles and attaches
    `SHA256SUMS`. When the updater key pair is configured (the `TAURI_SIGNING_PRIVATE_KEY` secret
