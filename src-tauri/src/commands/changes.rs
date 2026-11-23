@@ -15,7 +15,8 @@ use hopkeel_core::store::{ChangeId, VaultStore};
 use hopkeel_core::sync::review::{self, Endorsed, FileChange, FileDiff};
 use hopkeel_core::sync::INCOMING;
 use hopkeel_core::vault::Vault;
-use hopkeel_core::verify::{accept, security_relevant_from, Reason, TeamView, TrustState};
+use hopkeel_core::verify::{self, security_relevant_from, Reason, TeamView, TrustState};
+use hopkeel_core::CoreError;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -65,6 +66,10 @@ pub struct ChangeDto {
     pub too_large: bool,
     /// Hidden by Keep ignoring (listed only when asked to show ignored changes).
     pub ignored: bool,
+    /// Signed by one of this person's own devices (the Sync center never names you as "the team").
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub mine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -159,6 +164,25 @@ impl Ignored {
     fn hides(&self, id: &ChangeId, tip: Option<&ChangeId>) -> bool {
         self.tip.as_deref() == tip.map(|t| t.0.as_str()) && self.ids.contains(&id.0)
     }
+}
+
+/// How many of `o`'s waiting changes Keep ignoring hides: those hidden at the current fetch and
+/// not accepted since. A newer fetch shows them all again.
+pub(super) fn ignored_waiting(dir: &Path, o: &crate::state::OpenVault) -> u32 {
+    let ig = Ignored::load(dir, o.vault.id());
+    let tip = o
+        .vault
+        .store()
+        .and_then(|st| st.get_ref(INCOMING).ok().flatten());
+    if ig.tip.as_deref() != tip.as_ref().map(|t| t.0.as_str()) {
+        return 0;
+    }
+    let accepted = |id: &String| {
+        o.trust
+            .as_ref()
+            .is_some_and(|t| t.accepted.contains(&ChangeId(id.clone())))
+    };
+    u32::try_from(ig.ids.iter().filter(|id| !accepted(id)).count()).unwrap_or(u32::MAX)
 }
 
 /// A change id from the webview: opaque here, its shape checked by core and its existence by the
@@ -591,6 +615,7 @@ impl<'a> Ctx<'a> {
             accept_reason,
             too_large,
             ignored: false,
+            mine: own.as_ref().is_ok_and(|s| s.id == me),
         };
         Ok((dto, diff))
     }
@@ -813,13 +838,46 @@ impl AppState {
                         return Err(AppError::invalid("that change isn't waiting for review"));
                     }
                 }
-                accept(trust, &c);
-                Ok(())
+                // In order only, whichever screen asks (Sync center round 1, I2).
+                let (st, tip) = incoming(v)?;
+                verify::accept_one(st, trust, &tip, &c).map_err(said)
             })
         })
         .await?;
         let _ = round(self, emitter, id, Op::SyncNow).await;
         Ok(())
+    }
+
+    /// Accept up to here (Sync center): `change` and every change it builds on that still waits
+    /// for review, in one step, then one round. Returns how many were accepted.
+    pub async fn accept_up_to_flow(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        vault_id: &str,
+        change: &str,
+    ) -> Result<u32> {
+        let id = parse_id(vault_id)?;
+        let c = change_id(change)?;
+        let n = blocking(self, move |s| {
+            s.review_act(id, |v, trust, keys, _| {
+                {
+                    let cx = Ctx::new(v, trust, keys)?
+                        .ok_or_else(|| AppError::invalid("this vault has no history"))?;
+                    if cx.blocked {
+                        return Err(AppError::new("Forbidden", BLOCKED));
+                    }
+                    if !matches!(cx.kind_of(&c)?, ChangeKind::Unverified) || !cx.actionable(&c)? {
+                        return Err(AppError::invalid("that change isn't waiting for review"));
+                    }
+                }
+                let (st, tip) = incoming(v)?;
+                let ids = verify::accept_up_to(st, trust, &tip, &c).map_err(said)?;
+                Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
+            })
+        })
+        .await?;
+        let _ = round(self, emitter, id, Op::SyncNow).await;
+        Ok(n)
     }
 
     /// Endorse for the team, in one step under the vault's slot: refused (`Forbidden`, with why)
@@ -938,6 +996,41 @@ pub async fn change_diff(
     change_id: String,
 ) -> Result<ChangeDiffDto> {
     blocking(state.inner(), move |s| s.change_diff(&vault_id, &change_id)).await
+}
+
+/// The vault's store and the last fetch's tip: what accepting is judged against.
+fn incoming(v: &Vault) -> Result<(&dyn VaultStore, ChangeId)> {
+    let st = v
+        .store()
+        .ok_or_else(|| AppError::invalid("this vault has no history"))?;
+    let tip = st
+        .get_ref(INCOMING)?
+        .ok_or_else(|| AppError::invalid("nothing has been fetched"))?;
+    Ok((st, tip))
+}
+
+/// A refusal the person reads as is ("Accept the earlier changes first.").
+fn said(e: CoreError) -> AppError {
+    match e {
+        CoreError::Forbidden(m) => AppError::new("Forbidden", m),
+        CoreError::NotFound(m) => AppError::invalid(m),
+        e => e.into(),
+    }
+}
+
+/// Accept up to here (Sync center): the change and every earlier one still waiting, in order.
+#[tauri::command]
+#[specta::specta]
+pub async fn accept_up_to(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    change_id: String,
+) -> Result<u32> {
+    state
+        .inner()
+        .accept_up_to_flow(Arc::new(AppEmitter(app)), &vault_id, &change_id)
+        .await
 }
 
 #[tauri::command]
@@ -1130,7 +1223,7 @@ mod tests {
         assert!(r.groups.is_empty(), "unverified: no notice {r:?}");
         assert!(s.list_activity(&vid).unwrap().rounds.is_empty());
         s.review_act(id, |_, trust, _, _| {
-            accept(trust, &ChangeId(u.clone()));
+            verify::accept(trust, &ChangeId(u.clone()));
             Ok(())
         })
         .unwrap();
@@ -1303,6 +1396,16 @@ mod tests {
         assert!(l.changes.iter().all(|c| c.id != u1));
         assert_eq!(l.waiting, 1, "still waiting: only the card is hidden");
         assert_eq!(l.ignored, 1);
+        // Sync center round 1: the vault list says how many of its waiting changes are ignored,
+        // so the badge and the nav dot leave them out.
+        let team = |s: &AppState| {
+            s.list_vaults()
+                .unwrap()
+                .into_iter()
+                .find(|v| v.id == vid)
+                .unwrap()
+        };
+        assert_eq!((team(&s).unverified, team(&s).ignored), (1, 1));
         let shown = s.list_changes(&vid, true).unwrap();
         assert!(shown.changes.iter().any(|c| c.id == u1 && c.ignored));
         // Only a waiting change can be ignored.
@@ -1319,6 +1422,7 @@ mod tests {
             .collect();
         assert_eq!(ids[..2], [u2, u1]);
         assert_eq!(s.list_changes(&vid, false).unwrap().ignored, 0);
+        assert_eq!(team(&s).ignored, 0, "a newer change shows them again");
         assert!(s.keep_ignoring(&vid, "nope").is_err());
     }
 
@@ -1447,6 +1551,37 @@ mod tests {
         );
     }
 
+    /// Sync center round 1 (I1, I2): accepting up to a change takes the earlier ones with it in
+    /// one step; accepting one change alone is refused while an earlier one still waits.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn accept_up_to_takes_earlier_changes_and_one_alone_waits_its_turn() {
+        let (_r, _d, s, vid, url) = setup().await;
+        let u1 = outside(&url, "db.example.com", "one.example.com");
+        let u2 = outside(&url, "one.example.com", "two.example.com");
+        let _ = sync(&s, &vid).await;
+        let e = s
+            .accept_change_flow(emitter(), &vid, &u2)
+            .await
+            .unwrap_err();
+        assert_eq!(e.message, "Accept the earlier changes first.");
+        assert!(s.list_changes(&vid, false).unwrap().accepted.is_empty());
+        let n = s.accept_up_to_flow(emitter(), &vid, &u2).await.unwrap();
+        assert_eq!(n, 2);
+        let l = s.list_changes(&vid, false).unwrap();
+        assert!(
+            l.changes.iter().all(|c| c.kind != ChangeKind::Unverified),
+            "{:?}",
+            l.changes
+        );
+        let mut got: Vec<_> = l.accepted.iter().map(|a| a.id.clone()).collect();
+        got.sort();
+        let mut want = vec![u1, u2.clone()];
+        want.sort();
+        assert_eq!(got, want);
+        // Nothing waits any more: a second accept up to it is refused.
+        assert!(s.accept_up_to_flow(emitter(), &vid, &u2).await.is_err());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn accepted_panel_lists_accepted_changes_from_the_trust_state() {
         let (_r, _d, s, vid, url) = setup().await;
@@ -1458,6 +1593,10 @@ mod tests {
             l.accepted.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
             [u1.as_str()]
         );
+        // Sync center round 1: this device's person's own changes say so ("from the team" never
+        // names you); an outside change is not theirs.
+        assert!(l.changes.iter().any(|c| c.mine), "{:?}", l.changes);
+        assert!(l.changes.iter().filter(|c| c.id == u1).all(|c| !c.mine));
         assert_eq!(
             l.accepted[0].summary,
             "db · address db.example.com → one.example.com"
@@ -1577,7 +1716,7 @@ mod tests {
         let _ = sync(&s, &vid).await;
         s.save_host(host(&vid, "local")).unwrap();
         s.review_act(id, |_, t, _, _| {
-            accept(t, &ChangeId(u.clone()));
+            verify::accept(t, &ChangeId(u.clone()));
             Ok(())
         })
         .unwrap();

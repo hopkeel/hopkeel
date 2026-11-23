@@ -49,14 +49,19 @@ export function AllVaults({ heading }: Readonly<{ heading: Ref<HTMLHeadingElemen
   const interval = useSyncSettings((s) => s.interval_min);
   const now = useNow();
   const syncable = vaults.filter(canSync);
+  // True only when every team vault asks before sending (owner call, round 1): otherwise most changes go out alone.
+  const teams = vaults.filter((v) => v.role !== "owner");
+  const holdAll = teams.length > 0 && teams.every((v) => v.ask_before_sending);
   return (
     <>
       <h1 ref={heading} tabIndex={-1}>
         All vaults
       </h1>
       <p className="sc-lead">
-        What waits to go out, what came in, and how each vault stands with its server. Nothing leaves this device until
-        you send it.
+        What waits to go out, what came in, and how each vault stands with its server.{" "}
+        {holdAll
+          ? "Nothing leaves this device until you send it."
+          : "Changes go out on their own. What came in waits here for you."}
       </p>
       <ul className="sc-arl" aria-label="Vaults">
         {vaults.map((v) => (

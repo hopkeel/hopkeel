@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { commands, type OutgoingDto, type VaultSummaryDto } from "../../../bindings";
 import { errText, useHosts } from "../../../state/hosts";
 import { Confirm } from "../../hosts/common";
 import { useNow } from "../sync";
 import { Rail, reachLabel, useReach } from "./chain";
 import { useInlineDiff } from "./InlineDiff";
-import { changes, sendBlocked, stamp } from "./words";
+import { changes, sendBlocked, sentLine, stamp } from "./words";
 
 const DIFF_LABELS = ["Before", "Yours"] as const;
 
@@ -39,7 +39,7 @@ function Row({
   return (
     <li className="sc-row" data-lit={reach.lit(i)} aria-label={`${i + 1}. ${o.text}, ${detail}`}>
       <div className="sc-line">
-        <Rail n={i + 1} first={i === 0} last={i === count - 1} />
+        <Rail n={i + 1} first={i === 0} last={i === count - 1} line={reach.line(i)} />
         <span className="sc-text">
           <b>{o.text}</b>
           <span>{detail}</span>
@@ -91,18 +91,20 @@ export function ToSend({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const why = useId();
   const [rows, setRows] = useState<readonly OutgoingDto[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [discard, setDiscard] = useState<{ o: OutgoingDto; n: number } | null>(null);
+  // The row Discard was pressed on; how many go is counted from the list as it is now (review M1).
+  const [discard, setDiscard] = useState<OutgoingDto | null>(null);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState("");
   const blocked = sendBlocked(vault);
-  const load = useCallback(
-    () =>
-      commands.readyToSend(vault.id).then(
-        (r) => setRows(r),
-        (e: unknown) => setErr(errText(e)),
-      ),
-    [vault.id],
-  );
+  // Each load's number: an older answer arriving after a newer request is dropped (R-07).
+  const gen = useRef(0);
+  const load = useCallback(() => {
+    const mine = ++gen.current;
+    return commands.readyToSend(vault.id).then(
+      (r) => void (mine === gen.current && setRows(r)),
+      (e: unknown) => void (mine === gen.current && setErr(errText(e))),
+    );
+  }, [vault.id]);
   // Reload when the count moves (a round, a save elsewhere).
   // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the count is the trigger: reload when it moves
   useEffect(() => void load(), [load, vault.ready_to_send]);
@@ -111,21 +113,18 @@ export function ToSend({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
     setErr(null);
     setSent("");
     try {
-      const state = await commands.sendChanges(vault.id, upto);
-      // Nothing goes out past an unverified change: say where the sent ones wait (owner R2, A-05).
-      setSent(
-        state.type === "WaitingForReview"
-          ? "Sent. They go out once you've reviewed what came in."
-          : `Sent ${changes(n)} just now. Teammates get them on their next sync.`,
-      );
+      // "Sent" only when the round pushed; otherwise where they wait (review I3, A-05).
+      setSent(sentLine(await commands.sendChanges(vault.id, upto), n, vault.remote));
     } catch (e) {
       setErr(errText(e));
-    } finally {
-      setBusy(false);
     }
+    // Busy until the list reloads: rows already sent can't be pressed meanwhile (review M2).
     await Promise.all([load(), refresh()]);
+    setBusy(false);
   }
   const last = rows?.[rows.length - 1];
+  const at = discard && rows ? rows.findIndex((o) => o.id === discard.id) : -1;
+  const n = rows && at >= 0 ? rows.length - at : 1;
   return (
     <section className="sc-sec" aria-labelledby={`${why}-h`}>
       <div className="sc-sech">
@@ -153,16 +152,16 @@ export function ToSend({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
             )}
           </p>
         )}
-      </div>
-      {/* Always mounted, so what a Send did is announced (A-05). */}
-      <p role="status" className="sc-ok" data-testid="send-status">
-        {sent}
-      </p>
-      {err && (
-        <p role="alert" className="err">
-          {err}
+        {/* In the sticky row, so it shows wherever the list is scrolled; always mounted, so it is announced (A-05). */}
+        <p role="status" className="sc-ok" data-testid="send-status">
+          {sent}
         </p>
-      )}
+        {err && (
+          <p role="alert" className="err">
+            {err}
+          </p>
+        )}
+      </div>
       {rows?.length === 0 && !sent && <p className="sc-hint">Nothing waiting on this device.</p>}
       {rows && rows.length > 0 && (
         <ul className="sc-list" aria-label="To send" aria-busy={busy || undefined}>
@@ -178,24 +177,24 @@ export function ToSend({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
               blocked={blocked}
               reach={reach}
               onSend={() => void send(o.id, i + 1)}
-              onDiscard={() => setDiscard({ o, n: rows.length - i })}
+              onDiscard={() => setDiscard(o)}
             />
           ))}
         </ul>
       )}
       {discard && (
         <Confirm
-          title={`Discard ${changes(discard.n)} on this computer?`}
+          title={`Discard ${changes(n)} on this computer?`}
           body={
-            discard.n > 1
-              ? `${discard.o.text}, and the ${changes(discard.n - 1)} made after it, are removed from your vault. A recovery copy stays on this computer.`
-              : `${discard.o.text} is removed from your vault. A recovery copy stays on this computer.`
+            n > 1
+              ? `${discard.text}, and the ${changes(n - 1)} made after it, are removed from your vault. A recovery copy stays on this computer.`
+              : `${discard.text} is removed from your vault. A recovery copy stays on this computer.`
           }
           action="Discard"
           onClose={() => setDiscard(null)}
           onConfirm={async () => {
             try {
-              await commands.discardWaiting(vault.id, discard.o.id);
+              await commands.discardWaiting(vault.id, discard.id);
             } catch (e) {
               return errText(e);
             }

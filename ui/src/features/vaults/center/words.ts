@@ -1,4 +1,4 @@
-import type { VaultSummaryDto } from "../../../bindings";
+import type { SyncStateDto, VaultSummaryDto } from "../../../bindings";
 import { when } from "../changes/actions";
 import { serverName } from "../serverName";
 import { agoText } from "../syncRow";
@@ -7,15 +7,20 @@ import { stateWords } from "../VaultMenu";
 
 export const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 
-/** When a row was made: "4 min ago" within the hour, then "today 09:12", then "Nov 20 18:02". */
-export function stamp(secs: number, now: number): string {
+/** When a row was made: "4 min ago" within the hour, then "today 09:12", then "Nov 20 18:02". Nothing when the time
+ * couldn't be read (never 1970). */
+export function stamp(secs: number | null, now: number): string {
+  if (!secs) return "";
   if (now - secs * 1000 < 3_600_000) return agoText(secs, now);
   const d = new Date(secs * 1000);
   return d.toDateString() === new Date(now).toDateString() ? `today ${when(secs)}` : when(secs);
 }
 
+/** Changes that came in and wait for the person: Keep ignoring's are left out (owner call, round 1). */
+export const toReview = (v: VaultSummaryDto) => Math.max(0, v.unverified - (v.ignored ?? 0));
+
 /** What waits for the person in `v`: changes to send and changes to review (the header badge adds these up). */
-export const needs = (v: VaultSummaryDto) => v.ready_to_send + v.unverified;
+export const needs = (v: VaultSummaryDto) => v.ready_to_send + toReview(v);
 
 /** The one action a vault needs on All vaults, or null when it is fine. "open": its page in the Sync center. */
 export type VaultAct = { to: "open" | "resolve" | "settings"; label: string };
@@ -26,9 +31,8 @@ export function actionOf(v: VaultSummaryDto): VaultAct | null {
   const s = v.state.type;
   if (s === "Conflicts") return { to: "resolve", label: "Resolve…" };
   if (pushAuth(v) || v.helper_sign_in) return { to: "settings", label: "Open vault settings…" };
-  if (s === "WaitingForReview" || s === "HistoryRewritten" || s === "LocalChangesRefused" || s === "PushFailed")
+  if (s === "HistoryRewritten" || s === "LocalChangesRefused" || s === "PushFailed" || toReview(v) > 0)
     return { to: "open", label: "Review" };
-  if (v.unverified > 0) return { to: "open", label: "Review" };
   if (v.attention?.type === "SignIn") return { to: "open", label: "Review" };
   if (v.ready_to_send > 0) return { to: "open", label: "Review and send" };
   return null;
@@ -36,8 +40,8 @@ export function actionOf(v: VaultSummaryDto): VaultAct | null {
 
 /** A vault's state in a word or two (the vault menu's words, with review counted). */
 export const stateWord = (v: VaultSummaryDto) =>
-  v.state.type === "WaitingForReview" || (v.unverified > 0 && v.ready_to_send === 0)
-    ? `${v.unverified} came in for review`
+  toReview(v) > 0 && (v.state.type === "WaitingForReview" || v.ready_to_send === 0)
+    ? `${toReview(v)} came in for review`
     : stateWords(v);
 
 export type FixId = "sync" | "settings" | "resume" | "resolve" | "discard" | "overview";
@@ -73,7 +77,7 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
       };
     case "LocalChangesRefused":
       return {
-        title: `${s.count} of your changes weren't accepted.`,
+        title: `${s.count} of your changes ${s.count === 1 ? "wasn't" : "weren't"} accepted.`,
         safe: "Discard them to continue. A recovery copy stays on this computer.",
         fix: { id: "discard", label: "Discard…" },
         details: s.reason,
@@ -143,13 +147,33 @@ export function stateLine(v: VaultSummaryDto): string {
   const p = problemOf(v);
   if (p) return p.title.replace(/\.$/, "");
   if (v.ready_to_send > 0) return `${changes(v.ready_to_send)} ready to send`;
-  if (v.unverified > 0) return `${changes(v.unverified)} came in for review`;
+  if (toReview(v) > 0) return `${changes(toReview(v))} came in for review`;
   const t = syncText(v.state);
   return t.detail ? `${t.label}, ${t.detail}` : t.label;
 }
 
 /** "Server git.example.com · synced 2 min ago". */
 export function serverLine(v: VaultSummaryDto, lastAt: number | undefined, now: number): string {
-  if (!v.remote) return "No sync server: this vault stays on this computer.";
+  if (!v.remote) return "This vault lives on this computer.";
   return `Server ${serverName(v.remote)} · ${lastAt ? `synced ${agoText(lastAt, now)}` : "not synced since you unlocked"}`;
+}
+
+/** What a Send did, in words that are true for the round it ran: "Sent" only when it went out. */
+export function sentLine(state: SyncStateDto, n: number, remote: string | null): string {
+  const them = changes(n);
+  switch (state.type) {
+    case "UpToDate":
+    case "Behind":
+      return `Sent ${them} just now. Teammates get them on their next sync.`;
+    case "Offline":
+      return `Nothing went out yet: ${them} go out when ${serverName(remote)} is back.`;
+    case "WaitingForReview":
+      return `Nothing went out yet: ${them} go out once you've reviewed what came in.`;
+    case "Conflicts":
+      return `Nothing went out yet: ${them} go out once the conflicts are resolved.`;
+    case "PushFailed":
+      return `Sending failed just now: ${them} go out on the next sync that gets through.`;
+    default:
+      return `Nothing went out yet: ${them} go out on the next sync that gets through.`;
+  }
 }

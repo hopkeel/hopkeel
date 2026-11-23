@@ -979,6 +979,60 @@ fn accepted_change_moves_head_for_this_user_only() {
     assert_eq!(reason_of(&b, &u), Some(outside("Staging", WEB)));
 }
 
+/// Sync center round 1 (I1): a signed child of an unverified parent waits only for its parent.
+/// Accepting up to the child takes the parent too, and both are trusted.
+#[test]
+fn accept_up_to_a_signed_child_trusts_it_and_its_unverified_parent() {
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "u")))],
+        "host: edit (no manifest)",
+    );
+    let c = w.change(&w.prod, &u, &[(WEB, Some(edited_web(&w, &u, "c")))]);
+    let mut t = w.trust.clone();
+    assert_eq!(
+        reason_of(&w.adv(&mut t.clone(), &c), &c),
+        Some(Reason::UntrustedParent)
+    );
+    let took = accept_up_to(&w.store, &mut t, &c, &c).unwrap();
+    assert_eq!(took, vec![u.clone(), c.clone()]);
+    let a = w.adv(&mut t, &c);
+    assert_eq!(a.new_head.as_ref(), Some(&c), "{a:?}");
+    assert!(a.unverified.is_empty(), "{a:?}");
+    // Something not waiting for review is refused, and nothing is accepted.
+    let mut fresh = w.trust.clone();
+    assert!(accept_up_to(&w.store, &mut fresh, &c, &w.team).is_err());
+    assert!(fresh.accepted.is_empty());
+}
+
+/// Sync center round 1 (I2): one change at a time is accepted only in order, whichever UI asks.
+#[test]
+fn accepting_one_change_before_its_unverified_parent_is_refused() {
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "u")))],
+        "host: edit (no manifest)",
+    );
+    let c = w.raw(
+        &[&u],
+        &[(WEB, Some(edited_web(&w, &u, "c")))],
+        "host: edit (no manifest)",
+    );
+    let mut t = w.trust.clone();
+    let err = accept_one(&w.store, &mut t, &c, &c).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Accept the earlier changes first."),
+        "{err}"
+    );
+    assert!(t.accepted.is_empty());
+    accept_one(&w.store, &mut t, &c, &u).unwrap();
+    accept_one(&w.store, &mut t, &c, &c).unwrap();
+    assert_eq!(w.adv(&mut t, &c).new_head.as_ref(), Some(&c));
+}
+
 #[test]
 fn rewritten_history_sets_rewritten() {
     let w = W::new();

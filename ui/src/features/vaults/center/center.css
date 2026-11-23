@@ -321,19 +321,19 @@
 .sc-rail i {
   position: absolute;
   left: 8px;
-  top: 0;
-  bottom: -1px;
   width: 2px;
   background: var(--line);
 }
-.sc-rail[data-first] i {
-  top: 50%;
-}
-.sc-rail[data-last] i {
+.sc-rail i[data-half="up"] {
+  top: 0;
   bottom: 50%;
 }
-.sc-rail[data-first][data-last] i {
-  display: none;
+.sc-rail i[data-half="down"] {
+  top: 50%;
+  bottom: -1px;
+}
+.sc-rail i[data-on] {
+  background: var(--accent);
 }
 .sc-rail em {
   position: absolute;
@@ -348,7 +348,6 @@
   font-style: normal;
   text-align: center;
 }
-.sc-row[data-lit="true"] .sc-rail i,
 .sc-row[data-lit="true"] .sc-rail em {
   background: var(--accent);
 }

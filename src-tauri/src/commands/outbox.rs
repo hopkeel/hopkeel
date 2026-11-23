@@ -35,8 +35,8 @@ pub struct OutgoingDto {
     pub text: String,
     /// Its files in words, when the text doesn't say it all ("port 22 → 2222 · tags + #db").
     pub detail: Option<String>,
-    /// When it was saved on this device, unix seconds.
-    pub time: u32,
+    /// When it was saved on this device, unix seconds; None when it can't be read (no made-up time).
+    pub time: Option<u32>,
 }
 
 /// The first-secret confirm for a team vault (owner R2 D2).
@@ -140,7 +140,8 @@ fn words(st: &dyn VaultStore, view: &TeamView, c: ChangeId) -> OutgoingDto {
     };
     let time = st
         .time(&c)
-        .map_or(0, |t| u32::try_from(t.max(0)).unwrap_or(u32::MAX));
+        .ok()
+        .map(|t| u32::try_from(t.max(0)).unwrap_or(u32::MAX));
     OutgoingDto {
         id: c.0,
         text,
@@ -643,7 +644,7 @@ mod tests {
         assert!(rows[0].text.starts_with("You "), "{rows:?}");
         // When it was saved here (owner, 2026-11-23: every Sync center row says when).
         let now = u32::try_from(stamp()).unwrap();
-        assert!(rows[0].time > 0 && rows[0].time <= now, "{rows:?}");
+        assert!(rows[0].time.is_some_and(|t| t > 0 && t <= now), "{rows:?}");
         assert_eq!(s.list_vaults().unwrap()[1].ready_to_send, 1);
         assert!(s.ready_to_send("not-an-id").is_err());
         assert!(s.send_changes(emitter(), &vid, "zz").await.is_err());
@@ -877,6 +878,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not [toml");
         let set = s.vault_settings(vid.clone()).unwrap();
         assert!(set.ask_before_sending);
+        // The vault list says so too: the Sync center words its lead line from it.
+        assert!(s.list_vaults().unwrap()[1].ask_before_sending);
         assert!(set.prefs_error.is_some());
         assert!(s.first_secret(&vid, None).unwrap().is_some());
         // The engine holds a plain edit too.

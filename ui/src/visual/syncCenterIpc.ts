@@ -191,6 +191,8 @@ export function syncCenterResult(cmd: string, args: unknown): unknown {
       return DIFF;
     case "accept_change":
       return null;
+    case "accept_up_to":
+      return IN;
     default:
       return NONE;
   }

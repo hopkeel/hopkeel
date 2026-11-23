@@ -104,6 +104,14 @@ pub enum SyncStateDto {
     NotSynced,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn is_zero(x: &u32) -> bool {
+    *x == 0
+}
+
 fn n(x: usize) -> u32 {
     u32::try_from(x).unwrap_or(u32::MAX)
 }
@@ -143,6 +151,15 @@ pub struct VaultSummaryDto {
     pub role: VaultRole,
     pub state: SyncStateDto,
     pub unverified: u32,
+    /// Of those, the ones Keep ignoring hides on this device (they need no one's attention).
+    /// Left out when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    #[specta(optional)]
+    pub ignored: u32,
+    /// "Ask before sending changes" is on here: every change waits to be sent (owner R2).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub ask_before_sending: bool,
     pub conflicts: u32,
     /// Not a member at the trusted head, or a newer format: edits are refused.
     pub read_only: bool,
@@ -595,6 +612,8 @@ fn summary(
         role,
         state,
         unverified: o.last.as_ref().map_or(0, |l| n(l.unverified)),
+        ignored: 0,
+        ask_before_sending: false,
         conflicts: n(pending),
         read_only: v.read_only(),
         attention: o.attention.clone(),
@@ -734,11 +753,17 @@ impl AppState {
 
     pub fn list_vaults(&self) -> Result<Vec<VaultSummaryDto>> {
         let reg = Registry::load(&self.paths.registry)?;
+        let prefs = VaultPrefs::load(&self.paths.registry);
         let mut list: Vec<VaultSummaryDto> = self.with(|u| {
             Ok(u.vaults
                 .iter()
                 .map(|o| {
                     let mut d = summary(u, o, &reg, &self.paths.conflicts, &self.paths.keys);
+                    d.ignored =
+                        super::changes::ignored_waiting(&self.paths.trust, o).min(d.unverified);
+                    // Read afresh: unreadable prefs fail safe (ask on), as the engine does.
+                    d.ask_before_sending =
+                        o.vault.is_team() && prefs.get(o.vault.id()).ask_before_sending;
                     // Credentials a Sync now got from the helper let background rounds in.
                     d.helper_sign_in &= guard(&self.helper_slot(o.vault.id())).is_none();
                     d

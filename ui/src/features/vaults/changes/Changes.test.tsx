@@ -16,6 +16,7 @@ vi.mock("../../../bindings", () => ({
 import { commands } from "../../../bindings";
 import { Changes, failedFor } from "./Changes";
 import { useChangesRev } from "./actions";
+import { useSyncCenter } from "../center/store";
 
 const vault: VaultSummaryDto = {
   id: "t1",
@@ -89,25 +90,32 @@ it("changes_cards_actions_order_and_viewer_variant", async () => {
   const names = within(card)
     .getAllByRole("button")
     .map((b) => b.textContent);
-  expect(names).toEqual(["", "View diff", "Keep ignoring", "Accept for me only", "Endorse for the team"]);
+  // One review UI (Sync center round 1, I2): accepting happens there, in order; the card links to it.
+  expect(names).toEqual(["", "View diff", "Keep ignoring", "Review in Sync center", "Endorse for the team"]);
   expect(within(card).getByText("Security-relevant: address changed")).toBeInTheDocument();
   expect(within(card).getByText("10.20.1.50")).toHaveClass("ch-add");
   expect(within(card).queryByText("prod/api-1 · address changed")).toBeNull();
   // The ⋯ menu: View diff, Copy change id, then the card's order (M3-R17).
   await userEvent.click(within(card).getByRole("button", { name: /More actions for 9c1e04a/ }));
   const items = (await screen.findAllByRole("menuitem")).map((m) => m.textContent);
-  expect(items).toEqual(["View diff", "Copy change id", "Keep ignoring", "Accept for me only", "Endorse for the team"]);
+  expect(items).toEqual([
+    "View diff",
+    "Copy change id",
+    "Keep ignoring",
+    "Review in Sync center",
+    "Endorse for the team",
+  ]);
   await userEvent.keyboard("{Escape}");
   // A verified change has no actions; the side panel says what is in use.
   const v = screen.getByRole("article", { name: "Verified: Priya · laptop-2" });
-  expect(within(v).queryByRole("button", { name: "Accept for me only" })).toBeNull();
+  expect(within(v).queryByRole("button", { name: "Review in Sync center" })).toBeNull();
   expect(screen.getByText(/1 newer change waits for review/)).toBeInTheDocument();
-  await userEvent.click(within(card).getByRole("button", { name: "Accept for me only" }));
-  expect(commands.acceptChange).toHaveBeenCalledWith("t1", U);
-  await waitFor(() => expect(commands.listChanges).toHaveBeenCalledTimes(2));
+  await userEvent.click(within(card).getByRole("button", { name: "Review in Sync center" }));
+  expect(useSyncCenter.getState().view).toBe("t1");
+  expect(commands.acceptChange).not.toHaveBeenCalled();
   unmount();
 
-  // Marco, a viewer of prod/: Endorse greyed with the reason as text (P88); Accept still works.
+  // Marco, a viewer of prod/: Endorse greyed with the reason as text (P88); review still works.
   const why = "Only someone who can edit prod/ can endorse. Accept it for yourself, or ask Priya.";
   vi.mocked(commands.listChanges).mockResolvedValue(
     list(change({ can_endorse: false, endorse_reason: why }), "You · viewer of prod/, editor of staging/", {
@@ -120,7 +128,7 @@ it("changes_cards_actions_order_and_viewer_variant", async () => {
   expect(endorse).toBeDisabled();
   expect(endorse).toHaveAccessibleDescription(why);
   expect(within(c2).getByText(why)).toBeVisible();
-  expect(within(c2).getByRole("button", { name: "Accept for me only" })).toBeEnabled();
+  expect(within(c2).getByRole("button", { name: "Review in Sync center" })).toBeEnabled();
   expect(screen.getByText("You · viewer of prod/, editor of staging/")).toBeInTheDocument();
   // The accepted panel lists what this device accepted (from its trust state).
   const panel = screen.getByRole("region", { name: "Accepted for you only" });
@@ -184,19 +192,12 @@ it("view_diff_shows_fields_first_secrets_only_as_sealed_and_changed", async () =
   expect(screen.getByText(/parents e03aa91 \(trusted\) and 7b2f1c0 · 1 host changed/)).toBeInTheDocument();
   expect(screen.getByText('+hostname = "10.20.1.50"')).toBeInTheDocument();
   // An action that fails on the diff page says so there.
-  vi.mocked(commands.acceptChange).mockRejectedValueOnce({ kind: "Busy", message: "this vault is syncing: try again" });
-  await userEvent.click(screen.getByRole("button", { name: "Accept for me only" }));
+  vi.mocked(commands.keepIgnoring).mockRejectedValueOnce({ kind: "Busy", message: "this vault is syncing: try again" });
+  await userEvent.click(screen.getByRole("button", { name: "Keep ignoring" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("this vault is syncing: try again");
-  // Accept takes its own button away: focus goes back to the diff's heading.
-  vi.mocked(commands.changeDiff).mockResolvedValueOnce({
-    ...diff,
-    change: change({ kind: "accepted", can_accept: false }),
-  });
-  await userEvent.click(screen.getByRole("button", { name: "Accept for me only" }));
-  await waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveFocus());
-  expect(screen.getByRole("status")).toHaveTextContent(
-    "9c1e04a is accepted for you only. Nothing new is signed or sent.",
-  );
+  // The diff page has no accept of its own either.
+  expect(screen.queryByRole("button", { name: "Accept for me only" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Review in Sync center" })).toBeInTheDocument();
   // Back restores focus to that card's View diff.
   await userEvent.click(screen.getByRole("button", { name: "Changes" }));
   const back = await screen.findByRole("article", { name: /^Unverified/ });
@@ -288,9 +289,9 @@ it("a_change_too_large_for_a_vault_offers_only_view_and_ignore_and_blocks_accept
   ).toEqual(["", "View diff", "Keep ignoring"]);
   expect(within(b).getByText(/Ask whoever sent it to remove it/)).toBeInTheDocument();
   const other = screen.getByRole("article", { name: /Merged on the sync server/ });
-  const accept = within(other).getByRole("button", { name: "Accept for me only" });
-  expect(accept).toBeDisabled();
-  expect(accept).toHaveAccessibleDescription(blocked);
+  // Accepting (and why it is blocked) lives in the Sync center now.
+  expect(within(other).queryByRole("button", { name: "Accept for me only" })).toBeNull();
+  expect(within(other).getByRole("button", { name: "Review in Sync center" })).toBeEnabled();
 });
 
 it("a_failed_reload_drops_the_focus_move_and_another_vaults_outcome_is_not_shown", async () => {
@@ -301,9 +302,9 @@ it("a_failed_reload_drops_the_focus_move_and_another_vaults_outcome_is_not_shown
   const card = await screen.findByRole("article", { name: /^Unverified/ });
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("status")).toBeEmptyDOMElement();
-  // The reload after an accept fails (the vault is busy): no focus move waits for a later reload.
+  // The reload after an action fails (the vault is busy): no focus move waits for a later reload.
   vi.mocked(commands.listChanges).mockRejectedValueOnce({ kind: "Busy", message: "this vault is syncing: try again" });
-  const accept = within(card).getByRole("button", { name: "Accept for me only" });
+  const accept = within(card).getByRole("button", { name: "Keep ignoring" });
   await userEvent.click(accept);
   await waitFor(() => expect(commands.listChanges).toHaveBeenCalledTimes(2));
   accept.focus();

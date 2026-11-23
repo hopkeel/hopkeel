@@ -15,6 +15,7 @@ vi.mock("../../../bindings", () => ({
     sendChanges: vi.fn(async () => ({ type: "UpToDate" })),
     discardWaiting: vi.fn(async () => null),
     acceptChange: vi.fn(async () => null),
+    acceptUpTo: vi.fn(async () => 3),
     changeDiff: vi.fn(async () => ({
       change: { id: "x", short: "aaaaaaa" },
       parents: [{ short: "1234567", trusted: true }],
@@ -135,7 +136,9 @@ it("sync_center_lists_every_vault_with_its_one_action", async () => {
     "all",
   );
   expect(screen.getByRole("heading", { level: 1, name: "All vaults" })).toBeInTheDocument();
-  expect(screen.getByText(/Nothing leaves this device until you send it\./)).toBeInTheDocument();
+  // No vault asks before sending: changes go out on their own (owner call, round 1).
+  expect(screen.getByText(/Changes go out on their own\. What came in waits here for you\./)).toBeInTheDocument();
+  expect(screen.queryByText(/Nothing leaves this device until you send it/)).toBeNull();
   const rows = rowsOf("Vaults");
   expect(
     rows.map((r) =>
@@ -175,6 +178,15 @@ it("send_up_to_here_sends_that_row_and_above", async () => {
   fireEvent.mouseEnter(second);
   expect(second).toHaveTextContent("Send these 2");
   expect(rows.map((r) => r.dataset.lit === "true")).toEqual([true, true, false]);
+  // The line fills between lit dots only: it stops at the target dot (review M9).
+  const half = (r: HTMLElement | undefined, h: string) =>
+    r?.querySelector(`[data-half="${h}"]`)?.hasAttribute("data-on");
+  expect([half(rows[0], "down"), half(rows[1], "up"), half(rows[1], "down"), half(rows[2], "up")]).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
   fireEvent.mouseLeave(second);
   expect(second).toHaveTextContent("Send up to here");
   expect(rows.map((r) => r.dataset.lit === "true")).toEqual([false, false, false]);
@@ -204,11 +216,8 @@ it("discard_lights_row_and_below_and_confirm_counts", async () => {
   expect(commands.discardWaiting).toHaveBeenCalledWith("t1", B);
 });
 
-it("accept_up_to_here_accepts_in_order_and_stops_on_failure", async () => {
+it("accept_up_to_here_accepts_the_chain_in_one_step", async () => {
   vi.mocked(commands.listChanges).mockResolvedValue(changesDto(incoming));
-  vi.mocked(commands.acceptChange)
-    .mockResolvedValueOnce(null)
-    .mockRejectedValueOnce({ kind: "Forbidden", message: "the vault is busy", details: null });
   show([personal, vault({ unverified: 3, state: { type: "WaitingForReview", unverified: 3 } })], "t1");
   await screen.findByText("infra/build-runner-3 · added");
   // Review alone is not a problem (board "Changes that came in"): the rows lead.
@@ -229,20 +238,60 @@ it("accept_up_to_here_accepts_in_order_and_stops_on_failure", async () => {
   fireEvent.mouseEnter(third);
   expect(third).toHaveTextContent("Accept these 3");
   fireEvent.mouseLeave(third);
+  // Core takes the row and every earlier one still waiting, in one step: a row its parent's acceptance made trusted
+  // never stops the chain (review I1).
   await userEvent.click(third);
-  await waitFor(() => expect(commands.acceptChange).toHaveBeenCalledTimes(2));
-  expect(vi.mocked(commands.acceptChange).mock.calls).toEqual([
-    ["t1", A],
-    ["t1", B],
-  ]);
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Accepted 1 of 3. bbbbbbb wasn't accepted: the vault is busy",
-  );
+  expect(commands.acceptUpTo).toHaveBeenCalledTimes(1);
+  expect(commands.acceptUpTo).toHaveBeenCalledWith("t1", C);
+  expect(commands.acceptChange).not.toHaveBeenCalled();
+  expect(
+    await screen.findByText("3 changes accepted for you only. Nothing new is signed or sent."),
+  ).toBeInTheDocument();
+  // Accept all accepts up to the newest row.
+  await userEvent.click(screen.getByRole("button", { name: "Accept all 3 changes" }));
+  await waitFor(() => expect(commands.acceptUpTo).toHaveBeenLastCalledWith("t1", C));
+  // A refusal is said, and nothing was taken.
+  vi.mocked(commands.acceptUpTo).mockRejectedValueOnce({
+    kind: "Forbidden",
+    message: "the vault is busy",
+    details: null,
+  });
+  await userEvent.click(within(rows[1] as HTMLElement).getByRole("button", { name: /^Accept/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Nothing was accepted: the vault is busy");
   // Never out of order: the per-row menu has no accept of its own.
   await userEvent.click(within(rows[2] as HTMLElement).getByRole("button", { name: /^More actions/ }));
   const menu = await screen.findByRole("menu");
   expect(within(menu).queryByRole("menuitem", { name: /Accept/ })).toBeNull();
   expect(within(menu).getByRole("menuitem", { name: "Endorse for the team" })).toBeInTheDocument();
+});
+
+it("a_blocked_row_disables_every_accept_below_it_and_says_why", async () => {
+  const [c, b, a] = incoming as [ChangeDto, ChangeDto, ChangeDto];
+  const big = { ...b, too_large: true, can_accept: false, accept_reason: "It holds a file too large for a vault." };
+  vi.mocked(commands.listChanges).mockResolvedValue(changesDto([c, big, a]));
+  show([personal, vault({ unverified: 3 })], "t1");
+  await screen.findByText("infra/build-runner-3 · added");
+  const rows = rowsOf("Came in");
+  const accepts = rows.map((r) => within(r).getByRole("button", { name: /^Accept/ }));
+  expect(accepts.map((x) => (x as HTMLButtonElement).disabled)).toEqual([false, true, true]);
+  const all = screen.getByRole("button", { name: "Accept all 3 changes" });
+  expect(all).toBeDisabled();
+  // The reason is visible text, tied to every greyed button (WebKit shows no tooltip on a disabled one).
+  const why = "Change 2 can't be accepted: It holds a file too large for a vault.";
+  expect(screen.getByText(why)).toBeVisible();
+  for (const x of [accepts[1], accepts[2], all]) expect(x).toHaveAccessibleDescription(why);
+  expect(accepts[0]).not.toHaveAccessibleDescription(why);
+});
+
+it("a_row_with_no_named_signer_says_why_instead", async () => {
+  const [c, b, a] = incoming as [ChangeDto, ChangeDto, ChangeDto];
+  const unsigned = { ...a, who: null, reason: "Not signed by a member" };
+  vi.mocked(commands.listChanges).mockResolvedValue(changesDto([c, b, unsigned]));
+  show([personal, vault({ unverified: 3 })], "t1");
+  await screen.findByText("infra/build-runner-3 · added");
+  const first = rowsOf("Came in")[0] as HTMLElement;
+  expect(first).toHaveTextContent("Not signed by a member");
+  expect(first).not.toHaveTextContent("signed by Priya");
 });
 
 it("ignored_changes_stay_in_the_chain_so_nothing_is_skipped", async () => {
@@ -255,8 +304,128 @@ it("ignored_changes_stay_in_the_chain_so_nothing_is_skipped", async () => {
   expect(rows).toHaveLength(3);
   expect(rows[1]).toHaveTextContent("Ignored on this device");
   await userEvent.click(within(rows[2] as HTMLElement).getByRole("button", { name: /^Accept/ }));
-  await waitFor(() => expect(commands.acceptChange).toHaveBeenCalledTimes(3));
-  expect(vi.mocked(commands.acceptChange).mock.calls.map((x) => x[1])).toEqual([A, B, C]);
+  expect(commands.acceptUpTo).toHaveBeenCalledWith("t1", C);
+});
+
+it("ignored_changes_never_light_the_badge_or_the_dot", async () => {
+  const quiet = vault({ id: "t2", name: "Infra Team", unverified: 1, ignored: 1 });
+  const paused = vault({ ready_to_send: 2, state: { type: "Paused" } });
+  useHosts.setState({ vaults: [personal, paused, quiet] });
+  render(<SyncButton />);
+  // A paused vault's waiting changes still need you; an ignored one doesn't.
+  expect(screen.getByRole("button", { name: "Sync center, 2 changes need you" })).toBeInTheDocument();
+  show([personal, paused, quiet], "all");
+  const nav = screen.getByRole("navigation", { name: "Sync center" });
+  expect(within(nav).getByRole("button", { name: "Infra Team" })).toBeInTheDocument();
+  expect(within(nav).getByRole("button", { name: "ARIA Team Vault, needs you" })).toBeInTheDocument();
+});
+
+it("a_personal_vault_with_a_server_reviews_what_came_in", async () => {
+  vi.mocked(commands.listChanges).mockResolvedValue(changesDto([incoming[2] as ChangeDto]));
+  const mine = {
+    ...personal,
+    remote: "git@git.example.com:me/vault.git",
+    state: { type: "UpToDate" as const },
+    unverified: 1,
+  };
+  show([mine], "p");
+  await screen.findByText("infra/db-primary · address 10.0.4.12 → 10.0.4.20");
+  expect(rowsOf("Came in")).toHaveLength(1);
+  expect(commands.readyToSend).not.toHaveBeenCalled();
+  expect(screen.queryByRole("heading", { name: "To send" })).toBeNull();
+});
+
+it("a_personal_vault_without_a_server_lives_on_this_computer", async () => {
+  show([personal], "p");
+  expect(await screen.findByText("This vault lives on this computer.")).toBeInTheDocument();
+  expect(screen.queryByText(/go out on their own/)).toBeNull();
+});
+
+it("the_lead_line_says_nothing_leaves_only_when_every_vault_asks_first", () => {
+  show([personal, vault({ ask_before_sending: true })], "all");
+  expect(screen.getByText(/Nothing leaves this device until you send it\./)).toBeInTheDocument();
+});
+
+it("an_offline_send_never_claims_it_was_sent", async () => {
+  vi.mocked(commands.sendChanges).mockResolvedValueOnce({ type: "Offline", queued: 3 });
+  show([personal, vault({ ready_to_send: 3 })], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  await userEvent.click(screen.getByRole("button", { name: "Send all 3 changes" }));
+  const said = await screen.findByText(/3 changes go out when git\.aria\.example is back/);
+  expect(said).toHaveAttribute("role", "status");
+  expect(screen.queryByText(/Sent 3 changes/)).toBeNull();
+  // Said in the sticky header row, so it shows wherever the list is scrolled.
+  expect(said.closest(".sc-sech")).not.toBeNull();
+});
+
+it("rows_stay_busy_until_the_reload_lands", async () => {
+  show([personal, vault({ ready_to_send: 3 })], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  let reload: (v: OutgoingDto[]) => void = () => {};
+  vi.mocked(commands.readyToSend).mockImplementationOnce(() => new Promise((r) => (reload = r)));
+  await userEvent.click(screen.getByRole("button", { name: "Send You changed the password of prod-db" }));
+  await waitFor(() => expect(commands.readyToSend).toHaveBeenCalledTimes(2));
+  // Sent, but the list hasn't reloaded: its rows can't act on what already went.
+  expect(screen.getByRole("button", { name: /^Discard You moved/ })).toBeDisabled();
+  await act(async () => reload(outgoing.slice(1)));
+  await waitFor(() => expect(screen.getByRole("button", { name: /^Discard You moved/ })).toBeEnabled());
+});
+
+it("the_discard_confirm_counts_again_when_more_arrive", async () => {
+  const v = vault({ ready_to_send: 3 });
+  show([personal, v], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  await userEvent.click(screen.getByRole("button", { name: "Discard You added host ARIA-Utility-ATL2" }));
+  await screen.findByRole("dialog", { name: "Discard 2 changes on this computer?" });
+  const D = "d".repeat(40);
+  vi.mocked(commands.readyToSend).mockResolvedValue([
+    ...outgoing,
+    { id: D, text: "You added host x", detail: null, time: NOW },
+  ]);
+  act(() => useHosts.setState({ vaults: [personal, { ...v, ready_to_send: 4 }] }));
+  expect(await screen.findByRole("dialog", { name: "Discard 3 changes on this computer?" })).toBeInTheDocument();
+});
+
+it("escape_with_a_diff_open_or_from_a_row_goes_back", async () => {
+  useUi.setState({ active: "tool:sync" });
+  show([personal, vault({ ready_to_send: 3 })], "t1");
+  useSyncCenter.setState({ back: "s-1" });
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const row = rowsOf("To send")[2] as HTMLElement;
+  await userEvent.click(within(row).getByRole("button", { name: /^View diff/ }));
+  await within(row).findByText("hosts/db.toml");
+  within(row)
+    .getByRole("button", { name: /^Hide diff/ })
+    .focus();
+  await userEvent.keyboard("{Escape}");
+  expect(useUi.getState().active).toBe("s-1");
+});
+
+it("an_unreadable_time_shows_no_time", async () => {
+  vi.mocked(commands.readyToSend).mockResolvedValue([{ ...(outgoing[0] as OutgoingDto), time: null }]);
+  show([personal, vault({ ready_to_send: 1 })], "t1");
+  const row = await screen.findByText("You changed the password of prod-db");
+  const li = row.closest("li") as HTMLElement;
+  expect(li).toHaveTextContent("Sealed value changed");
+  expect(li.textContent).not.toMatch(/1970|Jan 1|· $/);
+});
+
+it("nothing_waiting_names_the_last_teammate_never_you", async () => {
+  const mineDone = change("1".repeat(40), "infra/web · added", NOW - 60, {
+    kind: "verified",
+    who: "Sam · desk",
+    mine: true,
+  });
+  const theirs = change("2".repeat(40), "infra/db · tags", NOW - 3600, { kind: "verified", who: "Priya · laptop" });
+  vi.mocked(commands.listChanges).mockResolvedValue(changesDto([mineDone, theirs]));
+  show([personal, vault()], "t1");
+  expect(await screen.findByText(/The last change from the team arrived .*, from Priya\./)).toBeInTheDocument();
+  expect(screen.queryByText(/from Sam/)).toBeNull();
+});
+
+it("one_refused_change_reads_in_the_singular", () => {
+  show([personal, vault({ state: { type: "LocalChangesRefused", count: 1, reason: "no write access" } })], "t1");
+  expect(screen.getByRole("region", { name: "Sync problem" })).toHaveTextContent("1 of your changes wasn't accepted.");
 });
 
 it("escape_in_a_confirm_or_menu_stays_on_the_page", async () => {

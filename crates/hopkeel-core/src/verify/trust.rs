@@ -138,6 +138,61 @@ pub fn accept(trust: &mut TrustState, id: &ChangeId) {
     trust.accepted.insert(id.clone());
 }
 
+/// `target` and the changes not trusted here that it builds on, oldest first, as judged against
+/// `tip` (the last fetch). `NotFound` when `target` isn't waiting for review there.
+fn waiting_up_to(
+    store: &dyn VaultStore,
+    trust: &TrustState,
+    tip: &ChangeId,
+    target: &ChangeId,
+) -> Result<Vec<ChangeId>> {
+    let a = advance(store, &mut trust.clone(), tip)?;
+    if a.rewritten || !a.unverified.iter().any(|(c, _)| c == target) {
+        return Err(CoreError::NotFound(
+            "that change isn't waiting for review".into(),
+        ));
+    }
+    let mut out = Vec::new();
+    for (c, _) in a.unverified {
+        if &c == target || store.is_ancestor(&c, target)? {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// Accept up to `target` (Sync center): `target` and every change it builds on that is still not
+/// trusted, in one step, so nothing is ever accepted out of order. Returns them, oldest first.
+/// Those that become trusted through an accepted parent are accepted all the same (harmless).
+pub fn accept_up_to(
+    store: &dyn VaultStore,
+    trust: &mut TrustState,
+    tip: &ChangeId,
+    target: &ChangeId,
+) -> Result<Vec<ChangeId>> {
+    let ids = waiting_up_to(store, trust, tip, target)?;
+    for c in &ids {
+        accept(trust, c);
+    }
+    Ok(ids)
+}
+
+/// Accept `target` alone, refused while a change it builds on still waits for review.
+pub fn accept_one(
+    store: &dyn VaultStore,
+    trust: &mut TrustState,
+    tip: &ChangeId,
+    target: &ChangeId,
+) -> Result<()> {
+    if waiting_up_to(store, trust, tip, target)?.len() > 1 {
+        return Err(CoreError::Forbidden(
+            "Accept the earlier changes first.".into(),
+        ));
+    }
+    accept(trust, target);
+    Ok(())
+}
+
 /// One `advance` pass: the trusted set over `range(trusted_head, tip)`.
 struct Walk<'a> {
     store: &'a dyn VaultStore,

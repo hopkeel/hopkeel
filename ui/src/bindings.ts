@@ -251,6 +251,8 @@ export const commands = {
 	listChanges: (vaultId: string, showIgnored: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ChangesDto>("list_changes", { vaultId, showIgnored }, options),
 	changeDiff: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ChangeDiffDto>("change_diff", { vaultId, changeId }, options),
 	acceptChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("accept_change", { vaultId, changeId }, options),
+	/**  Accept up to here (Sync center): the change and every earlier one still waiting, in order. */
+	acceptUpTo: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("accept_up_to", { vaultId, changeId }, options),
 	/**  Returns the endorse change's short id, for display (ids stay opaque to the webview). */
 	endorseChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("endorse_change", { vaultId, changeId }, options),
 	keepIgnoring: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("keep_ignoring", { vaultId, changeId }, options),
@@ -537,6 +539,8 @@ export type ChangeDto = {
 	too_large: boolean,
 	/**  Hidden by Keep ignoring (listed only when asked to show ignored changes). */
 	ignored: boolean,
+	/**  Signed by one of this person's own devices (the Sync center never names you as "the team"). */
+	mine?: boolean,
 };
 
 export type ChangeKind = "verified" | "unverified" | "accepted" | 
@@ -1437,8 +1441,8 @@ export type OutgoingDto = {
 	text: string,
 	/**  Its files in words, when the text doesn't say it all ("port 22 → 2222 · tags + #db"). */
 	detail: string | null,
-	/**  When it was saved on this device, unix seconds. */
-	time: number,
+	/**  When it was saved on this device, unix seconds; None when it can't be read (no made-up time). */
+	time: number | null,
 };
 
 export type PairingApprovedDto = {
@@ -2201,6 +2205,13 @@ export type VaultSummaryDto = {
 	role: VaultRole,
 	state: SyncStateDto,
 	unverified: number,
+	/**
+	 *  Of those, the ones Keep ignoring hides on this device (they need no one's attention).
+	 *  Left out when none.
+	 */
+	ignored?: number,
+	/**  "Ask before sending changes" is on here: every change waits to be sent (owner R2). */
+	ask_before_sending?: boolean,
 	conflicts: number,
 	/**  Not a member at the trusted head, or a newer format: edits are refused. */
 	read_only: boolean,

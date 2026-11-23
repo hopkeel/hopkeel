@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { commands, type ChangeDto, type ChangesDto, type VaultSummaryDto } from "../../../bindings";
 import { ItemMenu, useItemMenu } from "../../../app/ItemMenu";
 import { errText } from "../../../state/hosts";
-import { acceptChain, blockedWhy, menuOf, useChangesRev, useOutcome } from "../changes/actions";
+import { acceptUpTo, menuOf, useChangesRev, useOutcome } from "../changes/actions";
 import { useNow } from "../sync";
 import { Rail, reachLabel, useReach } from "./chain";
 import { useInlineDiff } from "./InlineDiff";
@@ -12,7 +12,7 @@ const DIFF_LABELS = ["Trusted", "Incoming"] as const;
 
 /** Why `c` can't be accepted (a file too large for a vault, a blocked fetch), or null. */
 const cantAccept = (c: ChangeDto) =>
-  c.too_large || !c.can_accept ? (c.accept_reason ?? "This change can't be accepted") : blockedWhy(c, "accept");
+  c.too_large || !c.can_accept ? (c.accept_reason ?? "This change can't be accepted.") : c.accept_reason;
 const signer = (c: ChangeDto) => (c.who ? `signed by ${c.who}` : (c.reason ?? "not signed by a member"));
 
 function Row({
@@ -31,7 +31,7 @@ function Row({
   i: number;
   count: number;
   now: number;
-  /** Why accepting up to here can't run: this row or one above it can't be accepted. */
+  /** The id of the visible reason accepting up to here can't run (this row or one above it can't be accepted). */
   stop: string | null;
   reach: ReturnType<typeof useReach>;
   menu: ReturnType<typeof useItemMenu>;
@@ -43,12 +43,12 @@ function Row({
   const more = c.summary.length > 1 ? ` and ${c.summary.length - 1} more` : "";
   // Ignored changes stay in the chain: accepting past one without seeing it would accept out of order.
   const detail = `${stamp(c.time, now)} · ${signer(c)}${c.ignored ? " · Ignored on this device" : ""}`;
-  // Accept is a button on the row, in order only: the menu keeps the other actions, never an out-of-order accept.
-  const items = menuOf(vaultId, c, diff.toggle, () => {}).filter((m) => m.id !== "accept" && m.id !== "view");
+  // Accept is a button on the row, in order only: the menu keeps the other actions (it is the review already).
+  const items = menuOf(vaultId, c, diff.toggle, () => {}).filter((m) => m.id !== "review" && m.id !== "view");
   return (
     <li className="sc-row" data-lit={reach.lit(i)} aria-label={`${i + 1}. ${title}${more}, ${detail}`}>
       <div className="sc-line">
-        <Rail n={i + 1} first={i === 0} last={i === count - 1} />
+        <Rail n={i + 1} first={i === 0} last={i === count - 1} line={reach.line(i)} />
         <span className="sc-text">
           <b>{title}</b>
           <span>
@@ -70,7 +70,7 @@ function Row({
             type="button"
             className="link-btn sc-go"
             aria-label={i ? `Accept ${c.short} and the ${changes(i)} before it` : `Accept ${c.short}`}
-            title={stop ?? undefined}
+            aria-describedby={stop ?? undefined}
             disabled={busy || stop !== null}
             onClick={onAccept}
             {...reach.handlers(i, "up")}
@@ -86,7 +86,7 @@ function Row({
 }
 
 /** Came in: unverified incoming changes, oldest first on the numbered line. Accepting goes from the top: "Accept up to
- * here" accepts every change above it too, one by one in order, and stops at the first that fails. */
+ * here" has core accept that change and every earlier one still waiting, in one step. */
 export function CameIn({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const rev = useChangesRev((s) => s.rev);
   const busy = useChangesRev((s) => s.busy !== null);
@@ -112,10 +112,13 @@ export function CameIn({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   }, [vault.id, key]);
   // The backend lists newest first; the chain reads oldest first.
   const rows = (data?.changes ?? []).filter((c) => c.kind === "unverified").reverse();
-  const lastIn = data?.changes.find((c) => c.kind !== "unverified" && c.who);
-  // The first row that can't be accepted stops every "up to here" at or below it.
-  const stops = rows.map(cantAccept);
-  const stopAt = (i: number) => stops.slice(0, i + 1).find((s) => s !== null) ?? null;
+  // The newest trusted change a teammate made: never you (review M3).
+  const lastIn = data?.changes.find((c) => c.kind !== "unverified" && c.who && !c.mine);
+  // The first row that can't be accepted stops every "up to here" at or below it; why is visible text (P88, I4).
+  const k = rows.findIndex((c) => cantAccept(c) !== null);
+  const stopWhy = k >= 0 ? `Change ${k + 1} can't be accepted: ${cantAccept(rows[k] as ChangeDto)}` : null;
+  const stopAt = (i: number) => (k >= 0 && i >= k ? `${why}-stop` : null);
+  const newest = rows[rows.length - 1];
   return (
     <section className="sc-sec" aria-labelledby={`${why}-h`}>
       <div className="sc-sech">
@@ -126,9 +129,9 @@ export function CameIn({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
               type="button"
               className="btn btn-sm btn-primary"
               aria-label={`Accept all ${changes(rows.length)}`}
-              title={stopAt(rows.length - 1) ?? undefined}
+              aria-describedby={stopAt(rows.length - 1) ?? undefined}
               disabled={busy || stopAt(rows.length - 1) !== null}
-              onClick={() => void acceptChain(vault.id, rows)}
+              onClick={() => newest && void acceptUpTo(vault.id, newest)}
             >
               Accept all
             </button>
@@ -140,19 +143,26 @@ export function CameIn({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
             accept from the top down.
           </p>
         )}
-      </div>
-      <p role="status" className="sc-ok">
-        {status}
-      </p>
-      {(err ?? (data ? null : loadErr)) && (
-        <p role="alert" className="err">
-          {err ?? loadErr}
+        {stopWhy && (
+          <p className="sc-hint" id={`${why}-stop`}>
+            {stopWhy}
+          </p>
+        )}
+        {/* In the sticky row, so it shows wherever the list is scrolled (review M5). */}
+        <p role="status" className="sc-ok">
+          {status}
         </p>
-      )}
+        {(err ?? (data ? null : loadErr)) && (
+          <p role="alert" className="err">
+            {err ?? loadErr}
+          </p>
+        )}
+      </div>
       {data && rows.length === 0 && (
         <p className="sc-hint">
           Nothing waiting.
-          {lastIn && ` The last change arrived ${stamp(lastIn.time, now)}, from ${lastIn.who?.split(" · ")[0]}.`}
+          {lastIn &&
+            ` The last change from the team arrived ${stamp(lastIn.time, now)}, from ${lastIn.who?.split(" · ")[0]}.`}
         </p>
       )}
       {rows.length > 0 && (
@@ -168,7 +178,7 @@ export function CameIn({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
               stop={stopAt(i)}
               reach={reach}
               menu={menu}
-              onAccept={() => void acceptChain(vault.id, rows.slice(0, i + 1))}
+              onAccept={() => void acceptUpTo(vault.id, c)}
             />
           ))}
         </ul>

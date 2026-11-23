@@ -136,6 +136,7 @@ const COMMANDS: &[&str] = &[
     "list_changes",
     "change_diff",
     "accept_change",
+    "accept_up_to",
     "endorse_change",
     "keep_ignoring",
     "list_conflicts",

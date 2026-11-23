@@ -3,6 +3,7 @@ import { commands, type ChangeDto } from "../../../bindings";
 import { copyText } from "../../../app/clipboard";
 import type { MenuItem } from "../../../app/ItemMenu";
 import { errText } from "../../../state/hosts";
+import { openSyncCenter } from "../center/store";
 
 /** Bumped after an action here: the list and an open diff reload. A round's new state reloads them too. `status` is
  * the last action's outcome, announced in the page's status region (A-05), and `err` its failure; both belong to
@@ -23,24 +24,26 @@ export const useOutcome = (vaultId: string) => {
   return mine ? { err, status } : { err: null, status: null };
 };
 
-export type Act = "ignore" | "accept" | "endorse";
+/** "review": accepting happens in the Sync center, in order (round 1, I2); the card and the diff page link there. */
+export type Act = "ignore" | "review" | "endorse";
 
-const DONE: Record<Act, (c: ChangeDto, result: string | null) => string> = {
+const DONE: Record<Exclude<Act, "review">, (c: ChangeDto, result: string | null) => string> = {
   ignore: (c) => `${c.short} is hidden until a newer change arrives.`,
-  accept: (c) => `${c.short} is accepted for you only. Nothing new is signed or sent.`,
   endorse: (c, e) => `${c.short} is endorsed${e ? ` (${e})` : ""}. It reaches the team at the next sync.`,
 };
 
 /** Runs one action on change `c` of vault `vaultId`; one at a time. Its outcome (with the endorse's short id, from the backend) or error is
- * kept for the page to announce. Resolves true when it went through. */
+ * kept for the page to announce. Resolves true when it went through. Review opens the Sync center at the vault. */
 export async function act(vaultId: string, c: ChangeDto, a: Act): Promise<boolean> {
+  if (a === "review") {
+    openSyncCenter(vaultId);
+    return false;
+  }
   if (useChangesRev.getState().busy) return false;
   useChangesRev.setState({ busy: c.id, vault: vaultId, err: null, status: null });
   try {
-    let result: string | null = null;
-    if (a === "ignore") await commands.keepIgnoring(vaultId, c.id);
-    else if (a === "accept") await commands.acceptChange(vaultId, c.id);
-    else result = await commands.endorseChange(vaultId, c.id);
+    const result =
+      a === "ignore" ? (await commands.keepIgnoring(vaultId, c.id), null) : await commands.endorseChange(vaultId, c.id);
     useChangesRev.setState({ status: DONE[a](c, result) });
     return true;
   } catch (e) {
@@ -51,55 +54,46 @@ export async function act(vaultId: string, c: ChangeDto, a: Act): Promise<boolea
   }
 }
 
-/** "Accept up to here" (Sync center): accepts `chain` (oldest first) one change at a time, in order, and stops at the
- * first that fails, so nothing is ever accepted out of order. Core accepts per change; the vault stays busy for the
- * whole chain. Resolves how many went through. */
-export async function acceptChain(vaultId: string, chain: readonly ChangeDto[]): Promise<number> {
-  const first = chain[0];
-  if (!first || useChangesRev.getState().busy) return 0;
-  useChangesRev.setState({ busy: first.id, vault: vaultId, err: null, status: null });
-  let done = 0;
+/** "Accept up to here" (Sync center): core accepts `c` and every earlier change still waiting, in order, in one step
+ * (a change its parent's acceptance made trusted never stops it). The vault stays busy meanwhile. */
+export async function acceptUpTo(vaultId: string, c: ChangeDto): Promise<boolean> {
+  if (useChangesRev.getState().busy) return false;
+  useChangesRev.setState({ busy: c.id, vault: vaultId, err: null, status: null });
   try {
-    for (const c of chain) {
-      await commands.acceptChange(vaultId, c.id);
-      done += 1;
-    }
-    const n = `${done} ${done === 1 ? "change" : "changes"}`;
-    useChangesRev.setState({ status: `${n} accepted for you only. Nothing new is signed or sent.` });
+    const n = await commands.acceptUpTo(vaultId, c.id);
+    useChangesRev.setState({
+      status: `${n} ${n === 1 ? "change" : "changes"} accepted for you only. Nothing new is signed or sent.`,
+    });
+    return true;
   } catch (e) {
-    const stuck = chain[done]?.short ?? "";
-    useChangesRev.setState({ err: `Accepted ${done} of ${chain.length}. ${stuck} wasn't accepted: ${errText(e)}` });
+    useChangesRev.setState({ err: `Nothing was accepted: ${errText(e)}` });
+    return false;
   } finally {
     useChangesRev.setState((s) => ({ rev: s.rev + 1, busy: null }));
   }
-  return done;
 }
 
-/** The card's actions in the card's order (M3-R17): Keep ignoring, Accept for me only, Endorse for the team. A change
+/** The card's actions in the card's order (M3-R17): Keep ignoring, Review in Sync center, Endorse for the team. A change
  * too large for a vault can only be ignored; an accepted one can still be endorsed; a verified or already endorsed one
  * has none. */
 export const actionsOf = (c: ChangeDto): Act[] =>
   c.too_large
     ? ["ignore"]
     : c.kind === "unverified"
-      ? ["ignore", "accept", "endorse"]
+      ? ["ignore", "review", "endorse"]
       : c.kind === "accepted"
         ? ["endorse"]
         : [];
 
 export const ACT_LABEL: Record<Act, string> = {
   ignore: "Keep ignoring",
-  accept: "Accept for me only",
+  review: "Review in Sync center",
   endorse: "Endorse for the team",
 };
 
 /** Why an action is greyed (P88), or null when it can run. */
 export const blockedWhy = (c: ChangeDto, a: Act): string | null =>
-  a === "endorse" && !c.can_endorse
-    ? (c.endorse_reason ?? "You can't endorse this change")
-    : a === "accept" && c.accept_reason
-      ? c.accept_reason
-      : null;
+  a === "endorse" && !c.can_endorse ? (c.endorse_reason ?? "You can't endorse this change") : null;
 
 /** The ⋯ and right-click menu: View diff, Copy commit id, then the card's actions in its order. */
 export function menuOf(vaultId: string, c: ChangeDto, view: () => void, acted: (a: Act) => void): MenuItem[] {

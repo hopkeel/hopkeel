@@ -126,14 +126,10 @@ export function VaultView({ v, heading }: Readonly<{ v: VaultSummaryDto; heading
         )}
       </div>
       <ProblemBlock v={v} onDiscard={() => setAsk(true)} />
-      {team ? (
-        <>
-          <ToSend vault={v} />
-          <CameIn vault={v} />
-        </>
-      ) : (
-        <p className="sc-hint">Changes in {v.name} go out on their own: nothing here waits to be sent or reviewed.</p>
-      )}
+      {/* Without a server, the header's "This vault lives on this computer." says it all. */}
+      {team ? <ToSend vault={v} /> : v.remote && <p className="sc-hint">Changes in {v.name} go out on their own.</p>}
+      {/* A personal vault with a server is reviewed too: someone with write access could push to it (review I5). */}
+      {(team || v.remote) && <CameIn vault={v} />}
       <Conflicts v={v} />
       <UnfinishedMoves vaultId={v.id} />
       {ask && v.state.type === "LocalChangesRefused" && (
