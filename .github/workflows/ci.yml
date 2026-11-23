@@ -71,6 +71,48 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
       - run: cargo install cargo-audit --locked && cargo audit
 
+  # Known supply-chain compromises in the UI's npm packages: Bumblebee reads ui/bun.lock (it never runs a package
+  # manager) and matches it against Perplexity's maintained catalogs of compromised releases. The binary is pinned
+  # by version and SHA-256; the catalogs are data and come from the project's main branch so new campaigns count.
+  # Cargo.lock is not in its coverage: cargo-deny and cargo-audit above cover the Rust side.
+  exposure:
+    runs-on: ubuntu-latest
+    env:
+      BUMBLEBEE_VERSION: 0.1.2
+      BUMBLEBEE_SHA256: 53b080cf3ddb692b0c4e5492ef4785b4c54daf1624fcd0fcba3958116a0be8d9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Bumblebee (pinned)
+        run: |
+          tgz="bumblebee_${BUMBLEBEE_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" \
+            "https://github.com/perplexityai/bumblebee/releases/download/v${BUMBLEBEE_VERSION}/$tgz"
+          echo "$BUMBLEBEE_SHA256  $RUNNER_TEMP/$tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP" bumblebee
+          "$RUNNER_TEMP/bumblebee" selftest
+      - name: Fetch exposure catalogs
+        run: |
+          mkdir -p "$RUNNER_TEMP/catalogs"
+          curl -fsSL https://codeload.github.com/perplexityai/bumblebee/tar.gz/refs/heads/main |
+            tar -xz -C "$RUNNER_TEMP/catalogs" --strip-components=2 --wildcards '*/threat_intel/*.json'
+          ls "$RUNNER_TEMP/catalogs"
+          [ -n "$(ls "$RUNNER_TEMP/catalogs")" ] || { echo "::error::no catalogs fetched"; exit 1; }
+      - name: Scan lockfiles against the catalogs
+        run: |
+          "$RUNNER_TEMP/bumblebee" scan --profile project --root "$GITHUB_WORKSPACE" \
+            --exposure-catalog "$RUNNER_TEMP/catalogs" --findings-only --max-duration 5m > findings.ndjson
+          jq -c 'select(.record_type == "scan_summary")' findings.ndjson
+          if jq -e -s 'any(.[]; .record_type == "finding")' findings.ndjson > /dev/null; then
+            # Catalog text is third-party data: strip line breaks so it can't start a workflow command.
+            jq -r 'select(.record_type == "finding") |
+              "::error file=\(.source_file)::\(.package_name)@\(.version) matches \(.catalog_id) (\(.catalog_name))"
+              | gsub("[\r\n]"; " ")' findings.ndjson
+            exit 1
+          fi
+          echo "No known-compromised packages."
+
   integration:
     runs-on: ubuntu-latest
     steps:
