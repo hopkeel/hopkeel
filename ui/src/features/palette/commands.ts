@@ -20,7 +20,7 @@ import { browseFiles } from "../files/register";
 import { FILES_VIEW } from "../files/useSftp";
 import { termActions, type TermActions } from "../terminal/termActions";
 import { openSyncCenter } from "../vaults/center/store";
-import { needs } from "../vaults/center/words";
+import { changes } from "../vaults/center/words";
 import { runSyncNow, setPaused } from "../vaults/sync";
 import { canSync } from "../vaults/vaultActions";
 
@@ -244,8 +244,14 @@ registerCommand({
   title: "Open sync center",
   keywords: ["sync", "send", "review", "changes", "vaults", "ready to send"],
   note: () => {
-    const n = useHosts.getState().vaults.reduce((sum, v) => sum + needs(v), 0);
-    return n ? `${n} ${n === 1 ? "change needs" : "changes need"} you` : "Nothing waits for you";
+    const parts = useHosts
+      .getState()
+      .vaults.flatMap((v) => [
+        v.ready_to_send ? `${changes(v.ready_to_send)} to send in ${v.name}` : "",
+        v.unverified ? `${changes(v.unverified)} to review in ${v.name}` : "",
+      ])
+      .filter(Boolean);
+    return parts.length ? parts.join(", ") : "Nothing waits for you";
   },
   run: () => openSyncCenter(),
 });

@@ -41,7 +41,8 @@ function Row({
   const diff = useInlineDiff(vaultId, c.id, DIFF_LABELS);
   const title = c.summary[0] ?? `Change ${c.short}`;
   const more = c.summary.length > 1 ? ` and ${c.summary.length - 1} more` : "";
-  const detail = `${stamp(c.time, now)} · ${signer(c)}`;
+  // Ignored changes stay in the chain: accepting past one without seeing it would accept out of order.
+  const detail = `${stamp(c.time, now)} · ${signer(c)}${c.ignored ? " · Ignored on this device" : ""}`;
   // Accept is a button on the row, in order only: the menu keeps the other actions, never an out-of-order accept.
   const items = menuOf(vaultId, c, diff.toggle, () => {}).filter((m) => m.id !== "accept" && m.id !== "view");
   return (
@@ -100,7 +101,7 @@ export function CameIn({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const key = `${rev}:${JSON.stringify(vault.state)}:${vault.unverified}`;
   useEffect(() => {
     let live = true;
-    commands.listChanges(vault.id, false).then(
+    commands.listChanges(vault.id, true).then(
       (d) => live && (setData(d), setLoadErr(null)),
       (e: unknown) => live && setLoadErr(errText(e)),
     );

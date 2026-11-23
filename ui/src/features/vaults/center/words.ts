@@ -19,12 +19,16 @@ export const needs = (v: VaultSummaryDto) => v.ready_to_send + v.unverified;
 
 /** The one action a vault needs on All vaults, or null when it is fine. "open": its page in the Sync center. */
 export type VaultAct = { to: "open" | "resolve" | "settings"; label: string };
+/** A push the server refused for who is asking (a token, a sign-in), not for what was sent. */
+const AUTH = /sign[- ]?in|auth|denied|token|credential|permission|\b40[13]\b/i;
+const pushAuth = (v: VaultSummaryDto) => v.state.type === "PushFailed" && AUTH.test(v.state.reason);
 export function actionOf(v: VaultSummaryDto): VaultAct | null {
   const s = v.state.type;
   if (s === "Conflicts") return { to: "resolve", label: "Resolve…" };
-  if (s === "PushFailed" || v.helper_sign_in) return { to: "settings", label: "Open vault settings…" };
-  if (s === "WaitingForReview" || s === "HistoryRewritten" || s === "LocalChangesRefused" || v.unverified > 0)
+  if (pushAuth(v) || v.helper_sign_in) return { to: "settings", label: "Open vault settings…" };
+  if (s === "WaitingForReview" || s === "HistoryRewritten" || s === "LocalChangesRefused" || s === "PushFailed")
     return { to: "open", label: "Review" };
+  if (v.unverified > 0) return { to: "open", label: "Review" };
   if (v.attention?.type === "SignIn") return { to: "open", label: "Review" };
   if (v.ready_to_send > 0) return { to: "open", label: "Review and send" };
   return null;
@@ -75,12 +79,19 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
         details: s.reason,
       };
     case "PushFailed":
-      return {
-        title: sentence(s.reason),
-        safe: `${kept("once the server lets Hopkeel in")} Check the token for ${server} in Vault settings.`,
-        fix: { id: "settings", label: "Open vault settings" },
-        details: s.reason,
-      };
+      return pushAuth(v)
+        ? {
+            title: sentence(s.reason),
+            safe: `${kept("once the server lets Hopkeel in")} Check the token for ${server} in Vault settings.`,
+            fix: { id: "settings", label: "Open vault settings" },
+            details: s.reason,
+          }
+        : {
+            title: sentence(s.reason),
+            safe: `Hopkeel gets and checks the new changes, then sends again on its own. ${kept("then")}`,
+            fix: { id: "sync", label: "Sync now" },
+            details: s.reason,
+          };
     case "Paused":
       return {
         title: "Sync is paused for this vault on this computer.",
