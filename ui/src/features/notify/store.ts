@@ -4,10 +4,14 @@ import type { DeepLink } from "./deepLink";
 /** `icon` makes it icon-only (A-08: Retry, Reconnect), `primary` the filled text button. */
 export type NoticeAction = {
   label: string;
+  /** Accessible name when the label alone is ambiguous in a list ("Show" → "Show prod-db"). */
+  name?: string;
   icon?: "retry" | "play";
   primary?: boolean;
   /** It opens a dialog (a confirm): the panel closes first so the dialog is on top. */
   dialog?: boolean;
+  /** It takes you elsewhere (Show): the panel closes and the entry is read. */
+  leaves?: boolean;
   run: () => void;
 };
 /** One thing the app wants to tell the person. `action`: waits for an answer (pinned, counted, never dismissed);

@@ -44,6 +44,7 @@ import { THEMES, termFrame } from "./themes";
 import { useSession } from "./useSession";
 import { currentTermTheme, useTermTheme } from "./useTermTheme";
 import { IconButton } from "../../app/icons";
+import { useHighlightMarks, useTaskWatch } from "../session/useTermWatch";
 
 /** P123: when the browser refuses a menu or right-click paste, the key that pastes from the keyboard instead. */
 const PASTE_HINT = `Press ${IS_MAC ? "⌘V" : "Ctrl+Shift+V"} to paste`;
@@ -299,6 +300,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   useSession(sessionId, term);
   useLigatures(term, reloadLigatures);
   const themeId = useTermTheme(sessionId, term);
+  useTaskWatch(sessionId, term);
+  useHighlightMarks(term, themeId);
   if (!s) return null;
   // Reconnect clears the session's warnings; start counting again (adjusted during render).
   if (s.warnings.length < seenWarnings) setSeenWarnings(0);

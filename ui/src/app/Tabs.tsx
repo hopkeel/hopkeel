@@ -12,7 +12,8 @@ import { MoreTabs } from "./MoreTabs";
 import { useTabOverflow } from "./tabFit";
 import { useStripMenu } from "./StripMenu";
 import { VaultMenu } from "../features/vaults/VaultMenu";
-import { TabFace, useSessionView, type TabFaceProps } from "./tabView";
+import { TabFace, progressFill, useSessionView, type TabFaceProps } from "./tabView";
+import { MARK_LABEL } from "./sessionMarks";
 import { isPickClick, stripDrop, togglePick } from "../features/split/split";
 import { PickNum, pickHandlers, useSplitFace, type SplitFace } from "../features/split/pickFace";
 import "./app.css";
@@ -242,7 +243,12 @@ function SessionTab({
     <Tab
       {...p}
       {...face}
-      name={[face.name, split.picked && `picked ${split.picked}`, split.lit && "in split view"]
+      name={[
+        face.name,
+        face.done && MARK_LABEL.done.toLowerCase(),
+        split.picked && `picked ${split.picked}`,
+        split.lit && "in split view",
+      ]
         .filter(Boolean)
         .join(", ")}
       split={{ ...split, colour }}
@@ -274,7 +280,8 @@ function Tab({
       data-over={over || undefined}
       // Inactive terminal tabs keep the app's tab style; only the active one takes the terminal's token set.
       data-term-scheme={active && termTheme ? THEMES[termTheme].scheme : undefined}
-      style={termTheme && termFrame(termTheme)}
+      data-prog={face.percent != null ? face.progress : undefined}
+      style={{ ...(termTheme && termFrame(termTheme)), ...progressFill(face.percent) }}
     >
       <button
         role="tab"

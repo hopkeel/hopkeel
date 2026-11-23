@@ -20,6 +20,9 @@ tauri-plugin-deep-link = "=2.6.3"
 # webview permission. Without its deep-link feature: the raw argument is parsed, never a
 # normalised URL (which would fold `a/./b` into `a/b`).
 tauri-plugin-single-instance = "=2.5.5"
+# Desktop notices when a long command finishes and the window is in the background (Task 21). Its init script
+# provides the webview's `Notification`; the webview may notify and read or ask permission, nothing else (TB-04).
+tauri-plugin-notification = "=2.3.3"
 # Copies a sealed env value from Rust (P100), marked secret so clipboard history skips it (P102);
 # no webview clipboard permission is granted. Wayland via data-control, as the Tauri plugin it replaces.
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }

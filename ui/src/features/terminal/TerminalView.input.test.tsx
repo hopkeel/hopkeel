@@ -20,7 +20,7 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     unicode = { activeVersion: "" };
     options: Record<string, unknown> = {};
-    buffer = { active: { type: "normal" } };
+    buffer = { active: { type: "normal" }, onBufferChange: () => ({ dispose() {} }) };
     get modes() {
       return { mouseTrackingMode: term.mouse };
     }
@@ -61,6 +61,14 @@ vi.mock("@xterm/xterm", () => ({
     }
     dispose() {}
     onResize() {
+      return { dispose() {} };
+    }
+    // Task 21's prompt-mark, progress and output watch (session/useTermWatch.ts).
+    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    onWriteParsed() {
+      return { dispose() {} };
+    }
+    onData() {
       return { dispose() {} };
     }
     onTitleChange() {

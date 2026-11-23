@@ -8,8 +8,8 @@ import type { Status } from "./tabInfo";
 
 export const useUnseen = create<{ tabs: readonly string[] }>(() => ({ tabs: [] }));
 
-/** Marks a tab whose session ended cleanly (an exit, not a drop or a failure) while another tab was showing; opening
- * the tab clears it. Returns the unsubscribe (the Shell runs it while unlocked). */
+/** Marks a tab whose session ended cleanly (an exit, not a drop or a failure) while another tab was showing (a long
+ * command finishing out of sight marks it too, finished.ts); opening the tab clears it. Returns the unsubscribe (the Shell runs it while unlocked). */
 export function watchUnseen() {
   const offSessions = useSessions.subscribe((s, prev) => {
     const ended = Object.entries(s.sessions)
@@ -36,7 +36,8 @@ export const MARK_LABEL = { needs: "Needs you", dropped: "Dropped", done: "Finis
 export function rowMark(v: { attention?: boolean; status: Status; dropped: boolean }, unseen: boolean): Mark {
   if (v.attention) return "needs";
   if (v.dropped || v.status === "failed") return "dropped";
-  return unseen && v.status === "closed" ? "done" : null;
+  // Unseen: the session ended cleanly, or a long command finished (Task 21), out of sight.
+  return unseen ? "done" : null;
 }
 export function statusWords(v: { attention?: boolean; status: Status; dropped: boolean }): string {
   if (v.attention) return "needs you";

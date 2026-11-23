@@ -30,6 +30,7 @@ import { vaultScene } from "./vaults";
 import { ownerScene } from "./owner";
 import { deviceScene } from "./devices";
 import { sessionScene } from "./sessions";
+import { taskScene } from "./tasks";
 import { PRE_UNLOCK } from "./devicesIpc";
 
 // A stand-in extension card so the card menu shows its provider line and "Extension settings…" (M2 content).
@@ -60,7 +61,12 @@ const s = useSessions.getState();
 let focus: string | null = null;
 // Task V: the M2 screens (visual/m2.tsx) go first, so their names never fall into an older prefix branch.
 const m2 =
-  sessionScene(scenario) ?? ownerScene(scenario) ?? deviceScene(scenario) ?? vaultScene(scenario) ?? m2Scene(scenario);
+  taskScene(scenario) ??
+  sessionScene(scenario) ??
+  ownerScene(scenario) ??
+  deviceScene(scenario) ??
+  vaultScene(scenario) ??
+  m2Scene(scenario);
 if (m2) focus = m2.focus;
 else if (scenario === "states") {
   // ChromeStates board: connecting, up (active), failed at hop 2, closed.

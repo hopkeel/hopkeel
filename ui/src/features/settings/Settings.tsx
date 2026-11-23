@@ -10,6 +10,7 @@ import { Vaults } from "./Vaults";
 import { Devices } from "./Devices";
 import { Shortcuts } from "./Shortcuts";
 import { TerminalInput } from "./TerminalInput";
+import { Highlighting } from "./Highlighting";
 import { TermThemePicker } from "./TermThemePicker";
 import { TabsSetting } from "./TabsSetting";
 
@@ -194,6 +195,7 @@ function General() {
         </div>
         <TerminalInput />
       </div>
+      <Highlighting />
       <LocalTerminalSettings />
       <Shortcuts />
       <p className="set-foot">

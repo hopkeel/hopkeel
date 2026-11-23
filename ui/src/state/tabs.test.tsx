@@ -203,6 +203,7 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
     groupByVault: false,
     vaultColours: {},
     lastVault: null,
+    finishedNotices: true,
   };
   expect(readSettings()).toEqual(defaults);
   localStorage.setItem(

@@ -10,7 +10,7 @@ vi.mock("@xterm/xterm", () => ({
     unicode = { activeVersion: "" };
     options: Record<string, unknown> = {};
     modes = { bracketedPasteMode: false };
-    buffer = { active: { type: "normal" } };
+    buffer = { active: { type: "normal" }, onBufferChange: () => ({ dispose() {} }) };
     cols = 80;
     rows = 24;
     textarea: HTMLTextAreaElement | undefined;
@@ -41,6 +41,11 @@ vi.mock("@xterm/xterm", () => ({
       return { dispose() {} };
     }
     onResize() {
+      return { dispose() {} };
+    }
+    // Task 21's prompt-mark, progress and output watch (session/useTermWatch.ts).
+    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    onWriteParsed() {
       return { dispose() {} };
     }
     onTitleChange() {
