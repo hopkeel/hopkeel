@@ -1,0 +1,191 @@
+name: release
+# Tag vX.Y.Z-beta.N: a published pre-release with beta.json.
+# Tag vX.Y.Z: a draft release with latest.json, published by the owner after the GUI checklist.
+# Build jobs hold a read-only token; only the `release` job can write to the repository.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      beta: ${{ steps.v.outputs.beta }}
+      wix: ${{ steps.v.outputs.wix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: v
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          scripts/check-version "$TAG"
+          version="${TAG#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-beta\.([0-9]+)$ ]]; then
+            echo "beta=true" >> "$GITHUB_OUTPUT"
+            # WiX accepts numeric versions only: X.Y.Z-beta.N builds its MSI as X.Y.Z.N.
+            echo "wix=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "beta=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 keeps the AppImage and deb on an older glibc, so they run on more distributions.
+          - os: ubuntu-22.04
+            args: ''
+          - os: macos-latest
+            args: --target universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: windows-latest
+            args: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Linux bundling deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust-targets }}
+      # No build cache: release bundles are built from a clean tree.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+        working-directory: ui
+      # Updater artifacts are built and signed only when both halves of the key pair are set: the
+      # TAURI_SIGNING_PRIVATE_KEY secret and the public key in the TAURI_UPDATER_PUBKEY variable
+      # (the CLI refuses updater artifacts without plugins.updater.pubkey). Otherwise the build
+      # skips them and the release gets no updater manifest.
+      - id: cfg
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          BETA: ${{ needs.version.outputs.beta }}
+          WIX: ${{ needs.version.outputs.wix }}
+        run: |
+          cfg='{}'
+          if [ "$HAS_KEY" = true ] && [ -n "$PUBKEY" ]; then
+            cfg=$(jq -c --arg k "$PUBKEY" '.bundle.createUpdaterArtifacts = true | .plugins.updater.pubkey = $k' <<<"$cfg")
+          else
+            echo "::notice::Updater signing key or public key not set: building without updater artifacts."
+          fi
+          if [ "$RUNNER_OS" = Windows ] && [ "$BETA" = true ]; then
+            cfg=$(jq -c --arg v "$WIX" '.bundle.windows.wix.version = $v' <<<"$cfg")
+          fi
+          echo "json=$cfg" >> "$GITHUB_OUTPUT"
+      # No tagName or releaseId: tauri-action only builds; the release job publishes.
+      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS signing and notarization (owner-held, needs a paid certificate):
+          # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # APPLE_ID: ${{ secrets.APPLE_ID }}
+          # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows code signing (owner-held): set bundle.windows.certificateThumbprint or a
+          # signCommand, fed from secrets such as WINDOWS_CERTIFICATE / WINDOWS_CERTIFICATE_PASSWORD.
+        with:
+          projectPath: .
+          # The Tauri CLI is a ui/ dev dependency; its `tauri` script runs it from the repo root.
+          # `--cwd` must follow `run`: before it, bun reads the build's flags as its own.
+          tauriScript: bun run --cwd ui tauri
+          args: ${{ matrix.args }} --config '${{ steps.cfg.outputs.json }}'
+      - name: Collect bundles
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          find target -path '*/release/bundle/*' -type f \( -name '*.AppImage' -o -name '*.deb' \
+            -o -name '*.rpm' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.msi' \
+            -o -name '*-setup.exe' -o -name '*.sig' \) -exec cp {} dist/ \;
+          # The macOS updater bundle carries no version or architecture in its name.
+          for f in dist/Hopkeel.app.tar.gz dist/Hopkeel.app.tar.gz.sig; do
+            if [ -f "$f" ]; then mv "$f" "dist/Hopkeel_${VERSION}_universal${f#dist/Hopkeel}"; fi
+          done
+          ls -l dist
+          [ -n "$(ls dist)" ] || { echo "::error::no bundles found"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundles-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundles-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums and updater manifest
+        env:
+          TAG: ${{ github.ref_name }}
+          BETA: ${{ needs.version.outputs.beta }}
+          REPO: ${{ github.repository }}
+        run: |
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          if [ "$BETA" = true ]; then manifest=beta.json; else manifest=latest.json; fi
+          if compgen -G 'dist/*.sig' > /dev/null; then
+            scripts/updater-manifest "$TAG" dist "$REPO" > "dist/$manifest"
+          else
+            echo "::notice::No signed bundles: no $manifest for this release."
+          fi
+          cat dist/SHA256SUMS
+      # Artifact attestations need a public repo (or GitHub Enterprise Cloud); the repo stays
+      # private until v1.0.0, so this runs from the first public release on.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: dist/*
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          BETA: ${{ needs.version.outputs.beta }}
+        run: |
+          cat > notes.md <<'EOF'
+          macOS and Windows builds are not code-signed yet: macOS Gatekeeper and Windows SmartScreen will warn on first launch. Verify downloads against `SHA256SUMS`.
+          EOF
+          if [ "$BETA" = true ]; then kind=--prerelease; else kind=--draft; fi
+          gh release create "$TAG" dist/* "$kind" --verify-tag --title "Hopkeel $VERSION" \
+            --notes-file notes.md --generate-notes

@@ -1,32 +1,46 @@
 name: ci
-on: [push, pull_request]
+# Pull requests and pushes to main run on Linux only. The full Linux/macOS/Windows matrix runs
+# nightly, on release tags and on demand: on a private repo, macOS minutes cost 10x and Windows 2x.
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Linux WebKitGTK deps
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Node stays: Vite, Vitest and the Tauri CLI run on it; Bun is the package manager.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
@@ -46,21 +60,26 @@ jobs:
       - run: cargo test --workspace
       # `export_bindings` (run above) regenerates the UI bindings; they must be committed.
       - run: git diff --exit-code ui/src/bindings.ts
+      - name: Release scripts self-check
+        if: runner.os == 'Linux'
+        run: scripts/test-release-scripts
 
   supply-chain:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
       - run: cargo install cargo-audit --locked && cargo audit
 
   integration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: scripts/it-up.sh
       - name: SSH integration tests
         if: hashFiles('crates/hopkeel-core/tests/it_ssh.rs') != ''
@@ -76,3 +95,21 @@ jobs:
       - name: Tear down
         if: always()
         run: scripts/it-down.sh
+
+  # Planning and agent files must never be tracked in the public repo. They are still tracked on
+  # the m3 branch of the private working history and are removed from every commit at the
+  # cut-over (filtered history), so this job runs only in hopkeel/hopkeel, where the history is
+  # already filtered. Make it a required check in branch protection after the cut-over.
+  internal-paths:
+    if: github.repository == 'hopkeel/hopkeel'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: No internal paths are tracked
+        run: |
+          tracked=$(git ls-files -- .claude CLAUDE.md docs/programmes docs/superpowers docs/strategy .superpowers .internal .playwright-mcp)
+          if [ -n "$tracked" ]; then
+            echo "::error::Internal paths are tracked; remove them (they belong in hopkeel-internal):"
+            echo "$tracked"
+            exit 1
+          fi

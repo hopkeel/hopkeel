@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Usage: scripts/updater-manifest <tag> <dir> <owner/repo>
+# Prints the Tauri updater manifest (latest.json / beta.json) for the signed bundles in <dir>,
+# with download URLs on the GitHub release <tag>. Exits 2 if <dir> holds no signed bundle.
+set -euo pipefail
+tag="${1:?usage: updater-manifest <tag> <dir> <owner/repo>}"
+dir="${2:?}"
+repo="${3:?}"
+base="https://github.com/$repo/releases/download/$tag"
+
+platforms='{}'
+# add <platform key> <bundle file glob>: the first match that has a .sig next to it.
+add() {
+  local key="$1" f
+  for f in "$dir"/$2; do
+    [[ -f "$f" && -f "$f.sig" ]] || continue
+    platforms=$(jq -c --arg k "$key" --arg u "$base/$(basename "$f")" --rawfile s "$f.sig" \
+      '.[$k] = {signature: ($s | rtrimstr("\n")), url: $u}' <<<"$platforms")
+    return
+  done
+}
+add linux-x86_64 '*.AppImage'
+# One universal bundle serves both Mac architectures.
+add darwin-x86_64 '*.app.tar.gz'
+add darwin-aarch64 '*.app.tar.gz'
+# NSIS updates per user without an admin prompt; the MSI is the fallback.
+add windows-x86_64 '*-setup.exe'
+[[ $(jq -r 'has("windows-x86_64")' <<<"$platforms") == true ]] || add windows-x86_64 '*.msi'
+
+if [[ "$platforms" == '{}' ]]; then
+  echo "updater-manifest: no signed bundles in $dir" >&2
+  exit 2
+fi
+jq -n --arg v "${tag#v}" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson p "$platforms" \
+  --arg n "See https://github.com/$repo/releases/tag/$tag" \
+  '{version: $v, notes: $n, pub_date: $d, platforms: $p}'

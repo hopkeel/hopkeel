@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Self-check for bump-version, check-version (on a scratch copy of the version files) and
+# updater-manifest (on fake bundles).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$here/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+for f in Cargo.lock src-tauri/Cargo.toml src-tauri/tauri.conf.json ui/package.json \
+  crates/hopkeel-core/Cargo.toml crates/hopkeel-git-transport/Cargo.toml; do
+  mkdir -p "$tmp/$(dirname "$f")"
+  cp "$repo/$f" "$tmp/$f"
+done
+export HOPKEEL_ROOT="$tmp"
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+expect_fail() { if "$@" >/dev/null 2>&1; then fail "expected failure: $*"; fi; }
+
+current="$(jq -r .version "$tmp/ui/package.json")"
+"$here/check-version" "v$current" >/dev/null || fail "repo versions disagree with v$current"
+
+"$here/bump-version" 9.8.7-beta.6 >/dev/null || fail "bump to 9.8.7-beta.6"
+"$here/check-version" v9.8.7-beta.6 >/dev/null || fail "check after bump"
+expect_fail "$here/check-version" "v$current"
+expect_fail "$here/check-version" v9.8.7
+
+# Only version lines change: one per manifest, three in Cargo.lock.
+changed=0
+for f in Cargo.lock src-tauri/Cargo.toml src-tauri/tauri.conf.json ui/package.json \
+  crates/hopkeel-core/Cargo.toml crates/hopkeel-git-transport/Cargo.toml; do
+  changed=$((changed + $(diff "$repo/$f" "$tmp/$f" | grep -c '^>' || true)))
+done
+[[ $changed -eq 8 ]] || fail "expected 8 changed lines, got $changed"
+grep -q '^serde_json = "1"$' "$tmp/src-tauri/Cargo.toml" || fail "dependency lines were touched"
+
+"$here/bump-version" "$current" >/dev/null || fail "bump back to $current"
+for f in Cargo.lock src-tauri/Cargo.toml src-tauri/tauri.conf.json ui/package.json; do
+  cmp -s "$repo/$f" "$tmp/$f" || fail "$f not byte-identical after bumping back"
+done
+
+for bad in 1.2.3 v1.2 v1.2.3-rc.1 v01.2.3 v1.2.3-beta v1.2.3-beta.1x; do
+  expect_fail "$here/check-version" "$bad"
+done
+expect_fail "$here/bump-version" 1.2.3-rc.1
+expect_fail "$here/bump-version" 01.2.3
+cmp -s "$repo/ui/package.json" "$tmp/ui/package.json" || fail "a rejected bump edited files"
+
+unset HOPKEEL_ROOT
+
+# updater-manifest: unsigned bundles are skipped, NSIS beats MSI, one Mac bundle fills both keys.
+b="$tmp/bundles"
+mkdir -p "$b"
+touch "$b/Hopkeel_1.0.0_amd64.deb" "$b/Hopkeel_1.0.0_x64_en-US.msi" "$b/Hopkeel_1.0.0_x64-setup.exe" \
+  "$b/Hopkeel_1.0.0_universal.app.tar.gz" "$b/Hopkeel_1.0.0_amd64.AppImage"
+expect_fail "$here/updater-manifest" v1.0.0 "$b" o/r
+for f in Hopkeel_1.0.0_x64_en-US.msi Hopkeel_1.0.0_x64-setup.exe Hopkeel_1.0.0_universal.app.tar.gz; do
+  printf 'sig-%s\n' "$f" >"$b/$f.sig"
+done
+m="$("$here/updater-manifest" v1.0.0 "$b" o/r)"
+jq -e '.version == "1.0.0"
+  and (.platforms | keys) == ["darwin-aarch64", "darwin-x86_64", "windows-x86_64"]
+  and .platforms["windows-x86_64"].url == "https://github.com/o/r/releases/download/v1.0.0/Hopkeel_1.0.0_x64-setup.exe"
+  and .platforms["windows-x86_64"].signature == "sig-Hopkeel_1.0.0_x64-setup.exe"
+  and .platforms["darwin-aarch64"] == .platforms["darwin-x86_64"]' <<<"$m" >/dev/null ||
+  fail "updater manifest: $m"
+
+echo "ok: release scripts"

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Usage: scripts/check-version <tag>      e.g. v0.2.0 or v0.2.0-beta.1
+# Fails unless <tag> is vX.Y.Z or vX.Y.Z-beta.N and every app version in the repo equals it.
+# HOPKEEL_ROOT overrides the repo root (used by scripts/test-release-scripts).
+set -euo pipefail
+root="${HOPKEEL_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+tag="${1:?usage: scripts/check-version <tag>}"
+
+n='(0|[1-9][0-9]*)'
+if [[ ! "$tag" =~ ^v$n\.$n\.$n(-beta\.$n)?$ ]]; then
+  echo "error: '$tag' is not vX.Y.Z or vX.Y.Z-beta.N" >&2
+  exit 1
+fi
+want="${tag#v}"
+
+# The version line of a manifest's [package] table.
+toml_version() { awk '/^\[/{p=($0=="[package]")} p&&/^version = "/{gsub(/^version = "|"$/,""); print; exit}' "$1"; }
+# A workspace package's version in Cargo.lock.
+lock_version() { awk -v n="name = \"$1\"" '$0==n{getline; gsub(/^version = "|"$/,""); print; exit}' "$root/Cargo.lock"; }
+
+# Plain function calls, not an associative array: macOS still ships bash 3.2.
+status=0
+check() {
+  if [[ "$2" != "$want" ]]; then
+    echo "error: $1 has version '$2', tag $tag wants '$want'" >&2
+    status=1
+  fi
+}
+for f in src-tauri/Cargo.toml crates/hopkeel-core/Cargo.toml crates/hopkeel-git-transport/Cargo.toml; do
+  check "$f" "$(toml_version "$root/$f")"
+done
+for f in src-tauri/tauri.conf.json ui/package.json; do
+  check "$f" "$(jq -r .version "$root/$f")"
+done
+for p in hopkeel hopkeel-core hopkeel-git-transport; do
+  check "Cargo.lock ($p)" "$(lock_version "$p")"
+done
+
+if [[ $status -eq 0 ]]; then
+  echo "ok: every app version is $want"
+else
+  echo "Run scripts/bump-version $want and commit before tagging." >&2
+fi
+exit $status

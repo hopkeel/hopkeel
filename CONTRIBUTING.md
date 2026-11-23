@@ -1,0 +1,71 @@
+# Contributing to Hopkeel
+
+Thanks for helping. This page covers setup, what "done" means, the clean-room rule and how
+releases are made.
+
+## Setup
+
+You need Rust (stable; `rust-toolchain.toml` pins the channel), Bun 1.4.4 (the package manager),
+Node 20 or later (Vite, Vitest and the Tauri CLI run on it), `jq` for the release scripts, and
+Docker for the integration tests. On Linux, also install the WebKitGTK 4.1 development packages:
+`libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`, `libayatana-appindicator3-dev` and `librsvg2-dev`.
+
+```sh
+cd ui && bun install --frozen-lockfile
+bun run build          # ui/dist must exist before any cargo build or test
+bun run tauri dev      # run the app
+cargo test --workspace # from the repo root
+```
+
+## Gates
+
+[`docs/engineering/standards.md`](docs/engineering/standards.md) is the engineering standard. It
+holds the numbered rules and the gate commands. A change is done only when every gate passes:
+formatting, Oxlint, the type check, Vitest, the UI build, clippy, the Rust tests, the generated
+bindings check, and, when you touch SSH or sync code, the Docker integration tests. Paste the
+gate output tails into your pull request.
+
+CI runs the same gates on Linux for every pull request. The full Linux, macOS and Windows matrix
+runs nightly and on release tags.
+
+## Clean room
+
+Read [`CLEAN_ROOM.md`](CLEAN_ROOM.md) before you contribute. Hopkeel is developed independently:
+do not decompile, unpack or copy code, assets, strings or designs from any other product. Describe
+features from public behaviour only, and do not name other products in code, comments, issues,
+pull requests or commits.
+
+## Contributor agreement
+
+To be decided (CLA or DCO) before the first outside pull request.
+
+## Pull requests
+
+- Keep each pull request to one change, and say what changes for someone using Hopkeel.
+- Add a line under Unreleased in [`CHANGELOG.md`](CHANGELOG.md) for anything a user would notice.
+- Label it `feature`, `bug`, `change`, `security` or `dependencies`: the release notes are
+  generated from pull request titles, grouped by these labels.
+- Report security problems privately, as described in [`SECURITY.md`](SECURITY.md).
+
+## Releases
+
+Releases are made by the maintainer.
+
+1. Set the version everywhere it lives with `scripts/bump-version X.Y.Z` (or `X.Y.Z-beta.N`). It
+   updates `src-tauri/Cargo.toml`, the `crates/*/Cargo.toml` manifests,
+   `src-tauri/tauri.conf.json`, `ui/package.json` and `Cargo.lock`, then runs
+   `scripts/check-version`. Move the Unreleased notes in `CHANGELOG.md` under the new version,
+   and merge both to `main`.
+2. Tag `main` with `vX.Y.Z-beta.N` for a beta or `vX.Y.Z` for a stable release, and push the tag.
+3. The `release` workflow fails unless the tag matches every app version. It then builds Linux
+   (AppImage, deb, rpm), macOS (universal dmg) and Windows (msi, nsis) bundles and attaches
+   `SHA256SUMS`. When the updater key pair is configured (the `TAURI_SIGNING_PRIVATE_KEY` secret
+   and the `TAURI_UPDATER_PUBKEY` variable), it also signs the updater bundles and writes the
+   updater manifest.
+   - A beta tag publishes a pre-release with `beta.json`.
+   - A stable tag creates a draft release with `latest.json`. The maintainer publishes it after
+     the desktop checklist, and `latest.json` goes live then.
+
+`scripts/test-release-scripts` checks the version and manifest scripts; CI runs it.
+
+macOS and Windows builds are not code-signed yet, and the release notes say so.

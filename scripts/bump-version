@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Usage: scripts/bump-version <version>      e.g. 0.2.0 or 0.2.0-beta.1
+# Sets the app version everywhere it lives, then checks the result with scripts/check-version:
+#   src-tauri/Cargo.toml, crates/*/Cargo.toml, src-tauri/tauri.conf.json, ui/package.json, Cargo.lock.
+# The root Cargo.toml has no [workspace.package] version, so it is left alone.
+# HOPKEEL_ROOT overrides the repo root (used by scripts/test-release-scripts).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="${HOPKEEL_ROOT:-$(cd "$here/.." && pwd)}"
+version="${1:?usage: scripts/bump-version <version>}"
+version="${version#v}"
+
+# Validate before touching anything, with the same pattern as check-version.
+n='(0|[1-9][0-9]*)'
+if [[ ! "$version" =~ ^$n\.$n\.$n(-beta\.$n)?$ ]]; then
+  echo "error: '$version' is not X.Y.Z or X.Y.Z-beta.N" >&2
+  exit 1
+fi
+export V="$version"
+
+# perl rather than sed -i: the same command works with GNU and BSD tools. Each edit replaces the
+# first match only and keeps the file's formatting.
+for f in src-tauri/Cargo.toml crates/hopkeel-core/Cargo.toml crates/hopkeel-git-transport/Cargo.toml; do
+  perl -0pi -e 's/(\[package\]\n(?:[^\[\n][^\n]*\n)*?version = ")[^"]*"/${1}$ENV{V}"/' "$root/$f"
+done
+for f in src-tauri/tauri.conf.json ui/package.json; do
+  # shortcut: the first "version" key is the top-level one in both files; check-version reads
+  # them with jq, so a wrong match fails below.
+  perl -0pi -e 's/("version":\s*")[^"]*"/${1}$ENV{V}"/' "$root/$f"
+done
+# Cargo.lock: the three workspace packages. Same result as `cargo update --workspace`, with no
+# network or full checkout needed.
+perl -0pi -e 's/(\nname = "hopkeel(?:-core|-git-transport)?"\nversion = ")[^"]*"/${1}$ENV{V}"/g' "$root/Cargo.lock"
+
+"$here/check-version" "v$version"
