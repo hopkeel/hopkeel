@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { tracked } from "./busy";
 import {
+  type AdminOnlyProbe,
   commands,
   type HostSummary,
   type IdentitySummary,
@@ -180,10 +181,32 @@ export function useSecretBlock(id: string | null | undefined): string | null {
   return useHosts((s) => secretBlock(s.vaults, id));
 }
 
-/** A host whose own credentials, or its identity's (a key or password), are sealed: moving it, or reaching it from
- * another host, changes who reads them (conservative: the UI doesn't know the readers). */
-export const carriesSecrets = (h: Pick<HostSummary, "holds_secrets" | "auth">) =>
-  h.holds_secrets || h.auth === "key" || h.auth === "password";
+/**
+ * Under the admin-only rule, why core would refuse each of `probes` in vault `id` (null: it wouldn't), judged by core
+ * read-only (re-review N2/N3), so a control is greyed exactly when its edit would be refused. Nothing is asked when
+ * the rule doesn't hold this person back; while an answer is pending nothing is greyed (core still decides on save).
+ */
+export function useAdminOnlyProbes(
+  id: string | null | undefined,
+  probes: readonly AdminOnlyProbe[],
+): (string | null)[] {
+  const held = useSecretBlock(id);
+  const key = held && id ? JSON.stringify(probes) : "";
+  const [got, setGot] = useState<{ key: string; out: (string | null)[] }>({ key: "", out: [] });
+  useEffect(() => {
+    if (!key || !id) return;
+    let live = true;
+    // The key is this hook's own JSON of `probes`.
+    const list = JSON.parse(key) as AdminOnlyProbe[];
+    void Promise.all(list.map((p) => commands.adminOnlyProbe(id, p).catch(() => null))).then((out) => {
+      if (live) setGot({ key, out });
+    });
+    return () => {
+      live = false;
+    };
+  }, [key, id]);
+  return got.key === key && key ? got.out : probes.map(() => null);
+}
 
 /** Why deleting `hosts` is held back: one holds a key or password that deleting it would remove. */
 export function deleteBlock(vaults: readonly VaultSummaryDto[], hosts: readonly HostSummary[]): string | null {

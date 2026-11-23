@@ -5410,6 +5410,27 @@ mod team {
         assert!(o.resealed.is_empty(), "{o:?}");
         let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
         assert!(hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err());
+        // Re-review N4: Marco then adds a device. Priya's pass shares the value with it (only the
+        // changed member key moves), still not with Ana.
+        let phone = dev("marco-phone");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: phone.ks.device(),
+            name: phone.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: phone.ks.age_recipient().to_string(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+        };
+        let _ = marco.sync();
+        marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert!(marco.sync().pushed > 0);
+        let o = priya.sync();
+        assert_eq!(o.resealed.len(), 1, "{o:?}");
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        assert!(hopkeel_core::crypto::secrets::open(&blob, phone.ks.device_identity()).is_ok());
+        assert!(
+            hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err(),
+            "{o:?}"
+        );
     }
 
     /// Test gap: under the rule a member's device re-seals nothing when another member's new

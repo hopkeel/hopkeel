@@ -5,7 +5,7 @@ import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
-import { carriesSecrets, deleteBlock, secretBlock, useHosts } from "../../state/hosts";
+import { deleteBlock, useAdminOnlyProbes, useHosts } from "../../state/hosts";
 import { browseFiles } from "../files/register";
 import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
@@ -210,6 +210,11 @@ export function HostTable(p: Props) {
   const selected = [...sel];
   /** What a row's action covers: the whole selection when the row is in it, else the row alone. */
   const picked = (id: string) => (sel.has(id) ? selected : [id]);
+  // The admin-only rule, judged by core for what the open menu would delete (re-review N3).
+  const menuHost = menu.openFor ? hosts.find((x) => x.id === menu.openFor) : undefined;
+  const delWhy =
+    useAdminOnlyProbes(menuHost?.vault_id, menuHost ? [{ type: "DeleteHosts", ids: picked(menuHost.id) }] : [])[0] ??
+    null;
   // The row is the grid's tab stop when focused there, or when there is no host row to hold it.
   const local = {
     tabIndex: preTab(first),
@@ -245,8 +250,7 @@ export function HostTable(p: Props) {
     tabIndex: i === stop ? 0 : -1,
     "data-cut": p.clip?.isCut({ host: h.id }) || undefined,
     "aria-description": p.clip?.isCut({ host: h.id }) ? CUT_DESC : undefined,
-    // Moving a host whose credentials are sealed would re-seal them: not for a member under the admin-only rule.
-    draggable: !(carriesSecrets(h) && secretBlock(vaults, h.vault_id)),
+    draggable: true,
     onClick: (e: MouseEvent) => onClick(e, i),
     onDoubleClick: (e: MouseEvent) => {
       if (!(e.target instanceof Element && e.target.closest("input, button"))) p.onOpen(h.id);
@@ -355,7 +359,9 @@ export function HostTable(p: Props) {
           deleteBlock(
             vaults,
             hosts.filter((x) => picked(h.id).includes(x.id)),
-          ) ?? undefined,
+          ) ??
+          (menu.openFor === h.id ? delWhy : null) ??
+          undefined,
         onClick: () => p.onDelete(picked(h.id)),
       },
     ];

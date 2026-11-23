@@ -552,6 +552,14 @@ fn own_devices_only(
                         .iter()
                         .any(|d| super::canon_age(&d.age) == a.recovery)
             }));
+    // An existing device keeps its age key: no change in core ever rewrites it (re-review N1).
+    if a.devices.iter().any(|d| {
+        b.devices
+            .iter()
+            .any(|x| x.id == d.id && super::canon_age(&x.age) != super::canon_age(&d.age))
+    }) {
+        return Ok(false);
+    }
     // A device added here holds an age key no one holds now (device or recovery) and no members
     // file listed before (review M4): a peer would otherwise seal to a stranger's or removed key.
     for d in a

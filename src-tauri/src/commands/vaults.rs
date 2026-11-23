@@ -280,6 +280,11 @@ pub struct VaultOverviewDto {
     pub folders: u32,
     pub secrets: u32,
     pub format: String,
+    /// Saved passwords and keys this person reads that this device can't open yet: under the
+    /// admin-only rule an admin's Hopkeel shares them (re-review N4).
+    pub not_shared: u32,
+    /// This device's name, for saying which device they aren't shared with.
+    pub device_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -1589,6 +1594,9 @@ impl AppState {
                 folders: n(folders.len()),
                 secrets,
                 format: v.format_version().to_owned(),
+                // Never fails the overview: a count that can't be made shows nothing.
+                not_shared: v.not_yet_shared(u.keys.device_identity()).unwrap_or(0),
+                device_name: u.keys.device_name().to_owned(),
             })
         })
     }

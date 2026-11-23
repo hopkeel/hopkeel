@@ -52,6 +52,7 @@ vi.mock("../../bindings", () => ({
     listVaults: vi.fn(async () => []),
     firstSecret: vi.fn(async () => null),
     firstSecretDone: vi.fn(async () => null),
+    adminOnlyProbe: vi.fn(async () => null),
   },
 }));
 import { commands, type IdentitySummary, type ProxyForm } from "../../bindings";
@@ -362,9 +363,15 @@ it("a member's secret fields are greyed with the reason when only admins change 
   await vi.waitFor(() => expect(screen.getByLabelText("Proxy password")).toBeEnabled());
 });
 
-it("a member can't move a host holding secrets or point it at an identity with a key, under the rule", async () => {
+it("a member's folder and identity choices are greyed exactly where core would refuse them (probe)", async () => {
   const base = await commands.getHost("h1");
   vi.mocked(commands.getHost).mockResolvedValueOnce({ ...base, vault_id: "t1" });
+  // Core says: the identity "ops" and the folder "staging" would re-seal; nothing else would.
+  vi.mocked(commands.adminOnlyProbe).mockImplementation(async (_v, p) =>
+    p.type === "SaveHost" && (p.identity === "i1" || p.folder.join("/") === "staging")
+      ? "Only admins can add, change or remove keys and passwords in this vault."
+      : null,
+  );
   await open([
     { id: "h1", label: "db-5", vault_id: "t1", holds_secrets: true, auth: null },
     { id: "j1", label: "bastion", vault_id: "t1", holds_secrets: true, auth: null, hostname: "b", port: 22 },
@@ -378,11 +385,23 @@ it("a member can't move a host holding secrets or point it at an identity with a
       { id: "i3", label: "lab", username: "lab", auth_type: "agent", vault_id: "t1" },
     ],
   });
-  const folder = await screen.findByLabelText("Folder");
-  await vi.waitFor(() => expect(folder).toBeDisabled());
-  expect(folder).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
   const pick = within(screen.getByRole("combobox", { name: "Identity for this host" }));
-  expect(pick.getByRole("option", { name: "ops (ops)" })).toBeDisabled();
+  await vi.waitFor(() => expect(pick.getByRole("option", { name: "ops (ops)" })).toBeDisabled());
   expect(pick.getByRole("option", { name: "lab (lab)" })).toBeEnabled();
+  // The folder field takes any name; one core would refuse says why and holds Save.
+  const folder = screen.getByLabelText("Folder");
+  expect(folder).toBeEnabled();
+  await userEvent.clear(folder);
+  await userEvent.type(folder, "staging");
+  await vi.waitFor(() =>
+    expect(folder).toHaveAccessibleDescription(
+      "Only admins can add, change or remove keys and passwords in this vault.",
+    ),
+  );
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await userEvent.clear(folder);
+  await userEvent.type(folder, "prod/replicas");
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+  vi.mocked(commands.adminOnlyProbe).mockImplementation(async () => null);
   useHosts.setState({ vaults: [] });
 });

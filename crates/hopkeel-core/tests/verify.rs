@@ -3018,3 +3018,27 @@ fn own_device_age_key_must_be_unique_and_never_a_removed_one() {
     let a = w.adv(&mut w.trust.clone(), &c3);
     assert!(reason_of(&a, &c3).is_some(), "{a:?}");
 }
+
+/// Re-review N1: an existing device's age key can't be changed to someone else's or a removed
+/// one (no device change in core ever rewrites it).
+#[test]
+fn own_device_age_key_change_is_refused() {
+    let w = W::new();
+    let gone = w.staging.ks.age_recipient().to_string();
+    let mut sm: Member =
+        toml::from_str(std::str::from_utf8(&member_toml(&w.staging, Role::Member)).unwrap())
+            .unwrap();
+    sm.devices.clear();
+    let removed = w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            &member_path(&w.staging),
+            Some(sm.to_toml().unwrap().into_bytes()),
+        )],
+    );
+    let swap = prod_edited(&w, |m| m.devices[0].age = gone);
+    let c = w.change(&w.prod, &removed, &[(&member_path(&w.prod), Some(swap))]);
+    let a = w.adv(&mut w.trust.clone(), &c);
+    assert!(reason_of(&a, &c).is_some(), "{a:?}");
+}

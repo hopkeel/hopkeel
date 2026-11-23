@@ -144,6 +144,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             outbox::first_secret_done,
             outbox::set_send_review,
             outbox::set_admin_only_secrets,
+            outbox::admin_only_probe,
             sync::resume_sync,
             sync::push_my_version,
             sync::discard_local_changes,

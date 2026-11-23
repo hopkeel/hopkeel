@@ -15,7 +15,7 @@ use hopkeel_core::store::{self as history, ChangeId, VaultStore};
 use hopkeel_core::sync::outbox::{self, Scope};
 use hopkeel_core::sync::{SyncState, INCOMING};
 use hopkeel_core::verify::{TeamView, TrustState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
 
@@ -418,6 +418,127 @@ pub async fn set_send_review(
     ask: bool,
 ) -> Result<()> {
     blocking(state.inner(), move |s| s.set_send_review(&vault_id, ask)).await
+}
+
+/// An edit the UI asks about before offering it (re-review N2/N3): would the admin-only rule
+/// refuse it here? Nothing is written.
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(tag = "type")]
+pub enum AdminOnlyProbe {
+    /// A host saved (`host_id` None: a new one) in `folder` with this identity and route.
+    SaveHost {
+        host_id: Option<String>,
+        folder: Vec<String>,
+        identity: Option<String>,
+        no_identity: bool,
+        jump: Option<Vec<String>>,
+    },
+    DeleteHosts {
+        ids: Vec<String>,
+    },
+    MoveFolder {
+        from: Vec<String>,
+        to: Vec<String>,
+    },
+    DeleteFolder {
+        folder: Vec<String>,
+    },
+}
+
+/// The most hosts one probe names (a selection), and the most hops in a route.
+const PROBE_MAX: usize = 10_000;
+
+fn probe_ids(ids: &[String]) -> Result<Vec<EntityId>> {
+    if ids.len() > PROBE_MAX {
+        return Err(AppError::invalid("too many hosts"));
+    }
+    ids.iter().map(|i| parse_id(i)).collect()
+}
+
+impl AppState {
+    /// Why vault `vault_id`'s admin-only rule would refuse `probe` here (the reason shown on the
+    /// greyed control), None when it wouldn't.
+    pub fn admin_only_probe(
+        &self,
+        vault_id: &str,
+        probe: AdminOnlyProbe,
+    ) -> Result<Option<String>> {
+        let vid = parse_id(vault_id)?;
+        let folder = |segs: Vec<String>| FolderPath::new(segs).map_err(AppError::from);
+        self.with(|u| {
+            let v = u.vaults.vault(vid)?;
+            let p = match probe {
+                AdminOnlyProbe::SaveHost {
+                    host_id,
+                    folder: f,
+                    identity,
+                    no_identity,
+                    jump,
+                } => {
+                    let mut host = match host_id.as_deref().map(parse_id).transpose()? {
+                        Some(id) => v
+                            .host(id)
+                            .cloned()
+                            .ok_or_else(|| AppError::not_found("host"))?,
+                        None => new_probe_host(),
+                    };
+                    host.identity = identity.as_deref().map(parse_id).transpose()?;
+                    host.no_identity = no_identity;
+                    host.jump = jump.as_deref().map(probe_ids).transpose()?;
+                    hopkeel_core::vault::Probe::SaveHost {
+                        folder: folder(f)?,
+                        host: Box::new(host),
+                    }
+                }
+                AdminOnlyProbe::DeleteHosts { ids } => {
+                    hopkeel_core::vault::Probe::DeleteHosts(probe_ids(&ids)?)
+                }
+                AdminOnlyProbe::MoveFolder { from, to } => hopkeel_core::vault::Probe::MoveFolder {
+                    from: folder(from)?,
+                    to: folder(to)?,
+                },
+                AdminOnlyProbe::DeleteFolder { folder: f } => {
+                    hopkeel_core::vault::Probe::DeleteFolder(folder(f)?)
+                }
+            };
+            Ok(v.admin_only_probe(&p)?)
+        })
+    }
+}
+
+/// A new host as the editor starts one: no name, no secrets.
+fn new_probe_host() -> hopkeel_core::model::Host {
+    hopkeel_core::model::Host {
+        detect_os: None,
+        agent_forward: None,
+        totp: None,
+        id: EntityId::new(),
+        slug: String::new(),
+        label: "new host".into(),
+        hostname: "new-host".into(),
+        port: None,
+        username: None,
+        identity: None,
+        no_identity: false,
+        proxy: None,
+        no_proxy: false,
+        no_startup_snippet: false,
+        jump: None,
+        env: std::collections::BTreeMap::new(),
+        startup_snippet: None,
+        tags: vec![],
+        terminal: None,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn admin_only_probe(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    probe: AdminOnlyProbe,
+) -> Result<Option<String>> {
+    blocking(state.inner(), move |s| s.admin_only_probe(&vault_id, probe)).await
 }
 
 #[tauri::command]

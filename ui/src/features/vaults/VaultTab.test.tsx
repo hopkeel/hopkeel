@@ -19,6 +19,7 @@ vi.mock("../../bindings", () => ({
     vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
     pushMyVersion: vi.fn(async () => ({ type: "UpToDate" })),
     syncNow: vi.fn(async () => ({ type: "HistoryRewritten" })),
+    setAdminOnlySecrets: vi.fn(async () => null),
   },
 }));
 import { commands } from "../../bindings";
@@ -57,6 +58,8 @@ const overview = (over: Partial<VaultOverviewDto> = {}): VaultOverviewDto => ({
   folders: 3,
   secrets: 42,
   format: "version 1",
+  not_shared: 0,
+  device_name: "laptop",
   ...over,
 });
 const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
@@ -153,6 +156,32 @@ it("settings_member_name_is_read_only_with_reason", async () => {
   expect(screen.getByRole("switch", { name: "Pause sync" })).toBeChecked();
   expect(screen.getAllByText("Paused").length).toBeGreaterThan(0);
   expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
+});
+
+it("overview_says_what_isnt_shared_with_this_device_yet", async () => {
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ not_shared: 3 }));
+  useVaultTab.setState({ tab: { id: "t1", section: "overview" } });
+  render(<VaultTab />);
+  expect(
+    await screen.findByText(
+      "3 saved passwords and keys aren't shared with laptop yet. An admin's Hopkeel shares them automatically the next time it's online.",
+    ),
+  ).toBeInTheDocument();
+});
+
+it("an_admin_sees_the_older_rule_notice_and_updates_it", async () => {
+  vi.mocked(commands.vaultOverview).mockResolvedValue(
+    overview({ summary: summary({ admin_only_secrets: true, admin_only_outdated: true }) }),
+  );
+  useVaultTab.setState({ tab: { id: "t1", section: "overview" } });
+  render(<VaultTab />);
+  expect(
+    await screen.findByText(
+      "This vault uses the older admin-only rule: members can still change and remove saved passwords and keys.",
+    ),
+  ).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Update the rule" }));
+  expect(commands.setAdminOnlySecrets).toHaveBeenCalledWith("t1", true);
 });
 
 it("remove_confirm_names_unsynced_changes_and_removes_locally", async () => {

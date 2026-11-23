@@ -25,6 +25,8 @@ pub use copy::{
 };
 mod members;
 pub use members::{access_area, DeviceChange, DeviceReplacement};
+mod probe;
+pub use probe::Probe;
 mod recovery;
 mod reseal;
 pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVERY};
@@ -704,8 +706,7 @@ impl Vault {
                 None => self.guard.remove(&path),
             };
             if let Err(e) = r {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
             paths.push(path);
         }
@@ -713,8 +714,7 @@ impl Vault {
         let more = match self.reseal_for(&paths) {
             Ok(m) => m,
             Err(e) => {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
         };
         paths.extend(more.iter().cloned());
@@ -1350,8 +1350,7 @@ impl Vault {
         let more = match self.reseal_for(&paths) {
             Ok(more) => more,
             Err(e) => {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
         };
         let mut all = paths.clone();
@@ -1421,16 +1420,14 @@ impl Vault {
         let out = match res {
             Ok(o) => o,
             Err(e) => {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
         };
         // Who may read each secret is settled only now, with every file of the batch written.
         let more = match self.reseal_for(&paths) {
             Ok(more) => more,
             Err(e) => {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
         };
         let mine = paths.clone();
@@ -1902,16 +1899,9 @@ impl Vault {
             |_| msg,
             |v| {
                 v.relocate_folder(&from, &tmp, "rename")?;
-                if let Err(e) = v.relocate_folder(&tmp, &to, "rename") {
-                    // Back to where it was; if that fails too, say where the folder is now.
-                    return Err(match v.relocate_folder(&tmp, &from, "rename") {
-                        Ok(_) => e,
-                        Err(_) => CoreError::Conflict(format!(
-                            "The rename failed part way; the folder is now {}.",
-                            folder_label(&tmp)
-                        )),
-                    });
-                }
+                // A failure here is put back by the batch (both steps' files), so the folder keeps
+                // its old name and the error says the rename failed (re-review N5).
+                v.relocate_folder(&tmp, &to, "rename")?;
                 Ok(v.batch.clone().unwrap_or_default())
             },
         )

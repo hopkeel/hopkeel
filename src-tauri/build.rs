@@ -123,6 +123,7 @@ const COMMANDS: &[&str] = &[
     "first_secret_done",
     "set_send_review",
     "set_admin_only_secrets",
+    "admin_only_probe",
     "resume_sync",
     "push_my_version",
     "discard_local_changes",

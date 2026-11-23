@@ -1125,8 +1125,8 @@ impl Vault {
         match res {
             Ok(written) => Ok((written, summary)),
             Err(e) => {
-                // Every planned path is new: back to HEAD removes them.
-                self.undo(&paths);
+                // Every planned path is new: back to HEAD removes them (the count below looks).
+                let _ = self.undo(&paths);
                 let stuck = paths.iter().filter(|p| self.guard.occupied(p)).count();
                 if stuck == 0 {
                     return Err(e);
@@ -1536,7 +1536,8 @@ impl Vault {
             .cloned()
             .collect();
         let e = self.remove_entries(r, msg).err()?;
-        self.undo(&files);
+        // The sentence below looks at the disk to say what is back.
+        let _ = self.undo(&files);
         let from = self.name().to_owned();
         Some(if present.iter().all(|p| self.guard.occupied(p)) {
             format!("Copied to {to}; the originals are still in {from}: {e}")

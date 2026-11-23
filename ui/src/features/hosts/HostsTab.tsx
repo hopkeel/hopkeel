@@ -3,7 +3,6 @@ import { useShallow } from "zustand/shallow";
 import { commands, type HostSummary, type ViewForm } from "../../bindings";
 import {
   bulk,
-  carriesSecrets,
   createVaultId,
   deleteBlock,
   inVault,
@@ -11,6 +10,7 @@ import {
   mutate,
   personalVaultId,
   teamIds,
+  useAdminOnlyProbes,
   useCreateVault,
   useHosts,
 } from "../../state/hosts";
@@ -348,19 +348,40 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       vaults,
       hosts.filter((h) => ids.includes(h.id)),
     );
+  // The admin-only rule, judged by core for each folder in view (re-review N2/N3): renaming it (any new name loses the
+  // grants its name carries) and deleting it with what it holds.
+  const navFolders = [
+    ...new Set(
+      hosts
+        .filter((h) => inVault(h, curVault, teams))
+        .flatMap((h) => h.folder.map((_, i) => h.folder.slice(0, i + 1).join("/")))
+        .concat((vaults.find((x) => x.id === curVault)?.secret_folders ?? []).map((p) => p.join("/"))),
+    ),
+  ]
+    .filter(Boolean)
+    .sort();
+  const folderAnswers = useAdminOnlyProbes(
+    curVault,
+    navFolders.flatMap((k) => {
+      const at = k.split("/");
+      const to = [...at.slice(0, -1), `${at[at.length - 1]}-renamed`];
+      return [
+        { type: "MoveFolder" as const, from: at, to },
+        { type: "DeleteFolder" as const, folder: at },
+      ];
+    }),
+  );
+  const folderProbe = (folder: string[], v: string | undefined, which: 0 | 1) =>
+    v === curVault ? (folderAnswers[navFolders.indexOf(folder.join("/")) * 2 + which] ?? null) : null;
   const folderBlock = (folder: string[], v?: string) =>
     deleteBlock(
       vaults,
       hosts.filter((h) => inVault(h, v, teams) && within(h.folder, folder)),
     ) ??
     // A folder (or one inside it) whose own settings hold one.
-    (vaults.find((x) => x.id === v)?.secret_folders.some((p) => within(p, folder)) ? secretBlock(vaults, v) : null);
-  // A folder holding a host with credentials (or settings that hold one) moves or renames only with a re-seal.
-  const folderMoveBlock = (folder: string[], v?: string) =>
-    hosts.some((h) => inVault(h, v, teams) && within(h.folder, folder) && carriesSecrets(h)) ||
-    vaults.find((x) => x.id === v)?.secret_folders.some((p) => within(p, folder))
-      ? secretBlock(vaults, v)
-      : null;
+    (vaults.find((x) => x.id === v)?.secret_folders.some((p) => within(p, folder)) ? secretBlock(vaults, v) : null) ??
+    folderProbe(folder, v, 1);
+  const folderMoveBlock = (folder: string[], v?: string) => folderProbe(folder, v, 0);
   const folderActs: Omit<FolderActions, "onRename"> = {
     onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
     onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
@@ -539,7 +560,13 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
           onExport={(ids) => setDlg({ k: "export", ids })}
           onDelete={(ids) => {
-            if (!hostsBlock(ids)) setDlg({ k: "delete", ids });
+            if (hostsBlock(ids)) return;
+            if (!secretBlock(vaults, curVault)) return setDlg({ k: "delete", ids });
+            // Del under the admin-only rule: core says first whether this delete would be refused (N3).
+            void commands.adminOnlyProbe(curVault ?? "", { type: "DeleteHosts", ids }).then(
+              (why) => (why ? setNotice(why) : setDlg({ k: "delete", ids })),
+              () => setDlg({ k: "delete", ids }),
+            );
           }}
         />
         <p className="hint dim small">

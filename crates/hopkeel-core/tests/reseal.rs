@@ -2724,6 +2724,9 @@ fn member_pairs_a_device_without_resealing_under_the_rule() {
     let h = head(&v);
     assert!(!files_of(&v, &h).iter().any(|f| f.starts_with("secrets/")));
     assert_eq!(ch.waiting, 2, "stage-pw and db-admin wait for an admin");
+    // Re-review N4: what the new device can't open yet is counted, never dropped silently.
+    assert_eq!(v.not_yet_shared(phone.ks.device_identity()).unwrap(), 2);
+    assert_eq!(v.not_yet_shared(t.ana.ks.device_identity()).unwrap(), 0);
     assert_eq!(open_as(t.d.path(), stage, phone.ks.device_identity()), None);
     assert_verifies(&v, &t.priya.ks);
 }
@@ -2891,6 +2894,84 @@ fn member_import_adding_a_key_leaves_nothing_behind() {
     assert!(admin_only_words(&e), "{e:?}");
     assert_eq!((head(&v), tree(t.d.path())), (before, files));
     assert!(!v.hosts().any(|(_, h)| h.label == "plain"));
+}
+
+/// Re-review N2/N3: the probe greys exactly what core would refuse a member under the rule.
+#[test]
+fn admin_only_probe_says_exactly_what_core_refuses() {
+    use hopkeel_core::vault::Probe;
+    let mut t = team();
+    let (mut v, _gw) = admin_only_team(&mut t, true);
+    let plain = host("plain", None);
+    v.put_host(&folder(&["prod"]), plain.clone()).unwrap();
+    let db = v.identities().find(|i| i.label == "db-admin").unwrap().id;
+    let web = v.host(t.web.id).unwrap().clone();
+    let words = Some(hopkeel_core::policy::ADMIN_ONLY_SECRETS.to_owned());
+    let probe = |v: &Vault, p: Probe| v.admin_only_probe(&p).unwrap();
+    // Web (db-admin's password) into staging: Ana would read it.
+    assert_eq!(
+        probe(
+            &v,
+            Probe::SaveHost {
+                folder: folder(&["staging"]),
+                host: Box::new(web.clone())
+            }
+        ),
+        words
+    );
+    // A new host using db-admin in prod (its readers already read it): fine; in staging: not.
+    let mut new = host("new", Some(db));
+    assert_eq!(
+        probe(
+            &v,
+            Probe::SaveHost {
+                folder: folder(&["prod"]),
+                host: Box::new(new.clone())
+            }
+        ),
+        None
+    );
+    new.id = EntityId::new();
+    assert_eq!(
+        probe(
+            &v,
+            Probe::SaveHost {
+                folder: folder(&["staging"]),
+                host: Box::new(new)
+            }
+        ),
+        words
+    );
+    // Web is the only host reaching db-admin: deleting it narrows who reads the password.
+    assert_eq!(probe(&v, Probe::DeleteHosts(vec![web.id])), words);
+    assert_eq!(probe(&v, Probe::DeleteHosts(vec![plain.id])), None);
+    // Renaming prod/ takes its readers away from Gw's proxy password.
+    assert_eq!(
+        probe(
+            &v,
+            Probe::MoveFolder {
+                from: folder(&["prod"]),
+                to: folder(&["prod2"])
+            }
+        ),
+        words
+    );
+    // What the probe refuses, core refuses.
+    let e = v.move_host(t.web.id, &folder(&["staging"])).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    let e = v.delete_hosts(&[t.web.id]).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    // An admin, or a personal vault, is never held back.
+    assert_eq!(
+        probe(
+            &t.v,
+            Probe::SaveHost {
+                folder: folder(&["staging"]),
+                host: Box::new(web)
+            }
+        ),
+        None
+    );
 }
 
 #[test]

@@ -2,7 +2,15 @@ import { copyText } from "../../app/clipboard";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { carriesSecrets, errText, mutate, personalVaultId, useHosts, useSecretBlock } from "../../state/hosts";
+import {
+  errText,
+  mutate,
+  personalVaultId,
+  useAdminOnlyProbes,
+  useHosts,
+  useSameVault,
+  useSecretBlock,
+} from "../../state/hosts";
 import { hasNewSecrets, useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { reloadFailed, reloadLanded } from "../../state/ui";
 import {
@@ -129,11 +137,34 @@ export function HostEditor({
   const first = useFirstSecret();
   const secretWhy = useSecretBlock(f?.vault_id);
   const moveWhyId = useId();
-  const carries = useHosts((s) => {
-    const h = s.hosts.find((x) => x.id === hostId);
-    return !!h && carriesSecrets(h);
-  });
-  const moveWhy = carries ? secretWhy : null;
+  // The admin-only rule, judged by core for this form (re-review N2): the folder typed, each other identity and each
+  // jump host that could be added. Only asked when the rule holds this person back.
+  const sameVault = useSameVault(f?.vault_id);
+  const vaultIds = useHosts((s) => s.identities)
+    .filter(sameVault)
+    .map((i) => i.id);
+  const jumpIds = useHosts((s) => s.hosts)
+    .filter((h) => sameVault(h) && h.id !== hostId)
+    .map((h) => h.id);
+  const base = f && {
+    type: "SaveHost" as const,
+    host_id: hostId,
+    folder: splitPath(folderText),
+    identity: f.identity,
+    no_identity: f.no_identity,
+    jump: f.jump,
+  };
+  const probes = base
+    ? [
+        base,
+        ...vaultIds.map((identity) => ({ ...base, identity, no_identity: false })),
+        ...jumpIds.map((j) => ({ ...base, jump: [...(f.jump ?? []), j] })),
+      ]
+    : [];
+  const answers = useAdminOnlyProbes(f?.vault_id, probes);
+  const moveWhy = answers[0] ?? null;
+  const identityWhy = (id: string) => answers[1 + vaultIds.indexOf(id)] ?? null;
+  const jumpWhy = (id: string) => answers[1 + vaultIds.length + jumpIds.indexOf(id)] ?? null;
 
   if (!f)
     return (
@@ -157,13 +188,14 @@ export function HostEditor({
   const inhTerm = nearest(chain, "terminal");
   const inhProxy = inheritedProxy(chain);
 
-  const block = hostId
-    ? null
-    : !f.vault_id
-      ? "Choose a vault"
-      : vaults.find((v) => v.id === f.vault_id)?.read_only
-        ? "This vault is read-only for you"
-        : null;
+  const block =
+    (hostId
+      ? null
+      : !f.vault_id
+        ? "Choose a vault"
+        : vaults.find((v) => v.id === f.vault_id)?.read_only
+          ? "This vault is read-only for you"
+          : null) ?? moveWhy;
 
   async function save() {
     if (!f || block) return;
@@ -263,8 +295,7 @@ export function HostEditor({
             Folder
             <input
               value={folderText}
-              // Moving a host whose credentials are sealed would re-seal them (the admin-only rule).
-              disabled={!!moveWhy}
+              // A folder core would refuse (the admin-only rule) says why; Save waits.
               aria-describedby={moveWhy ? moveWhyId : undefined}
               placeholder="prod/replicas"
               onChange={(e) => setFolderText(e.target.value)}
@@ -307,7 +338,7 @@ export function HostEditor({
           <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
             <IdentitySelect
               vaultId={f.vault_id}
-              secretWhy={secretWhy}
+              held={identityWhy}
               label="Identity for this host"
               inherited={inhIdRow}
               value={identityChoice(f)}
@@ -322,7 +353,7 @@ export function HostEditor({
           value={f.jump}
           inherited={inhJump}
           exclude={f.id}
-          secretWhy={secretWhy}
+          held={jumpWhy}
           dest={{ label: f.label || "new host", address: `${f.hostname || "address"}:${f.port ?? 22}` }}
           onChange={(jump) => set({ jump })}
         >
