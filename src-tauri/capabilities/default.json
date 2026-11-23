@@ -140,6 +140,7 @@
     "allow-first-secret-done",
     "allow-set-send-review",
     "allow-set-admin-only-secrets",
+    "allow-admin-only-probe",
     "allow-resume-sync",
     "allow-push-my-version",
     "allow-discard-local-changes",

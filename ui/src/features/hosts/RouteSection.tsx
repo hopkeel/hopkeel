@@ -25,6 +25,7 @@ export function RouteSection({
   dest,
   onChange,
   children,
+  held,
 }: Readonly<{
   /** This level's own hops; null inherits. */
   value: string[] | null;
@@ -36,6 +37,8 @@ export function RouteSection({
   onChange: (v: string[] | null) => void;
   /** More route settings under the steps (the proxy row). */
   children?: ReactNode;
+  /** Why adding jump host `id` would be refused (the admin-only rule, judged by core), null when it wouldn't. */
+  held?: (id: string) => string | null;
 }>) {
   const headId = useId();
   const sameVault = useSameVault(vaultId);
@@ -160,7 +163,12 @@ export function RouteSection({
           {addable.length ? (
             <ItemMenu
               m={menu}
-              items={addable.map((h) => ({ id: h.id, label: h.label, onClick: () => set([...hops, h.id]) }))}
+              items={addable.map((h) => ({
+                id: h.id,
+                label: h.label,
+                disabled: held?.(h.id) ?? undefined,
+                onClick: () => set([...hops, h.id]),
+              }))}
               label="Add jump host"
               trigger="Add jump host"
               triggerClass="btn btn-sm"

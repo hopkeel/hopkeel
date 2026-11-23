@@ -229,7 +229,38 @@ fn remap_env<'a>(env: impl IntoIterator<Item = &'a mut EnvValue>, f: &impl Fn(&m
     }
 }
 
+/// Which field names a sealed value: under the admin-only rule a value may not move from one role
+/// to another (a password becoming a one-time-code key) any more than it may be dropped.
+pub type SecretRoles = Vec<(&'static str, EntityId)>;
+
+/// `roles` sorted, so two entities compare by what names what.
+fn sorted(mut roles: SecretRoles) -> SecretRoles {
+    roles.sort();
+    roles
+}
+
+/// The roles of a host's or folder's one-time-code key, proxy password and sealed variables.
+fn settings_roles<'a>(
+    totp: Option<&TotpConfig>,
+    proxy: Option<&Proxy>,
+    env: impl Iterator<Item = &'a EnvValue>,
+) -> SecretRoles {
+    sorted(
+        totp.map(|t| ("totp", t.secret))
+            .into_iter()
+            .chain(proxy.and_then(|p| p.password).map(|s| ("proxy", s)))
+            .chain(env.filter_map(EnvValue::sealed_id).map(|s| ("env", s)))
+            .collect(),
+    )
+}
+
 impl Host {
+    /// [`SecretRoles`] of [`Host::secret_ids`].
+    #[must_use]
+    pub fn secret_roles(&self) -> SecretRoles {
+        settings_roles(self.totp.as_ref(), self.proxy.as_ref(), self.env.values())
+    }
+
     /// Every sealed secret this host names: its one-time-code key, proxy password and sealed variables.
     pub fn secret_ids(&self) -> Vec<EntityId> {
         self.totp
@@ -252,6 +283,16 @@ impl Host {
 }
 
 impl FolderSettings {
+    /// [`SecretRoles`] of [`FolderSettings::secret_ids`].
+    #[must_use]
+    pub fn secret_roles(&self) -> SecretRoles {
+        settings_roles(
+            self.totp.as_ref(),
+            self.proxy.as_ref(),
+            self.env.iter().flat_map(|e| e.values()),
+        )
+    }
+
     /// Every sealed secret these settings name: one-time-code key, proxy password, sealed variables.
     pub fn secret_ids(&self) -> Vec<EntityId> {
         self.totp
@@ -475,6 +516,56 @@ pub struct SshKey {
     /// listing keys never decrypts them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub encrypted: bool,
+}
+
+impl Identity {
+    /// [`SecretRoles`] of [`Identity::secret_ids`].
+    #[must_use]
+    pub fn secret_roles(&self) -> SecretRoles {
+        let password = match self.auth {
+            AuthMethod::Password { secret } => Some(("password", secret)),
+            _ => None,
+        };
+        sorted(
+            password
+                .into_iter()
+                .chain(self.totp.as_ref().map(|t| ("totp", t.secret)))
+                .collect(),
+        )
+    }
+
+    /// Every sealed secret this identity names: its password and one-time-code key.
+    #[must_use]
+    pub fn secret_ids(&self) -> Vec<EntityId> {
+        let password = match self.auth {
+            AuthMethod::Password { secret } => Some(secret),
+            _ => None,
+        };
+        password
+            .into_iter()
+            .chain(self.totp.as_ref().map(|t| t.secret))
+            .collect()
+    }
+}
+
+impl SshKey {
+    /// [`SecretRoles`] of [`SshKey::secret_ids`].
+    #[must_use]
+    pub fn secret_roles(&self) -> SecretRoles {
+        sorted(
+            std::iter::once(("secret", self.secret))
+                .chain(self.passphrase.map(|p| ("passphrase", p)))
+                .collect(),
+        )
+    }
+
+    /// Every sealed secret this key names: the private key and its passphrase.
+    #[must_use]
+    pub fn secret_ids(&self) -> Vec<EntityId> {
+        std::iter::once(self.secret)
+            .chain(self.passphrase)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -161,8 +161,15 @@ pub struct VaultSummaryDto {
     pub read_only_reason: Option<ReadOnlyReason>,
     /// This device's changes waiting in Ready to send (owner R2): never pushed until sent.
     pub ready_to_send: u32,
-    /// "Only admins can add keys and passwords" is on (at the trusted head or here).
+    /// "Only admins can add, change or remove keys and passwords" is on (at the trusted head or
+    /// here).
     pub admin_only_secrets: bool,
+    /// Folders whose own settings hold a sealed value: under the admin-only rule a member can't
+    /// delete them.
+    pub secret_folders: Vec<Vec<String>>,
+    /// The rule is on in its v1 form (R2's add-only meaning): admins are offered the update to
+    /// the strict form.
+    pub admin_only_outdated: bool,
     /// Syncs over https through the system git credential helper, which background rounds can't
     /// use: "Sign in to sync" until a token is added.
     pub helper_sign_in: bool,
@@ -273,6 +280,11 @@ pub struct VaultOverviewDto {
     pub folders: u32,
     pub secrets: u32,
     pub format: String,
+    /// Saved passwords and keys this person reads that this device can't open yet: under the
+    /// admin-only rule an admin's Hopkeel shares them (re-review N4).
+    pub not_shared: u32,
+    /// This device's name, for saying which device they aren't shared with.
+    pub device_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -567,6 +579,13 @@ fn summary(
         // Filled in by `list_vaults`, outside the state lock (`outbox::Counts`).
         ready_to_send: 0,
         admin_only_secrets: !personal && v.policy().admin_only_secrets,
+        admin_only_outdated: !personal
+            && v.policy().admin_only_secrets
+            && !v.policy().admin_only_strict,
+        secret_folders: v
+            .folders_holding_secrets()
+            .map(|f| f.segments().to_vec())
+            .collect(),
         helper_sign_in: entry.is_some_and(|e| e.auth == Auth::CredentialHelper),
         replace_remote: personal && replace_pending(v),
         read_only_reason,
@@ -1575,6 +1594,9 @@ impl AppState {
                 folders: n(folders.len()),
                 secrets,
                 format: v.format_version().to_owned(),
+                // Never fails the overview: a count that can't be made shows nothing.
+                not_shared: v.not_yet_shared(u.keys.device_identity()).unwrap_or(0),
+                device_name: u.keys.device_name().to_owned(),
             })
         })
     }

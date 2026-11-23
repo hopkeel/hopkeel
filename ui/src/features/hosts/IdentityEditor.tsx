@@ -9,6 +9,7 @@ import {
   useCreateTarget,
   useHosts,
   useSameVault,
+  useSecretBlock,
 } from "../../state/hosts";
 import { useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { markEditorGone, reloadFailed, reloadLanded, useUi } from "../../state/ui";
@@ -131,7 +132,12 @@ export function IdentityEditor({
   // A key made here goes in the identity's own vault (a new identity's: the captured target; R1-4).
   const keyVault = identityId ? (ownVault ?? null) : cv.id;
   const keyBlock = useBlockFor(keyVault);
-  const block = creating ? keyBlock : null;
+  // The admin-only rule: a member makes no key and sets no password here (a saved key can still be chosen).
+  const secretWhy = useSecretBlock(keyVault);
+  const whyId = useId();
+  const held = secretWhy ? whyId : undefined;
+  const needsSecret = auth === "key" ? keyMode !== "saved" : auth === "password" && !hasPassword;
+  const block = (creating ? keyBlock : null) ?? (needsSecret ? secretWhy : null);
 
   const first = useFirstSecret();
 
@@ -233,7 +239,16 @@ export function IdentityEditor({
           <legend>Sign in with</legend>
           {METHODS.map(([v, name, hint]) => (
             <label key={v} className="method" data-on={auth === v}>
-              <input type="radio" name="auth" value={v} checked={auth === v} onChange={() => setAuth(v)} />
+              <input
+                type="radio"
+                name="auth"
+                value={v}
+                checked={auth === v}
+                // A saved password the rule keeps: no switch to a method that would drop it.
+                disabled={!!held && hasPassword && v !== "password"}
+                aria-describedby={held && hasPassword && v !== "password" ? held : undefined}
+                onChange={() => setAuth(v)}
+              />
               <span>{name}</span>
               <span className="dim">{hint}</span>
             </label>
@@ -252,7 +267,14 @@ export function IdentityEditor({
                 ] as const
               ).map(([m, t]) => (
                 <label key={m} data-on={keyMode === m}>
-                  <input type="radio" name="keymode" checked={keyMode === m} onChange={() => setKeyMode(m)} />
+                  <input
+                    type="radio"
+                    name="keymode"
+                    checked={keyMode === m}
+                    disabled={!!held && m !== "saved"}
+                    aria-describedby={m !== "saved" ? held : undefined}
+                    onChange={() => setKeyMode(m)}
+                  />
                   {t}
                 </label>
               ))}
@@ -328,11 +350,14 @@ export function IdentityEditor({
                 autoComplete="new-password"
                 value={password}
                 required={!hasPassword}
+                disabled={!!held}
+                aria-describedby={held}
                 onChange={(e) => setPassword(e.target.value)}
               />
             </label>
           </>
         )}
+        {(auth === "key" || auth === "password") && <BlockedHint id={whyId} reason={secretWhy} />}
         <TotpField target={totpTarget} />
         {err && (
           <p role="alert" className="err">

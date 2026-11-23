@@ -5,7 +5,7 @@ import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
-import { useHosts } from "../../state/hosts";
+import { deleteBlock, useAdminOnlyProbes, useHosts } from "../../state/hosts";
 import { browseFiles } from "../files/register";
 import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
@@ -79,6 +79,7 @@ const NONE: ReadonlySet<string> = new Set();
 
 export function HostTable(p: Props) {
   const { hosts, view, connected, connecting = NONE, onSelectionChange } = p;
+  const vaults = useHosts((s) => s.vaults);
   const osCache = useOsCache((s) => s.entries);
   const running = useTunnels(useShallow((s) => runningByHost(s.rows)));
   const byVault = useConflicts((s) => s.byVault);
@@ -209,6 +210,11 @@ export function HostTable(p: Props) {
   const selected = [...sel];
   /** What a row's action covers: the whole selection when the row is in it, else the row alone. */
   const picked = (id: string) => (sel.has(id) ? selected : [id]);
+  // The admin-only rule, judged by core for what the open menu would delete (re-review N3).
+  const menuHost = menu.openFor ? hosts.find((x) => x.id === menu.openFor) : undefined;
+  const delWhy =
+    useAdminOnlyProbes(menuHost?.vault_id, menuHost ? [{ type: "DeleteHosts", ids: picked(menuHost.id) }] : [])[0] ??
+    null;
   // The row is the grid's tab stop when focused there, or when there is no host row to hold it.
   const local = {
     tabIndex: preTab(first),
@@ -349,6 +355,13 @@ export function HostTable(p: Props) {
         keys: "Delete",
         danger: true,
         sep: true,
+        disabled:
+          deleteBlock(
+            vaults,
+            hosts.filter((x) => picked(h.id).includes(x.id)),
+          ) ??
+          (menu.openFor === h.id ? delWhy : null) ??
+          undefined,
         onClick: () => p.onDelete(picked(h.id)),
       },
     ];

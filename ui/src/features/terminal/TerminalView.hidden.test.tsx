@@ -116,6 +116,7 @@ const HOST: HostSummary = {
   startup_snippet: null,
   unverified_change: null,
   unverified_waiting: 0,
+  holds_secrets: false,
   username: null,
   identity: null,
   auth: null,

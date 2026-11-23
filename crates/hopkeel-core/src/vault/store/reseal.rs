@@ -47,6 +47,82 @@ struct Planned {
     writable: bool,
     /// Its readers change only by this person's own devices (added or revoked).
     own_delta: bool,
+    /// The keys its readers gain or lose.
+    moved: BTreeSet<String>,
+    /// Who it is sealed to now (as judged).
+    before: BTreeSet<String>,
+}
+
+/// The summary of an admin device's automatic keys-only re-seal under the admin-only rule: the
+/// next pass walks back past it to the change that really wrote the value (round 2 I-2).
+const AUTO_SHARE: &str = "secrets: share with new devices";
+
+/// Whether change `c` is an automatic keys-only re-seal: its signed summary says so and its signer
+/// is an admin, judged as the verifier judges a signer (the manifest's person and device under the
+/// policy at its parent, that device's key the only one holding it, the signature checked). A
+/// member's change carrying the summary is never skipped.
+fn auto_share(repo: &dyn crate::store::VaultStore, c: &ChangeId) -> Result<bool> {
+    let Some(Ok(s)) = crate::change::extract(&repo.message(c)?) else {
+        return Ok(false);
+    };
+    if !s.manifest.summary.starts_with(AUTO_SHARE) {
+        return Ok(false);
+    }
+    let parents = repo.parents(c)?;
+    let [parent] = parents.as_slice() else {
+        return Ok(false);
+    };
+    let policy = crate::sync::policy_at(repo, parent)?;
+    let Some(member) = policy
+        .member(s.manifest.person)
+        .filter(|m| m.role == Role::Admin)
+    else {
+        return Ok(false);
+    };
+    let Some(device) = member.devices.iter().find(|d| d.id == s.manifest.device) else {
+        return Ok(false);
+    };
+    let Ok(key) = ssh_key::PublicKey::from_openssh(&device.ssh) else {
+        return Ok(false);
+    };
+    let sole = policy
+        .device_by_key(&key)
+        .is_some_and(|(m, d)| (m.id, d.id) == (member.id, device.id));
+    Ok(sole && s.verify_signature(&key).is_ok())
+}
+
+/// Every device and recovery key (canonical) that a members file gained or lost in `applied`.
+fn member_key_changes(
+    repo: &dyn crate::store::VaultStore,
+    applied: &[ChangeId],
+) -> Result<BTreeSet<String>> {
+    let keys = |b: Option<Vec<u8>>| -> BTreeSet<String> {
+        b.and_then(|b| crate::policy::Member::parse(&b).ok())
+            .map(|m| {
+                m.devices
+                    .iter()
+                    .map(|d| crate::policy::canon_age(&d.age))
+                    .chain([crate::policy::canon_age(&m.recovery)])
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out = BTreeSet::new();
+    for c in applied {
+        let parent = repo.parents(c)?.into_iter().next();
+        for path in repo.changed_paths(parent.as_ref(), c)? {
+            if !path.starts_with(crate::policy::MEMBERS_DIR) {
+                continue;
+            }
+            let before = match &parent {
+                Some(p) => keys(repo.read_at(p, &path)?),
+                None => BTreeSet::new(),
+            };
+            let after = keys(repo.read_at(c, &path)?);
+            out.extend(before.symmetric_difference(&after).cloned());
+        }
+    }
+    Ok(out)
 }
 
 /// Is `s` an admin device of `p`?
@@ -140,7 +216,7 @@ impl Vault {
     pub fn reseal_for_policy(&mut self, progress: &dyn Fn(usize, usize)) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         let paths: Vec<PathBuf> = self
-            .reseal_pass(None, &[], progress, false)?
+            .reseal_pass(None, &[], progress, false, None)?
             .0
             .into_iter()
             .map(|(p, _)| p)
@@ -160,7 +236,7 @@ impl Vault {
         progress: &dyn Fn(usize, usize),
     ) -> Result<(Vec<PathBuf>, u32)> {
         self.guard.writable()?;
-        let (done, skipped) = self.reseal_pass(None, &[], progress, false)?;
+        let (done, skipped) = self.reseal_pass(None, &[], progress, false, None)?;
         let paths: Vec<PathBuf> = done.into_iter().map(|(p, _)| p).collect();
         if paths.is_empty() {
             return Ok((paths, skipped));
@@ -180,7 +256,7 @@ impl Vault {
             return Ok(vec![]);
         }
         Ok(self
-            .reseal_pass(None, paths, &|_, _| {}, false)?
+            .reseal_pass(None, paths, &|_, _| {}, false, None)?
             .0
             .into_iter()
             .map(|(p, _)| p)
@@ -199,12 +275,16 @@ impl Vault {
     /// block the member's self-service change and every later push.
     /// `only_writable` (the automatic pass after incoming device changes): a secret this device
     /// may not write, or can't open, is left out instead of refusing.
+    /// `keys_only` (by path): under the admin-only rule an admin's automatic pass moves only these
+    /// device and recovery keys (review I1, N4), and adds one only when its owner already reads the
+    /// value (round 2 I-2); a path not listed moves nothing.
     pub(super) fn reseal_pass(
         &mut self,
         befores: Option<&BTreeMap<String, ChangeId>>,
         written: &[PathBuf],
         progress: &dyn Fn(usize, usize),
         only_writable: bool,
+        keys_only: Option<&BTreeMap<String, BTreeSet<String>>>,
     ) -> Result<(Vec<(PathBuf, RotateItem)>, u32)> {
         let Some(signer) = self.signer.clone() else {
             return Ok((vec![], 0));
@@ -213,6 +293,51 @@ impl Vault {
             return Ok((vec![], 0));
         }
         let mut todo = self.plan(&*signer, befores, written, None)?;
+        // Only these keys move (re-review N4): the rest of who reads it stays as sealed, left for an
+        // admin's explicit re-seal; a member device it never reaches shows it as not shared yet.
+        if let Some(by_path) = keys_only {
+            // Whose key each is, as the policy secrets are sealed under lists them.
+            let sealing = self.sealing_policy();
+            let mut owner: BTreeMap<String, EntityId> = BTreeMap::new();
+            for m in &sealing.members {
+                for k in m.devices.iter().map(|d| &d.age).chain([&m.recovery]) {
+                    owner.insert(crate::policy::canon_age(k), m.id);
+                }
+            }
+            let none = BTreeSet::new();
+            for p in &mut todo {
+                let k = by_path
+                    .get(&p.rel.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or(&none);
+                let reads: std::collections::BTreeSet<EntityId> = p
+                    .before
+                    .iter()
+                    .filter_map(|n| owner.get(n).copied())
+                    .collect();
+                let to = names(&p.to);
+                let next: BTreeSet<String> = p
+                    .before
+                    .iter()
+                    .filter(|n| !k.contains(*n) || to.contains(*n))
+                    .chain(
+                        to.iter()
+                            .filter(|n| k.contains(*n))
+                            .filter(|n| owner.get(*n).is_some_and(|o| reads.contains(o))),
+                    )
+                    .cloned()
+                    .collect();
+                p.to = next
+                    .iter()
+                    .filter_map(|n| {
+                        n.parse::<age::x25519::Recipient>()
+                            .ok()
+                            .map(|r| (n.clone(), r))
+                    })
+                    .collect();
+                p.moved = next.symmetric_difference(&p.before).cloned().collect();
+            }
+            todo.retain(|p| !p.moved.is_empty());
+        }
         let before = todo.len();
         todo.retain(|p| p.writable || !(p.own_delta || only_writable));
         let skipped = u32::try_from(before - todo.len()).unwrap_or(u32::MAX);
@@ -233,6 +358,7 @@ impl Vault {
         {
             // Checked before anything is opened: no plaintext for a change peers would refuse.
             if !writable {
+                self.may_change_secrets()?;
                 return Err(CoreError::Conflict(format!(
                     "Only an admin or an editor of every folder using {label} can make this change"
                 )));
@@ -419,15 +545,17 @@ impl Vault {
                     "This change would leave no admin able to open {label}"
                 )));
             }
+            // Under the admin-only rule a member re-seals nothing: an admin's device does.
             let writable = !self.team
                 || admin
-                || self.may_reseal(tree, policy, signer, &path, &mut creator)?;
+                || (self.may_change_secrets().is_ok()
+                    && self.may_reseal(tree, policy, signer, &path, &mut creator)?);
             // Only this person's own keys move, and they read it before and after (gaining or
             // losing it entirely is never their own delta).
             let after_names = names(&to);
-            let own_delta = after_names
-                .symmetric_difference(&before)
-                .all(|k| mine.contains(k))
+            let moved: BTreeSet<String> =
+                after_names.symmetric_difference(&before).cloned().collect();
+            let own_delta = moved.iter().all(|k| mine.contains(k))
                 && before.iter().any(|k| mine.contains(k))
                 && after_names.iter().any(|k| mine.contains(k));
             out.push(Planned {
@@ -438,6 +566,8 @@ impl Vault {
                 item,
                 writable,
                 own_delta,
+                moved,
+                before: before.clone(),
             });
         }
         Ok(out)
@@ -481,6 +611,8 @@ impl Vault {
             &before,
             tree,
             &creator_of_secret,
+            // Only `secrets/` paths are judged here: no members file, no device key.
+            &|_| Ok(false),
         )
     }
 
@@ -510,6 +642,7 @@ impl Vault {
                 if p.own_delta {
                     continue;
                 }
+                self.may_change_secrets()?;
                 return Err(CoreError::Conflict(format!(
                     "Only an admin or an editor of every folder using {} can make this change",
                     p.label
@@ -541,6 +674,33 @@ impl Vault {
         Ok(tree.read(path)? != at_head)
     }
 
+    /// How many sealed values this person reads (by the policy secrets are sealed under) that
+    /// `identity` can't open yet: under the admin-only rule an admin's device shares them, and
+    /// until then they show as not shared with this device (re-review N4). 0 in a personal vault.
+    pub fn not_yet_shared(&self, identity: &age::x25519::Identity) -> Result<u32> {
+        let Some(signer) = self.signer.clone() else {
+            return Ok(0);
+        };
+        if !self.team {
+            return Ok(0);
+        }
+        let policy = self.sealing_policy();
+        let readers = Readers::new(&policy, self)?;
+        let mut n = 0u32;
+        for path in self.list_secrets()? {
+            let Some(id) = secret_of(&path) else { continue };
+            // A value nothing references reads as admins only here: never counted for a member.
+            if !readers.people(id, || Ok(None))?.contains(&signer.person()) {
+                continue;
+            }
+            let blob = self.guard.read(Path::new(&path))?;
+            if crate::crypto::secrets::open(&blob, identity).is_err() {
+                n = n.saturating_add(1);
+            }
+        }
+        Ok(n)
+    }
+
     /// Every `secrets/*.age` in the working tree, vault-relative.
     pub(super) fn list_secrets(&self) -> Result<Vec<String>> {
         let dir = self.guard.root.join(SECRETS_DIR);
@@ -570,31 +730,59 @@ impl Vault {
             .cloned()
             .collect();
         if !only.is_empty() {
-            self.undo(&only);
+            // The commit's own error is the one reported; a file this couldn't put back stays as is.
+            let _ = self.undo(&only);
         }
     }
 
     /// Put `paths` back as HEAD has them (absent there: removed), forget what this pending change
-    /// sealed, and reload: a refused change leaves nothing behind. Best effort per file.
-    pub(super) fn undo(&mut self, paths: &[PathBuf]) {
+    /// sealed, and reload: a refused change leaves nothing behind. A file whose HEAD version
+    /// can't be read is left as it is, never deleted on a guess, and named in the error
+    /// (re-review N5).
+    pub(super) fn undo(&mut self, paths: &[PathBuf]) -> Result<()> {
         self.sealed.clear();
-        let head = self.repo.as_deref().and_then(|r| r.head().ok().flatten());
+        let head = self.repo.as_deref().map(|r| r.head()).transpose();
+        let mut stuck = vec![];
         for p in paths {
             let rel = p.to_string_lossy().replace('\\', "/");
             let was = match (self.repo.as_deref(), &head) {
-                (Some(r), Some(h)) => r.read_at(h, &rel).ok().flatten(),
-                _ => None,
+                (Some(r), Ok(Some(Some(h)))) => r.read_at(h, &rel),
+                (_, Ok(_)) => Ok(None),
+                (_, Err(e)) => Err(CoreError::Store(e.to_string())),
             };
-            let _ = match was {
-                Some(b) => self.guard.write(p, b),
-                None => self.guard.remove(p),
+            let done = match was {
+                Ok(Some(b)) => self.guard.write(p, b),
+                Ok(None) => self.guard.remove(p),
+                Err(_) => {
+                    stuck.push(rel);
+                    continue;
+                }
             };
+            if done.is_err() {
+                stuck.push(p.to_string_lossy().into_owned());
+            }
             if let Some(dir) = p.parent().filter(|d| *d != Path::new("")) {
                 prune_empty_dirs(&self.guard.root.join(dir));
             }
         }
         self.refresh_policy();
         let _ = self.reload();
+        if stuck.is_empty() {
+            Ok(())
+        } else {
+            Err(CoreError::Store(format!(
+                "{} couldn't be put back as last saved",
+                stuck.join(", ")
+            )))
+        }
+    }
+
+    /// `e`, after putting `paths` back: when that fails too, both are said.
+    pub(super) fn undone(&mut self, paths: &[PathBuf], e: CoreError) -> CoreError {
+        match self.undo(paths) {
+            Ok(()) => e,
+            Err(u) => CoreError::Store(format!("{e}; and {u}")),
+        }
     }
 
     /// After a sync round applied `applied` (oldest first) on top of `before` (the local head
@@ -638,9 +826,15 @@ impl Vault {
         if before != Some(&head) {
             fresh.insert(&head);
         }
+        // Under the admin-only rule: only the device and recovery keys members files changed in
+        // `applied`, never who reads what a member moved (review I1). An earlier pass may have
+        // left a blob as it was, so it is judged at the change that really wrote it (N4).
+        let rule = self.policy.admin_only_secrets
+            || self.trusted.as_ref().is_some_and(|t| t.admin_only_secrets);
         // Each blob is judged at the change that made this version of it: walked back from HEAD
         // through the applied changes while a parent holds the same bytes (a merge brings a
-        // version from its side). Stopping outside them, at what this device had before.
+        // version from its side). Stopping outside them, at what this device had before; under
+        // the rule, at the change that wrote it.
         let mut befores: BTreeMap<String, ChangeId> = BTreeMap::new();
         for path in self.list_secrets()? {
             let bytes = repo.read_at(&head, &path)?;
@@ -648,32 +842,77 @@ impl Vault {
                 continue;
             }
             let mut c = head.clone();
-            while fresh.contains(&c) {
+            let mut bytes = bytes;
+            while fresh.contains(&c) || rule {
+                let parents = repo.parents(&c)?;
                 let mut next = None;
-                for p in repo.parents(&c)? {
-                    if repo.read_at(&p, &path)? == bytes {
-                        next = Some(p);
+                for p in &parents {
+                    if repo.read_at(p, &path)? == bytes {
+                        next = Some(p.clone());
                         break;
                     }
                 }
                 match next {
                     Some(p) => c = p,
+                    // Under the rule an earlier automatic keys-only re-seal is not where the value
+                    // was written: on to the version it re-sealed.
+                    None if rule && auto_share(repo, &c)? => {
+                        let Some(p) = parents.into_iter().next() else {
+                            break;
+                        };
+                        bytes = repo.read_at(&p, &path)?;
+                        if bytes.is_none() {
+                            break;
+                        }
+                        c = p;
+                    }
                     None => break,
                 }
             }
-            if fresh.contains(&c) || before.is_some() {
+            if fresh.contains(&c) || before.is_some() || rule {
                 befores.insert(path, c);
             }
         }
-        let (done, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, true)?;
+        // The member keys that changed since each value was written (round 2 I-2), per path.
+        let keys = if rule {
+            let mut since: BTreeMap<ChangeId, BTreeSet<String>> = BTreeMap::new();
+            let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for (path, c) in &befores {
+                if !since.contains_key(c) {
+                    let range = repo.range(Some(c), &head)?;
+                    since.insert(c.clone(), member_key_changes(repo, &range)?);
+                }
+                out.insert(path.clone(), since[c].clone());
+            }
+            Some(out)
+        } else {
+            None
+        };
+        let (done, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, true, keys.as_ref())?;
         if done.is_empty() {
             return Ok(vec![]);
         }
         let paths: Vec<PathBuf> = done.iter().map(|(p, _)| p.clone()).collect();
         let n = paths.len();
-        if let Err(e) = self.commit("secrets", "reseal", paths.clone(), Some(format!("({n})"))) {
-            self.undo(&paths);
-            return Err(e);
+        let res = if keys.is_some() {
+            // The pass sealed exactly the keys it means to: no follow-up re-seal of what it wrote,
+            // which would widen it to every reader again (re-review N4).
+            let r = self
+                .record(
+                    crate::change::Kind::Change,
+                    &paths,
+                    None,
+                    &format!("{AUTO_SHARE} ({n})"),
+                )
+                .map(|_| ());
+            self.sealed.clear();
+            r
+        } else {
+            self.commit("secrets", "reseal", paths.clone(), Some(format!("({n})")))
+                .map(|_| ())
+        };
+        if let Err(e) = res {
+            return Err(self.undone(&paths, e));
         }
         Ok(done.into_iter().map(|(_, i)| i).collect())
     }
@@ -735,14 +974,13 @@ impl Vault {
             befores.entry(path).or_insert_with(|| trusted.clone());
         }
         let stale = self.stale_history(&*signer, &history)?;
-        let (resealed, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, false)?;
+        let (resealed, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, false, None)?;
         if resealed.is_empty() && !stale {
             return Ok(vec![]);
         }
         let paths: Vec<PathBuf> = resealed.iter().map(|(p, _)| p.clone()).collect();
         if let Err(e) = self.squash_onto(trusted, &paths, own) {
-            self.undo(&paths);
-            return Err(e);
+            return Err(self.undone(&paths, e));
         }
         Ok(resealed.into_iter().map(|(_, i)| i).collect())
     }

@@ -65,7 +65,7 @@ function Switch({
 }
 
 /** Vault settings' own rules (owner R2 I1/I2): the dot colour (this device), "Ask before sending changes" (this device)
- * and "Only admins can add keys and passwords" (the team's, set by an admin; members see it greyed with why). */
+ * and "Only admins can add, change or remove keys and passwords" (the team's, set by an admin; members see it greyed with why). */
 export function VaultRules({
   vault,
   settings,
@@ -143,7 +143,7 @@ export function VaultRules({
       </Section>
       <Section title="Keys and passwords">
         <Switch
-          label="Only admins can add keys and passwords"
+          label="Only admins can add, change or remove keys and passwords"
           sub="Off by default. Members can still use them."
           on={adminOnly}
           disabled={!settings.can_rename}
@@ -157,6 +157,20 @@ export function VaultRules({
             })
           }
         />
+        {/* A rule turned on before it covered changing and removing (v1): admins update it in one click. */}
+        {adminOnly && vault.admin_only_outdated && settings.can_rename && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() =>
+              void run(() => commands.setAdminOnlySecrets(vault.id, true)).then(async (ok) => {
+                if (ok) await refresh();
+              })
+            }
+          >
+            Update this rule to cover changing and removing credentials too
+          </button>
+        )}
       </Section>
     </>
   );

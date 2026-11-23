@@ -2541,6 +2541,439 @@ fn copy_into_admin_only_vault_refused_for_member() {
     assert_eq!((out.summary.hosts, out.summary.secrets), (1, 0));
 }
 
+// ---- Admin-only rule covers every credential (owner 2026-11-22) ----
+
+fn admin_only_words(e: &hopkeel_core::CoreError) -> bool {
+    matches!(e, hopkeel_core::CoreError::Forbidden(m)
+        if m == hopkeel_core::policy::ADMIN_ONLY_SECRETS
+            && m == "Only admins can add, change or remove keys and passwords in this vault.")
+}
+
+/// The team with the admin-only rule on, Marco editing prod/ (and staging/ with `staging`), and
+/// a prod host "Gw" whose proxy password Priya sealed. Returns Marco's open vault and Gw.
+fn admin_only_team(t: &mut Team, staging: bool) -> (Vault, Host) {
+    let mut grants = vec![
+        grant(&t.marco.ks, "prod/", Level::Editor),
+        grant(&t.ana.ks, "staging/", Level::Editor),
+    ];
+    if staging {
+        grants.push(grant(&t.marco.ks, "staging/", Level::Editor));
+    }
+    t.v.put_access(&grants).unwrap();
+    let to = [
+        t.priya.ks.device_recipient(),
+        t.priya.ks.recovery_recipient(),
+    ];
+    let gw =
+        t.v.batch(
+            |_| "add gw".into(),
+            |v| {
+                let (s, _) = v.put_secret(SecretString::from("proxy-pw"), &to)?;
+                let mut gw = host("Gw", None);
+                gw.proxy = Some(Proxy {
+                    kind: ProxyKind::Socks5,
+                    host: "proxy.example.com".into(),
+                    port: 1080,
+                    username: Some("u".into()),
+                    password: Some(s),
+                });
+                v.put_host(&folder(&["prod"]), gw.clone())?;
+                Ok(gw)
+            },
+        )
+        .unwrap();
+    t.v.put_admin_only_secrets(true).unwrap();
+    let trusted = head(&t.v);
+    let (v, err) = Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted)).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    (v, gw)
+}
+
+#[test]
+fn member_cannot_change_existing_password() {
+    let mut t = team();
+    let (mut v, gw) = admin_only_team(&mut t, false);
+    let (before, files) = (head(&v), tree(t.d.path()));
+    let to = [
+        t.marco.ks.device_recipient(),
+        t.marco.ks.recovery_recipient(),
+    ];
+    let db = v
+        .identities()
+        .find(|i| i.label == "db-admin")
+        .unwrap()
+        .clone();
+    // A new password for db-admin, as the editors save it: seal the new, point at it, drop the old.
+    let e = v
+        .batch(
+            |_| "new password".into(),
+            |v| {
+                let (s, _) = v.put_secret(SecretString::from("new-pw"), &to)?;
+                v.put_identity(Identity {
+                    auth: AuthMethod::Password { secret: s },
+                    ..db.clone()
+                })?;
+                v.delete_secret(t.secret)
+            },
+        )
+        .unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    // Taking the password away (sign in with the agent instead) removes it.
+    let e = v
+        .put_identity(Identity {
+            auth: AuthMethod::Agent,
+            ..db.clone()
+        })
+        .unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    // So does clearing the proxy password on a host.
+    let mut no_pw = gw.clone();
+    no_pw.proxy = None;
+    let e = v.put_host(&folder(&["prod"]), no_pw).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    assert_eq!((head(&v), tree(t.d.path())), (before, files));
+    // A plain edit keeping the password is still theirs to make.
+    let mut renamed = gw;
+    renamed.label = "Gateway".into();
+    v.put_host(&folder(&["prod"]), renamed).unwrap();
+}
+
+#[test]
+fn member_cannot_remove_sealed_value_or_delete_host_holding_one() {
+    let mut t = team();
+    let (mut v, gw) = admin_only_team(&mut t, false);
+    let (before, files) = (head(&v), tree(t.d.path()));
+    let db = v.identities().find(|i| i.label == "db-admin").unwrap().id;
+    let errs = [
+        v.delete_secret(t.secret).unwrap_err(),
+        v.delete_host(gw.id).unwrap_err(),
+        v.delete_hosts(&[gw.id]).unwrap_err(),
+        v.delete_identity(db).unwrap_err(),
+        v.delete_folder(&folder(&["prod"])).unwrap_err(),
+    ];
+    for e in &errs {
+        assert!(admin_only_words(e), "{e:?}");
+    }
+    assert_eq!((head(&v), tree(t.d.path())), (before, files));
+    // A host holding nothing sealed still goes.
+    let plain = host("plain", None);
+    v.put_host(&folder(&["prod"]), plain.clone()).unwrap();
+    v.delete_hosts(&[plain.id]).unwrap();
+}
+
+#[test]
+fn member_move_out_of_admin_only_vault_refused() {
+    let mut t = team();
+    let (mut team_v, gw) = admin_only_team(&mut t, false);
+    let (dp, mut p) = personal(&t.marco);
+    let (before, files) = (head(&team_v), tree(t.d.path()));
+    let (p_head, p_tree) = (head(&p), tree(dp.path()));
+    let gws = [gw.id];
+    let e = team_v.may_move_out(&sel(&gws, &[])).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    let e = copy_between(
+        &mut team_v,
+        &mut p,
+        &sel(&gws, &[]),
+        &folder(&["lab"]),
+        &t.marco.ks,
+        true,
+    )
+    .unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    assert_eq!((head(&team_v), tree(t.d.path())), (before, files));
+    assert_eq!((head(&p), tree(dp.path())), (p_head, p_tree));
+    // A copy leaves the team vault as it was: still allowed.
+    copy_between(
+        &mut team_v,
+        &mut p,
+        &sel(&gws, &[]),
+        &folder(&["lab"]),
+        &t.marco.ks,
+        false,
+    )
+    .unwrap();
+}
+
+/// Owner ruling (strict): under the rule a member re-seals nothing either. A move whose secret
+/// would need a re-seal for its new readers is refused with the rule's words, before writing.
+#[test]
+fn member_move_needing_a_reseal_is_refused() {
+    let mut t = team();
+    let (mut v, _) = admin_only_team(&mut t, true);
+    let (before, files) = (head(&v), tree(t.d.path()));
+    let e = v.move_host(t.web.id, &folder(&["staging"])).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    assert_eq!((head(&v), tree(t.d.path())), (before, files));
+}
+
+/// Owner ruling (strict): a member's own new device is added without any re-seal (every secret
+/// waits for an admin's device); the change still verifies for the team.
+#[test]
+fn member_pairs_a_device_without_resealing_under_the_rule() {
+    let mut t = team();
+    let (stage, _) = ana_reads_prod_edits_staging(&mut t);
+    t.v.put_admin_only_secrets(true).unwrap();
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (mut v, err) =
+        Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    let phone = dev("ana-phone");
+    let ch = v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let h = head(&v);
+    assert!(!files_of(&v, &h).iter().any(|f| f.starts_with("secrets/")));
+    assert_eq!(ch.waiting, 2, "stage-pw and db-admin wait for an admin");
+    // Re-review N4: what the new device can't open yet is counted, never dropped silently.
+    assert_eq!(v.not_yet_shared(phone.ks.device_identity()).unwrap(), 2);
+    assert_eq!(v.not_yet_shared(t.ana.ks.device_identity()).unwrap(), 0);
+    assert_eq!(open_as(t.d.path(), stage, phone.ks.device_identity()), None);
+    assert_verifies(&v, &t.priya.ks);
+}
+
+// ---- Admin-only review round ----
+
+/// `admin_only_team` plus, by Priya: a key "deploy" with a passphrase, used by identity "ops"
+/// (on Gw), and prod/'s settings with a sealed variable. Returns Marco's vault, Gw, the key.
+fn admin_only_team_more(t: &mut Team) -> (Vault, Host, SshKey) {
+    let to = [
+        t.priya.ks.device_recipient(),
+        t.priya.ks.recovery_recipient(),
+    ];
+    let (mut v, gw) = admin_only_team(t, false);
+    drop(v);
+    let key =
+        t.v.batch(
+            |_| "more".into(),
+            |v| {
+                let (ks, _) = v.put_secret(SecretString::from("PRIVATE"), &to)?;
+                let (kp, _) = v.put_secret(SecretString::from("pass"), &to)?;
+                let (env, _) = v.put_secret(SecretString::from("tok"), &to)?;
+                let key = SshKey {
+                    id: EntityId::new(),
+                    slug: String::new(),
+                    label: "deploy".into(),
+                    key_type: "ssh-ed25519".into(),
+                    public_key: format!("{DO_PUB} me@laptop"),
+                    comment: "me@laptop".into(),
+                    created: "2026-11-22".into(),
+                    secret: ks,
+                    passphrase: Some(kp),
+                    encrypted: true,
+                };
+                let i = Identity {
+                    totp: None,
+                    id: EntityId::new(),
+                    slug: String::new(),
+                    label: "ops".into(),
+                    username: "root".into(),
+                    auth: AuthMethod::Key { key: key.id },
+                };
+                let mut g = gw.clone();
+                g.identity = Some(i.id);
+                v.put_key(key.clone())?;
+                v.put_identity(i)?;
+                v.put_host(&folder(&["prod"]), g)?;
+                v.put_folder_settings(
+                    &folder(&["prod"]),
+                    FolderSettings {
+                        env: Some(BTreeMap::from([(
+                            "TOK".to_string(),
+                            EnvValue::Sealed { sealed: env },
+                        )])),
+                        ..Default::default()
+                    },
+                )?;
+                Ok(key)
+            },
+        )
+        .unwrap();
+    let trusted = head(&t.v);
+    v = Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted))
+        .unwrap()
+        .0;
+    let gw = v.hosts().find(|(_, h)| h.id == gw.id).unwrap().1.clone();
+    (v, gw, key)
+}
+
+/// Test gaps and M1 in core: a member deletes a key, drops its passphrase, swaps its secret and
+/// passphrase, drops prod/'s sealed variable, or moves Gw's proxy password into a variable.
+#[test]
+fn member_key_folder_settings_and_role_swaps_refused_in_core() {
+    let mut t = team();
+    let (mut v, gw, key) = admin_only_team_more(&mut t);
+    let (before, files) = (head(&v), tree(t.d.path()));
+    let mut swapped_host = gw.clone();
+    let pw = swapped_host
+        .proxy
+        .as_mut()
+        .unwrap()
+        .password
+        .take()
+        .unwrap();
+    swapped_host
+        .env
+        .insert("K".into(), EnvValue::Sealed { sealed: pw });
+    let errs = [
+        v.delete_key(key.id).unwrap_err(),
+        v.put_key(SshKey {
+            passphrase: None,
+            encrypted: false,
+            ..key.clone()
+        })
+        .unwrap_err(),
+        v.put_key(SshKey {
+            secret: key.passphrase.unwrap(),
+            passphrase: Some(key.secret),
+            ..key.clone()
+        })
+        .unwrap_err(),
+        v.put_folder_settings(&folder(&["prod"]), FolderSettings::default())
+            .unwrap_err(),
+        v.put_host(&folder(&["prod"]), swapped_host).unwrap_err(),
+    ];
+    for e in &errs {
+        assert!(admin_only_words(e), "{e:?}");
+    }
+    assert_eq!((head(&v), tree(t.d.path())), (before, files));
+}
+
+/// M4 in core: a member's own new device may not reuse another person's age key (device or
+/// recovery) or one removed from the vault earlier.
+#[test]
+fn own_device_age_key_must_be_unique_in_core() {
+    let mut t = team();
+    // An earlier device of Ana's, later revoked by an admin.
+    let old = dev("ana-old");
+    let mut ana = member_of(&t.ana.ks, Role::Member);
+    ana.devices
+        .push(member_of(&old.ks, Role::Member).devices.remove(0));
+    t.v.put_members(&ana).unwrap();
+    ana.devices.pop();
+    t.v.put_members(&ana).unwrap();
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (mut v, _) =
+        Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted)).unwrap();
+    for age in [
+        t.ana.ks.age_recipient().to_string(),
+        t.priya.ks.recovery_recipient().to_string(),
+        old.ks.age_recipient().to_string(),
+    ] {
+        let phone = dev("marco-phone");
+        let mut pd = pair_dev(&phone);
+        pd.age = age;
+        let e = v.add_own_device(&pd, &|_, _| {}).unwrap_err();
+        assert!(matches!(e, hopkeel_core::CoreError::Conflict(_)), "{e:?}");
+    }
+    assert_eq!(head(&v), trusted);
+}
+
+/// M6: an ssh_config import that would add a key is all or nothing under the rule: refused
+/// with nothing left behind (the plain host before it isn't kept either).
+#[test]
+fn member_import_adding_a_key_leaves_nothing_behind() {
+    let mut t = team();
+    let (mut v, _) = admin_only_team(&mut t, false);
+    let (before, files) = (head(&v), tree(t.d.path()));
+    let d = TempDir::new().unwrap();
+    let key = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/sshd/keys/id_ed25519"
+    );
+    let cfg = d.path().join("config");
+    std::fs::write(
+        &cfg,
+        format!(
+            "Host plain\n  HostName plain.example.com\nHost keyed\n  HostName k.example.com\n  IdentityFile {key}\n"
+        ),
+    )
+    .unwrap();
+    let e =
+        hopkeel_core::import::ssh_config::import_ssh_config(&cfg, &mut v, &t.marco.ks).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    assert_eq!((head(&v), tree(t.d.path())), (before, files));
+    assert!(!v.hosts().any(|(_, h)| h.label == "plain"));
+}
+
+/// Re-review N2/N3: the probe greys exactly what core would refuse a member under the rule.
+#[test]
+fn admin_only_probe_says_exactly_what_core_refuses() {
+    use hopkeel_core::vault::Probe;
+    let mut t = team();
+    let (mut v, _gw) = admin_only_team(&mut t, true);
+    let plain = host("plain", None);
+    v.put_host(&folder(&["prod"]), plain.clone()).unwrap();
+    let db = v.identities().find(|i| i.label == "db-admin").unwrap().id;
+    let web = v.host(t.web.id).unwrap().clone();
+    let words = Some(hopkeel_core::policy::ADMIN_ONLY_SECRETS.to_owned());
+    let probe = |v: &Vault, p: Probe| v.admin_only_probe(&p).unwrap();
+    // Web (db-admin's password) into staging: Ana would read it.
+    assert_eq!(
+        probe(
+            &v,
+            Probe::SaveHost {
+                folder: folder(&["staging"]),
+                host: Box::new(web.clone())
+            }
+        ),
+        words
+    );
+    // A new host using db-admin in prod (its readers already read it): fine; in staging: not.
+    let mut new = host("new", Some(db));
+    assert_eq!(
+        probe(
+            &v,
+            Probe::SaveHost {
+                folder: folder(&["prod"]),
+                host: Box::new(new.clone())
+            }
+        ),
+        None
+    );
+    new.id = EntityId::new();
+    assert_eq!(
+        probe(
+            &v,
+            Probe::SaveHost {
+                folder: folder(&["staging"]),
+                host: Box::new(new)
+            }
+        ),
+        words
+    );
+    // Web is the only host reaching db-admin: deleting it narrows who reads the password.
+    assert_eq!(probe(&v, Probe::DeleteHosts(vec![web.id])), words);
+    assert_eq!(probe(&v, Probe::DeleteHosts(vec![plain.id])), None);
+    // Renaming prod/ takes its readers away from Gw's proxy password.
+    assert_eq!(
+        probe(
+            &v,
+            Probe::MoveFolder {
+                from: folder(&["prod"]),
+                to: folder(&["prod2"])
+            }
+        ),
+        words
+    );
+    // What the probe refuses, core refuses.
+    let e = v.move_host(t.web.id, &folder(&["staging"])).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    let e = v.delete_hosts(&[t.web.id]).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    // An admin, or a personal vault, is never held back.
+    assert_eq!(
+        probe(
+            &t.v,
+            Probe::SaveHost {
+                folder: folder(&["staging"]),
+                host: Box::new(web)
+            }
+        ),
+        None
+    );
+}
+
 #[test]
 fn move_into_team_never_skips_reseal_for_folder_readers() {
     let mut t = team();

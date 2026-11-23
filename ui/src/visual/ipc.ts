@@ -64,6 +64,7 @@ const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "host
   startup_snippet: null,
   unverified_change: null,
   unverified_waiting: 0,
+  holds_secrets: false,
   username: null,
   identity: null,
   auth: null,
@@ -206,6 +207,7 @@ const TOTP_RESULTS: Record<string, unknown> = {
     startup_snippet: null,
     unverified_change: null,
     unverified_waiting: 0,
+    holds_secrets: false,
     tags: ["postgres", "eu-west", "prod"],
     terminal: null,
   },
@@ -510,6 +512,7 @@ const M2_RESULTS: Record<string, unknown> = {
     startup_snippet: null,
     unverified_change: null,
     unverified_waiting: 0,
+    holds_secrets: false,
     terminal: null,
   },
   list_tunnels: TUNNELS.map((t) => ({
@@ -652,6 +655,8 @@ const TEAM = {
   ready_to_send: SCENE === "owner-r2-ready" ? 2 : SCENE === "owner-r3-d1" || SCENE === "owner-r3-d2" ? 1 : 0,
   admin_only_secrets: R2_RULE,
   helper_sign_in: SCENE === "owner-r2-helper",
+  secret_folders: [],
+  admin_only_outdated: false,
   ...(SCENE === "recovered-team" ? RECOVERED_TEAM : {}),
 };
 const FIRST_USE = {
@@ -783,6 +788,8 @@ const V_RESULTS: Record<string, unknown> = {
       ready_to_send: 0,
       admin_only_secrets: false,
       helper_sign_in: false,
+      secret_folders: [],
+      admin_only_outdated: false,
     },
     TEAM,
   ],
@@ -1122,7 +1129,29 @@ mockIPC(
     }
     // Board 7: prod-db's editor at its Tunnels section.
     if (location.search.includes("s=tunnels-editor") && cmd === "get_host") return TOTP_RESULTS.get_host;
-    if ((TOTP || location.search.includes("s=tunnels-editor")) && cmd === "get_folder_settings") {
+    // The admin-only rule: a member's host editor, its stored proxy password and sealed variable greyed.
+    if (SCENE === "owner-r2-editor-member" && cmd === "get_host")
+      return {
+        ...(TOTP_RESULTS.get_host as object),
+        id: "h-team-api",
+        label: "api-1",
+        hostname: "10.1.0.5",
+        folder: ["prod"],
+        vault_id: "t1",
+        proxy: {
+          kind: "socks5",
+          host: "proxy.example.com",
+          port: 1080,
+          username: "deploy",
+          password: null,
+          has_password: true,
+        },
+        env: { API_TOKEN: { value: null, sealed: true, keep: "s-api", unseal: false }, REGION: plain("eu-west") },
+      };
+    if (
+      (TOTP || location.search.includes("s=tunnels-editor") || SCENE === "owner-r2-editor-member") &&
+      cmd === "get_folder_settings"
+    ) {
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";
       return {
@@ -1135,6 +1164,7 @@ mockIPC(
         startup_snippet: null,
         unverified_change: null,
         unverified_waiting: 0,
+        holds_secrets: false,
         terminal: null,
       };
     }

@@ -15,7 +15,8 @@
   border: 0;
   font-weight: 600;
 }
-.btn:disabled {
+.btn:disabled,
+.link-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }

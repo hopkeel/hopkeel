@@ -284,9 +284,9 @@ export function Confirm({
 }
 
 /** Why a create is disabled (A-08): shown beside the button, and as its tooltip. */
-export function BlockedHint({ reason }: Readonly<{ reason: string | null }>) {
+export function BlockedHint({ reason, id }: Readonly<{ reason: string | null; id?: string }>) {
   return reason ? (
-    <span className="hint dim small" role="note">
+    <span id={id} className="hint dim small" role="note">
       {reason}
     </span>
   ) : null;
@@ -439,6 +439,7 @@ export function IdentitySelect({
   label,
   inherited,
   vaultId,
+  held,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -446,19 +447,31 @@ export function IdentitySelect({
   inherited: Inherited<string>;
   /** The vault of the host or folder being edited: only its identities are offered. */
   vaultId?: string | null;
+  /** Why choosing identity `id` would be refused (the admin-only rule, judged by core), null when it wouldn't. */
+  held?: (id: string) => string | null;
 }) {
   const sameVault = useSameVault(vaultId);
   const identities = useHosts((s) => s.identities).filter(sameVault);
+  const whyId = useId();
+  const why = identities.map((i) => (i.id === value ? null : (held?.(i.id) ?? null))).find((w) => w !== null) ?? null;
   return (
-    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">{inherited ? `Inherit: ${inherited.value} (from ${inherited.from})` : "Inherit: none"}</option>
-      <option value={NO_IDENTITY}>None — username only</option>
-      {identities.map((i) => (
-        <option key={i.id} value={i.id}>
-          {i.label} ({i.username})
-        </option>
-      ))}
-    </select>
+    <>
+      <select
+        aria-label={label}
+        value={value}
+        aria-describedby={why ? whyId : undefined}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <option value="">{inherited ? `Inherit: ${inherited.value} (from ${inherited.from})` : "Inherit: none"}</option>
+        <option value={NO_IDENTITY}>None — username only</option>
+        {identities.map((i) => (
+          <option key={i.id} value={i.id} disabled={i.id !== value && !!held?.(i.id)}>
+            {i.label} ({i.username})
+          </option>
+        ))}
+      </select>
+      <BlockedHint id={whyId} reason={why} />
+    </>
   );
 }
 

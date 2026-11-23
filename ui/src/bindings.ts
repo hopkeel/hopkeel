@@ -226,6 +226,7 @@ export const commands = {
 	firstSecretDone: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("first_secret_done", { vaultId }, options),
 	setSendReview: (vaultId: string, ask: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_send_review", { vaultId, ask }, options),
 	setAdminOnlySecrets: (vaultId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_admin_only_secrets", { vaultId, on }, options),
+	adminOnlyProbe: (vaultId: string, probe: AdminOnlyProbe, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("admin_only_probe", { vaultId, probe }, options),
 	/**  Resumes sync; the next round starts within a second. */
 	resumeSync: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("resume_sync", { vaultId }, options),
 	/**
@@ -444,6 +445,14 @@ export type AdminDto = {
 	/**  This device key signed the vault's anchor: the one the trust pin is checked against. */
 	signed_anchor: boolean,
 };
+
+/**
+ *  An edit the UI asks about before offering it (re-review N2/N3): would the admin-only rule
+ *  refuse it here? Nothing is written.
+ */
+export type AdminOnlyProbe = 
+/**  A host saved (`host_id` None: a new one) in `folder` with this identity and route. */
+{ type: "SaveHost"; host_id: string | null; folder: string[]; identity: string | null; no_identity: boolean; jump: string[] | null } | { type: "DeleteHosts"; ids: string[] } | { type: "MoveFolder"; from: string[]; to: string[] } | { type: "DeleteFolder"; folder: string[] };
 
 export type AppError = {
 	kind: string,
@@ -1027,6 +1036,11 @@ export type HostSummary = {
 	unverified_change: string | null,
 	/**  How many waiting changes touch it (the route card's "1 unverified change waiting"). */
 	unverified_waiting: number,
+	/**
+	 *  The host holds a sealed value of its own (one-time-code key, proxy password, sealed
+	 *  variable): deleting it removes one, which the admin-only rule keeps from members.
+	 */
+	holds_secrets: boolean,
 };
 
 /**
@@ -2053,6 +2067,13 @@ export type VaultOverviewDto = {
 	folders: number,
 	secrets: number,
 	format: string,
+	/**
+	 *  Saved passwords and keys this person reads that this device can't open yet: under the
+	 *  admin-only rule an admin's Hopkeel shares them (re-review N4).
+	 */
+	not_shared: number,
+	/**  This device's name, for saying which device they aren't shared with. */
+	device_name: string,
 };
 
 /**  One step of a clone or create reached; `url` says which form it belongs to. */
@@ -2115,8 +2136,21 @@ export type VaultSummaryDto = {
 	read_only_reason?: ReadOnlyReason | null,
 	/**  This device's changes waiting in Ready to send (owner R2): never pushed until sent. */
 	ready_to_send: number,
-	/**  "Only admins can add keys and passwords" is on (at the trusted head or here). */
+	/**
+	 *  "Only admins can add, change or remove keys and passwords" is on (at the trusted head or
+	 *  here).
+	 */
 	admin_only_secrets: boolean,
+	/**
+	 *  Folders whose own settings hold a sealed value: under the admin-only rule a member can't
+	 *  delete them.
+	 */
+	secret_folders: string[][],
+	/**
+	 *  The rule is on in its v1 form (R2's add-only meaning): admins are offered the update to
+	 *  the strict form.
+	 */
+	admin_only_outdated: boolean,
 	/**
 	 *  Syncs over https through the system git credential helper, which background rounds can't
 	 *  use: "Sign in to sync" until a token is added.

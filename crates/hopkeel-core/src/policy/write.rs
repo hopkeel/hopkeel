@@ -28,8 +28,16 @@ use crate::Result;
 /// - `.hopkeel/members/<x>.toml`: the person in it changing only their devices, signed by one
 ///   of their existing devices. Everything else needs admin.
 ///
-/// - With the vault's admin-only rule on ([`Policy::admin_only_secrets`]), a new
-///   `secrets/<id>.age` is admins only.
+/// - With the vault's admin-only rule on ([`Policy::admin_only_secrets`]) in its strict form
+///   ([`Policy::admin_only_strict`], owner ruling 2026-11-22: admins re-encrypt), for a member:
+///   any change to a `secrets/<id>.age` (add, new value, removal, re-seal); dropping, re-pointing
+///   or moving to another role a sealed value a host, folder settings, identity or key names
+///   (compared by kind and id across every file carrying the id; folder settings naming one may
+///   only move unchanged); a new file carrying an id another host, identity or key carries; and
+///   any change of who reads a sealed value the file reaches, before or after. In its v1 form
+///   (as R2 wrote it) only a new `secrets/<id>.age` is admins only, so history keeps verifying.
+/// - A device a members file adds may not reuse an age key any member's device or recovery
+///   holds, nor one any members file listed earlier in history (`retired`).
 ///
 /// On top of that, for a non-admin:
 /// - What a host, folder settings, identity or key file newly reaches (through every reference,
@@ -44,6 +52,10 @@ use crate::Result;
 ///   (absent before) with a segment that is not ASCII or not a valid new folder name
 ///   (`validate_new_segment`): a filesystem could alias it to another (Unicode normalisation, a
 ///   trailing dot or space). Existing paths stay editable and deletable.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the verifier's inputs: who, which path, both trees and two history lookups"
+)]
 pub fn may_write(
     p: &Policy,
     signer: &Member,
@@ -52,6 +64,7 @@ pub fn may_write(
     before: &dyn Tree,
     after: &dyn Tree,
     creator: &dyn Fn(EntityId) -> Result<Option<EntityId>>,
+    retired: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<bool> {
     let c = Ctx {
         p,
@@ -60,6 +73,7 @@ pub fn may_write(
         before,
         after,
         creator,
+        retired,
     };
     check(&c, path, true)
 }
@@ -74,6 +88,8 @@ struct Ctx<'a> {
     after: &'a dyn Tree,
     /// A secret's creator.
     creator: &'a dyn Fn(EntityId) -> Result<Option<EntityId>>,
+    /// Whether an age key was listed by a members file earlier in history.
+    retired: &'a dyn Fn(&str) -> Result<bool>,
 }
 
 fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
@@ -89,14 +105,18 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
         return Ok(true);
     }
     let rule = Rule { p, who: signer.id };
-    // "Only admins can add keys and passwords": no new sealed secret from a member. Re-sealing
-    // an existing one (who reads it moved) is still theirs to do.
-    if p.admin_only_secrets
-        && path.starts_with(&format!("{SECRETS_DIR}/"))
-        && before.read(path)?.is_none()
-        && after.read(path)?.is_some()
-    {
-        return Ok(false);
+    // The admin-only rule. Strict: a member's change touches no sealed file at all, re-seals
+    // included. v1 (R2's meaning, for history): only a new sealed file is admins only.
+    if p.admin_only_secrets && path.starts_with(&format!("{SECRETS_DIR}/")) {
+        let (b, a) = (before.read(path)?, after.read(path)?);
+        let refused = if p.admin_only_strict {
+            b != a
+        } else {
+            b.is_none() && a.is_some()
+        };
+        if refused {
+            return Ok(false);
+        }
     }
     // Only a new path can create an alias; what already exists stays editable.
     let plain = |s: &str| s.is_ascii() && validate_new_segment(s).is_ok();
@@ -158,14 +178,170 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
             reached || rule.any_editor()
         }
         ".hopkeel" if path.starts_with(&format!("{MEMBERS_DIR}/")) => {
-            own_devices_only(p, signer, signer_device, path, before, after)?
+            own_devices_only(p, signer, signer_device, path, before, after, c.retired)?
         }
         _ => false,
     };
-    Ok(
-        base && new_reach_ok(c, &rule, top, &file, path)?
-            && (!dups || ids_ok(c, top, &file, path)?),
-    )
+    Ok(base
+        && new_reach_ok(c, &rule, top, &file, path)?
+        && (!dups || ids_ok(c, top, &file, path)?)
+        && (!p.admin_only_strict || strict_ok(c, top, &file, path)?))
+}
+
+/// The roles of the sealed values a file names itself (see [`SecretRoles`]).
+fn roles_in(top: &str, file: &str, bytes: Option<&[u8]>) -> SecretRoles {
+    let Some(b) = bytes else {
+        return vec![];
+    };
+    let roles = match top {
+        HOSTS_DIR if file == FOLDER_SETTINGS_FILE => {
+            parse::<FolderSettings>(b).map(|x| x.secret_roles())
+        }
+        HOSTS_DIR => parse::<Host>(b).map(|x| x.secret_roles()),
+        IDENTITIES_DIR => parse::<Identity>(b).map(|x| x.secret_roles()),
+        KEYS_DIR => parse::<SshKey>(b).map(|x| x.secret_roles()),
+        _ => None,
+    };
+    roles.unwrap_or_default()
+}
+
+/// The entity files of `t` (hosts, identities, keys; not folder settings).
+fn entity_files(t: &dyn Tree) -> Result<Vec<String>> {
+    Ok(t.list()?
+        .into_iter()
+        .filter(|q| {
+            [HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR]
+                .iter()
+                .any(|d| q.starts_with(&format!("{d}/")))
+                && !q.ends_with(FOLDER_SETTINGS_FILE)
+        })
+        .collect())
+}
+
+/// Every file of `t` carrying entity id `id` (of any kind), with its kind (top dir) and roles.
+fn carriers(t: &dyn Tree, id: EntityId) -> Result<Vec<(String, SecretRoles)>> {
+    let mut out = vec![];
+    for q in entity_files(t)? {
+        let Some(b) = t.read(&q)? else { continue };
+        if parse::<HasId>(&b).is_some_and(|x| x.id == id) {
+            let (top, rest) = q.split_once('/').unwrap_or_default();
+            let file = rest.rsplit('/').next().unwrap_or_default();
+            out.push((top.to_owned(), roles_in(top, file, Some(&b))));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The strict admin-only rule for a member's host, folder settings, identity or key file (see
+/// [`may_write`]).
+// shortcut: lists and parses the whole tree several times per file; build one index per change if verifying gets slow.
+fn strict_ok(c: &Ctx<'_>, top: &str, file: &str, path: &str) -> Result<bool> {
+    if !matches!(top, HOSTS_DIR | IDENTITIES_DIR | KEYS_DIR) {
+        return Ok(true);
+    }
+    let (b, a) = (c.before.read(path)?, c.after.read(path)?);
+    if b == a {
+        return Ok(true);
+    }
+    let (rb, ra) = (
+        roles_in(top, file, b.as_deref()),
+        roles_in(top, file, a.as_deref()),
+    );
+    // One sealed value named twice by one file is a role it didn't have.
+    let mut ids: Vec<EntityId> = ra.iter().map(|(_, s)| *s).collect();
+    ids.sort();
+    ids.dedup();
+    if ids.len() != ra.len() {
+        return Ok(false);
+    }
+    if top == HOSTS_DIR && file == FOLDER_SETTINGS_FILE {
+        if rb != ra {
+            // `x` sits in `to` at another settings path where `from` doesn't have it.
+            let moved = |x: &[u8], from: &dyn Tree, to: &dyn Tree| -> Result<bool> {
+                for q in to.list()? {
+                    if q != path
+                        && q.ends_with(FOLDER_SETTINGS_FILE)
+                        && to.read(&q)?.as_deref() == Some(x)
+                        && from.read(&q)?.as_deref() != Some(x)
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            };
+            let gone_ok = match &b {
+                Some(x) if !rb.is_empty() => moved(x, c.before, c.after)?,
+                _ => true,
+            };
+            let came_ok = match &a {
+                Some(x) if !ra.is_empty() => moved(x, c.after, c.before)?,
+                _ => true,
+            };
+            if !(gone_ok && came_ok) {
+                return Ok(false);
+            }
+        }
+    } else {
+        for bytes in [&b, &a].into_iter().flatten() {
+            let Some(id) = parse::<HasId>(bytes).map(|x| x.id) else {
+                return Ok(false);
+            };
+            let (cb, ca) = (carriers(c.before, id)?, carriers(c.after, id)?);
+            // A new file carrying an id another entity file carries could hide a change.
+            if ca.len() > 1 && ca.len() > cb.len() {
+                return Ok(false);
+            }
+            if cb != ca {
+                // Same files, same kinds, same roles; anything else changed what is named.
+                let named = |v: &[(String, SecretRoles)]| -> Vec<(String, SecretRoles)> {
+                    v.iter().filter(|(_, r)| !r.is_empty()).cloned().collect()
+                };
+                if named(&cb) != named(&ca) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    readers_kept(c, top, file, b.as_deref(), a.as_deref())
+}
+
+/// Every sealed value `top/file` reaches (through identities, keys and jump hosts), before or
+/// after, keeps exactly its readers (review I1): a member never decides who reads a credential.
+fn readers_kept(
+    c: &Ctx<'_>,
+    top: &str,
+    file: &str,
+    b: Option<&[u8]>,
+    a: Option<&[u8]>,
+) -> Result<bool> {
+    let refs = |x: Option<&[u8]>| x.map(|x| direct_refs(top, file, x)).unwrap_or_default();
+    let (ib, ia) = (Index::of(c.before)?, Index::of(c.after)?);
+    let mut reached: HashSet<EntityId> = HashSet::new();
+    for n in ib.reach(refs(b)).into_iter().chain(ia.reach(refs(a))) {
+        if let Node::Secret(s) = n {
+            reached.insert(s);
+        }
+    }
+    if reached.is_empty() {
+        return Ok(true);
+    }
+    let (rb, ra) = (
+        super::Readers::new(c.p, c.before)?,
+        super::Readers::new(c.p, c.after)?,
+    );
+    for s in reached {
+        if rb.people(s, || (c.creator)(s))? != ra.people(s, || (c.creator)(s))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// An entity file's id, whatever else it holds.
+#[derive(Deserialize)]
+struct HasId {
+    id: EntityId,
 }
 
 /// The signer's levels.
@@ -346,6 +522,7 @@ fn own_devices_only(
     path: &str,
     before: &dyn Tree,
     after: &dyn Tree,
+    retired: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<bool> {
     let read = |t: &dyn Tree| -> Result<Option<Member>> {
         Ok(t.read(path)?.and_then(|b| Member::parse(&b).ok()))
@@ -374,7 +551,37 @@ fn own_devices_only(
                     || m.devices
                         .iter()
                         .any(|d| super::canon_age(&d.age) == a.recovery)
-            }));
+            })
+            // Nor one any members file listed before (round 2 I-1): never a removed key.
+            && !retired(&a.recovery)?);
+    // An existing device keeps its age key: no change in core ever rewrites it (re-review N1).
+    if a.devices.iter().any(|d| {
+        b.devices
+            .iter()
+            .any(|x| x.id == d.id && super::canon_age(&x.age) != super::canon_age(&d.age))
+    }) {
+        return Ok(false);
+    }
+    // A device added here holds an age key no one holds now (device or recovery) and no members
+    // file listed before (review M4): a peer would otherwise seal to a stranger's or removed key.
+    for d in a
+        .devices
+        .iter()
+        .filter(|d| !b.devices.iter().any(|x| x.id == d.id))
+    {
+        let age = super::canon_age(&d.age);
+        let held = p.members.iter().any(|m| {
+            super::canon_age(&m.recovery) == age
+                || m.devices.iter().any(|o| super::canon_age(&o.age) == age)
+        }) || a
+            .devices
+            .iter()
+            .filter(|o| o.id != d.id)
+            .any(|o| super::canon_age(&o.age) == age);
+        if held || retired(&age)? {
+            return Ok(false);
+        }
+    }
     Ok(b.id == signer.id
         && a.id == signer.id
         && (a.role, &a.name) == (b.role, &b.name)
@@ -406,6 +613,7 @@ mod tests {
             &w.tree,
             &t,
             &w.creator(),
+            &|_| Ok(false),
         )
         .unwrap()
     }
@@ -897,6 +1105,14 @@ mod tests {
         let mut new_dev = w.staging.devices[0].clone();
         new_dev.id = EntityId::new();
         new_dev.ssh = ssh_line();
+        // Its own age key is taken (review M4): refused; a fresh one goes in.
+        assert!(!may(
+            &w,
+            &w.staging,
+            &path,
+            edit(&|m| m.devices.push(new_dev.clone()))
+        ));
+        new_dev.age = age_line();
         assert!(may(
             &w,
             &w.staging,
@@ -947,7 +1163,8 @@ mod tests {
             &path,
             &w.tree,
             &t,
-            &w.creator()
+            &w.creator(),
+            &|_| Ok(false),
         )
         .unwrap());
         // Someone else's file.
@@ -1062,7 +1279,8 @@ mod tests {
             &path,
             &w.tree,
             &t,
-            &w.creator()
+            &w.creator(),
+            &|_| Ok(false),
         )
         .unwrap());
     }

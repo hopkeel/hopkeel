@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, onTestFinished, vi } from "vitest";
 
@@ -52,6 +52,7 @@ vi.mock("../../bindings", () => ({
     listVaults: vi.fn(async () => []),
     firstSecret: vi.fn(async () => null),
     firstSecretDone: vi.fn(async () => null),
+    adminOnlyProbe: vi.fn(async () => null),
   },
 }));
 import { commands, type IdentitySummary, type ProxyForm } from "../../bindings";
@@ -307,4 +308,100 @@ it("a sealed value saved into a team vault asks the first-secret confirm, naming
   await userEvent.click(within(ask).getByRole("button", { name: "Save" }));
   await vi.waitFor(() => expect(commands.saveHost).toHaveBeenCalled());
   expect(commands.firstSecretDone).toHaveBeenCalledWith("t1");
+});
+
+it("a member's secret fields are greyed with the reason when only admins change keys and passwords", async () => {
+  const base = await commands.getHost("h1");
+  vi.mocked(commands.getHost).mockResolvedValueOnce({
+    ...base,
+    vault_id: "t1",
+    proxy: { kind: "socks5", host: "gw", port: 1080, username: "me", password: null, has_password: true },
+    env: {
+      API_TOKEN: { value: null, sealed: true, keep: "s1", unseal: false },
+      REGION: { value: "eu", sealed: false, keep: null, unseal: false },
+    },
+  });
+  await open();
+  useHosts.setState({
+    vaults: [
+      { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true },
+    ] as never,
+  });
+  const pw = await screen.findByLabelText("Proxy password");
+  expect(pw).toBeDisabled();
+  expect(pw).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
+  expect(screen.getByRole("button", { name: "Remove stored password" })).toBeDisabled();
+  // No switch that would drop the stored password: Inherit, None, an empty username, Reset.
+  const kind = within(screen.getByRole("combobox", { name: "Proxy type" }));
+  expect(kind.getByRole("option", { name: /^Inherit/ })).toBeDisabled();
+  expect(kind.getByRole("option", { name: "None — connect directly" })).toBeDisabled();
+  expect(kind.getByRole("option", { name: "HTTP CONNECT" })).toBeEnabled();
+  expect(screen.getByLabelText("Proxy username")).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Reset Proxy to inherited" })).toBeNull();
+  // A sealed value can't be replaced, unsealed or removed; a plain one can't be sealed. Plain edits stay open.
+  expect(screen.getByLabelText("Value of API_TOKEN, sealed")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Unseal API_TOKEN" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Remove API_TOKEN" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Seal REGION" })).toBeDisabled();
+  expect(screen.getByRole("textbox", { name: "Value of REGION" })).toBeEnabled();
+  expect(screen.getByLabelText("Proxy host")).toBeEnabled();
+  // A pasted value that looks secret comes in sealed: never trapped, it can still be removed (save refuses it).
+  await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+  fireEvent.paste(screen.getByRole("textbox", { name: "Name, row 3" }), {
+    clipboardData: { getData: () => "PGHOST=db\nPGPASSWORD=pw" },
+  });
+  expect(screen.getByLabelText("Value of PGPASSWORD, sealed")).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Remove PGPASSWORD" })).toBeEnabled();
+  // It sealed itself: the reason shows on the row (saving refuses it).
+  expect(screen.getByLabelText("Value of PGPASSWORD, sealed")).toHaveAccessibleDescription(
+    "Only admins can add, change or remove keys and passwords in this vault.",
+  );
+  // An admin is not held back.
+  useHosts.setState({
+    vaults: [{ id: "t1", name: "ARIA Team Vault", role: "admin", read_only: false, admin_only_secrets: true }] as never,
+  });
+  await vi.waitFor(() => expect(screen.getByLabelText("Proxy password")).toBeEnabled());
+});
+
+it("a member's folder and identity choices are greyed exactly where core would refuse them (probe)", async () => {
+  const base = await commands.getHost("h1");
+  vi.mocked(commands.getHost).mockResolvedValueOnce({ ...base, vault_id: "t1" });
+  // Core says: the identity "ops" and the folder "staging" would re-seal; nothing else would.
+  vi.mocked(commands.adminOnlyProbe).mockImplementation(async (_v, p) =>
+    p.type === "SaveHost" && (p.identity === "i1" || p.folder.join("/") === "staging")
+      ? "Only admins can add, change or remove keys and passwords in this vault."
+      : null,
+  );
+  await open([
+    { id: "h1", label: "db-5", vault_id: "t1", holds_secrets: true, auth: null },
+    { id: "j1", label: "bastion", vault_id: "t1", holds_secrets: true, auth: null, hostname: "b", port: 22 },
+  ] as never);
+  useHosts.setState({
+    vaults: [
+      { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true },
+    ] as never,
+    identities: [
+      { id: "i1", label: "ops", username: "ops", auth_type: "key", vault_id: "t1" },
+      { id: "i3", label: "lab", username: "lab", auth_type: "agent", vault_id: "t1" },
+    ],
+  });
+  const pick = within(screen.getByRole("combobox", { name: "Identity for this host" }));
+  await vi.waitFor(() => expect(pick.getByRole("option", { name: "ops (ops)" })).toBeDisabled());
+  expect(pick.getByRole("option", { name: "lab (lab)" })).toBeEnabled();
+  // The folder field takes any name; one core would refuse says why and holds Save.
+  const folder = screen.getByLabelText("Folder");
+  expect(folder).toBeEnabled();
+  await userEvent.clear(folder);
+  await userEvent.type(folder, "staging");
+  await vi.waitFor(() =>
+    expect(folder).toHaveAccessibleDescription(
+      "Only admins can add, change or remove keys and passwords in this vault.",
+    ),
+  );
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await userEvent.clear(folder);
+  await userEvent.type(folder, "prod/replicas");
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+  vi.mocked(commands.adminOnlyProbe).mockImplementation(async () => null);
+  useHosts.setState({ vaults: [] });
 });

@@ -89,7 +89,7 @@ impl Vault {
                 Ok(id)
             }
             Err(e) => {
-                self.undo(&paths);
+                let e = self.undone(&paths, e);
                 if prior.is_none() {
                     let _ = self.guard.remove(&rel);
                 }

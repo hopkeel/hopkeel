@@ -1,5 +1,6 @@
+import { useId } from "react";
 import { type ProxyForm, type ProxyType } from "../../bindings";
-import { InheritRow, levelName, type Inherited, type Level } from "./common";
+import { BlockedHint, InheritRow, levelName, type Inherited, type Level } from "./common";
 
 /** The proxy fields of a host or folder form. */
 export type ProxyFields = { proxy: ProxyForm | null; no_proxy: boolean };
@@ -26,12 +27,18 @@ export function ProxyRow({
   value,
   inherited,
   onChange,
+  secretWhy = null,
 }: Readonly<{
   value: ProxyFields;
   inherited: Inherited<ProxyForm | null>;
   onChange: (v: ProxyFields) => void;
+  /** Why the password can't be set or removed here (the admin-only rule), null when it can. */
+  secretWhy?: string | null;
 }>) {
+  const whyId = useId();
   const { proxy, no_proxy } = value;
+  // A stored password the rule keeps: no switch that would drop it (Inherit, None, no username).
+  const keeps = !!secretWhy && !!proxy?.has_password;
   const choice = no_proxy ? NONE : (proxy?.kind ?? "");
   const inh = inherited && { value: inherited.value ? proxyText(inherited.value) : "Direct", from: inherited.from };
   const patch = (p: Partial<ProxyForm>) => proxy && onChange({ proxy: { ...proxy, ...p }, no_proxy: false });
@@ -56,11 +63,20 @@ export function ProxyRow({
       label="Proxy"
       own={choice !== ""}
       inherited={inh}
-      reset={() => onChange({ proxy: null, no_proxy: false })}
+      reset={keeps ? undefined : () => onChange({ proxy: null, no_proxy: false })}
     >
-      <select aria-label="Proxy type" value={choice} onChange={(e) => pick(e.target.value)}>
-        <option value="">Inherit: {inh ? `${inh.value} (from ${inh.from})` : "direct"}</option>
-        <option value={NONE}>None — connect directly</option>
+      <select
+        aria-label="Proxy type"
+        value={choice}
+        aria-describedby={keeps ? whyId : undefined}
+        onChange={(e) => pick(e.target.value)}
+      >
+        <option value="" disabled={keeps}>
+          Inherit: {inh ? `${inh.value} (from ${inh.from})` : "direct"}
+        </option>
+        <option value={NONE} disabled={keeps}>
+          None — connect directly
+        </option>
         <option value="socks5">{KINDS.socks5.name}</option>
         <option value="http">{KINDS.http.name}</option>
       </select>
@@ -86,6 +102,8 @@ export function ProxyRow({
             <input
               autoComplete="off"
               value={proxy.username ?? ""}
+              disabled={keeps}
+              aria-describedby={keeps ? whyId : undefined}
               onChange={(e) => patch({ username: e.target.value || null })}
             />
           </label>
@@ -95,16 +113,24 @@ export function ProxyRow({
               type="password"
               autoComplete="new-password"
               value={proxy.password ?? ""}
-              disabled={!proxy.username}
+              disabled={!proxy.username || !!secretWhy}
+              aria-describedby={secretWhy ? whyId : undefined}
               placeholder={proxy.has_password ? "Stored — leave blank to keep" : ""}
               onChange={(e) => patch({ password: e.target.value || null })}
             />
           </label>
           {proxy.has_password && (
-            <button type="button" className="link-btn" onClick={() => patch({ has_password: false, password: null })}>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={!!secretWhy}
+              aria-describedby={secretWhy ? whyId : undefined}
+              onClick={() => patch({ has_password: false, password: null })}
+            >
               Remove stored password
             </button>
           )}
+          <BlockedHint id={whyId} reason={secretWhy} />
         </div>
       )}
     </InheritRow>

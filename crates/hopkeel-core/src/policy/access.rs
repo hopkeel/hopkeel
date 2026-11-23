@@ -88,9 +88,14 @@ pub struct Policy {
     /// Files that did not load and were skipped. A bad `access.toml` gives no grants at all:
     /// dropping only the bad rule could leave a wider one nearer the root in force.
     pub errors: Vec<LoadError>,
-    /// "Only admins can add keys and passwords" (`.hopkeel/rules.toml`, off by default): a
-    /// member may not add a sealed secret. A rules file that doesn't load turns it on.
+    /// "Only admins can add, change or remove keys and passwords" (`.hopkeel/rules.toml`, off by
+    /// default): a member's change touches no sealed value at all (no add, change, removal or
+    /// re-seal: an admin's device re-encrypts). A rules file that doesn't load turns it on.
     pub admin_only_secrets: bool,
+    /// The rule is written in its strict form (`version = 2`, review I3). A v1 rule, as R2 wrote
+    /// it, keeps its old meaning when history is judged: only adding a sealed value is admins only.
+    /// A rules file that doesn't load counts as strict.
+    pub admin_only_strict: bool,
 }
 
 /// `.hopkeel/rules.toml`: the vault's team rules. Unknown keys are ignored so a newer build's
@@ -99,11 +104,22 @@ pub struct Policy {
 struct RulesFile {
     #[serde(default)]
     admin_only_secrets: bool,
+    /// 2: the strict admin-only rule (no add, change, removal or re-seal by a member). Absent (1):
+    /// R2's add-only meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<u32>,
 }
 
-/// The rules as `rules.toml` holds them.
+/// The strict form of the admin-only rule.
+const RULES_STRICT: u32 = 2;
+
+/// The rules as `rules.toml` holds them; the rule is written in its strict form.
 pub(crate) fn rules_toml(admin_only_secrets: bool) -> Result<String> {
-    toml::to_string(&RulesFile { admin_only_secrets }).map_err(|e| CoreError::Parse(e.to_string()))
+    toml::to_string(&RulesFile {
+        admin_only_secrets,
+        version: admin_only_secrets.then_some(RULES_STRICT),
+    })
+    .map_err(|e| CoreError::Parse(e.to_string()))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
@@ -116,7 +132,7 @@ impl Member {
     pub fn to_toml(&self) -> Result<String> {
         toml::to_string(self).map_err(|e| CoreError::Parse(e.to_string()))
     }
-    pub(super) fn parse(bytes: &[u8]) -> Result<Member> {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Member> {
         parse(bytes)
     }
 }
@@ -178,9 +194,14 @@ impl Policy {
         }
         if let Some(bytes) = tree.read(RULES_FILE)? {
             match parse::<RulesFile>(&bytes) {
-                Ok(r) => p.admin_only_secrets = r.admin_only_secrets,
+                Ok(r) => {
+                    p.admin_only_secrets = r.admin_only_secrets;
+                    p.admin_only_strict =
+                        r.admin_only_secrets && r.version.unwrap_or(1) >= RULES_STRICT;
+                }
                 Err(e) => {
                     p.admin_only_secrets = true;
+                    p.admin_only_strict = true;
                     p.errors.push(fail(RULES_FILE, e));
                 }
             }

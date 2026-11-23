@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { commands, type TotpCode, type TotpTarget } from "../../bindings";
-import { errText, mutate, useHosts } from "../../state/hosts";
+import { errText, mutate, secretBlock, useHosts } from "../../state/hosts";
 import { useFirstSecret } from "../vaults/FirstSecret";
 import { InfoTip } from "../../app/InfoTip";
-import { InheritRow } from "../hosts/common";
+import { BlockedHint, InheritRow } from "../hosts/common";
 import { CodeRing } from "./CodeRing";
 import { TOTP_RISK, formatCode, fromText, useTotpCode } from "./useTotpCode";
 import "../settings/settings.css";
@@ -44,7 +44,18 @@ function CodeBox({ code, children }: { code: TotpCode; children?: ReactNode }) {
 }
 
 /** Paste a key or link; the input is a password field, cleared once saved. */
-function PasteKey({ target, onSaved, onCancel }: { target: TotpTarget; onSaved: () => void; onCancel?: () => void }) {
+function PasteKey({
+  target,
+  onSaved,
+  onCancel,
+  whyId,
+}: Readonly<{
+  target: TotpTarget;
+  onSaved: () => void;
+  onCancel?: () => void;
+  /** The admin-only rule's hint: set, the key can't be pasted. */
+  whyId?: string;
+}>) {
   const [input, setInput] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const first = useFirstSecret();
@@ -85,6 +96,8 @@ function PasteKey({ target, onSaved, onCancel }: { target: TotpTarget; onSaved: 
           aria-label="Paste key or otpauth:// link"
           placeholder="Paste key or otpauth:// link"
           value={input}
+          disabled={!!whyId}
+          aria-describedby={whyId}
           aria-invalid={err !== null}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -168,6 +181,17 @@ function FillOptions({ target, code, onChange }: { target: TotpTarget; code: Tot
 /** The editors' one-time-code field. `target` null: the host or identity is not saved yet. Must be memoised. */
 export function TotpField({ target }: { target: TotpTarget | null }) {
   const { code, err, reload } = useTotpCode(target);
+  // The admin-only rule, in the vault that holds the key: no key set, replaced or removed.
+  const why = useHosts((s) => {
+    if (!target) return null;
+    const vault =
+      target.type === "Folder"
+        ? target.value.vault_id
+        : (target.type === "Host" ? s.hosts : s.identities).find((x) => x.id === target.value)?.vault_id;
+    return secretBlock(s.vaults, vault);
+  });
+  const whyId = useId();
+  const held = why ? whyId : undefined;
   const [replacing, setReplacing] = useState(false);
   const [removeErr, setRemoveErr] = useState<string | null>(null);
   const own = code?.from.type === "Own";
@@ -201,13 +225,21 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
             {code && !own && <CodeBox code={code} />}
             {own && code && !replacing ? (
               <CodeBox code={code}>
-                <button type="button" className="btn btn-sm" onClick={() => setReplacing(true)}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!!held}
+                  aria-describedby={held}
+                  onClick={() => setReplacing(true)}
+                >
                   Replace…
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm btn-danger"
                   aria-label="Remove one-time code"
+                  disabled={!!held}
+                  aria-describedby={held}
                   onClick={() => void remove()}
                 >
                   Remove
@@ -221,8 +253,10 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
                   reload();
                 }}
                 onCancel={replacing ? () => setReplacing(false) : undefined}
+                whyId={held}
               />
             )}
+            <BlockedHint id={whyId} reason={why} />
             {own && code && <FillOptions target={target} code={code} onChange={reload} />}
             {/* Plain for now; the warning style once team vaults exist. */}
             <p className="note">{TOTP_RISK}</p>

@@ -23,8 +23,10 @@ pub const MEMBERS_DIR: &str = ".hopkeel/members";
 pub const ACCESS_FILE: &str = ".hopkeel/access.toml";
 /// The vault's team rules (admins only), read into [`Policy`].
 pub const RULES_FILE: &str = ".hopkeel/rules.toml";
-/// Why a member may not add a key or password while the admin-only rule is on (UI and core).
-pub const ADMIN_ONLY_SECRETS: &str = "Only admins can add keys and passwords in this vault.";
+/// Why a member may not add, change or remove a key or password while the admin-only rule is on
+/// (UI and core).
+pub const ADMIN_ONLY_SECRETS: &str =
+    "Only admins can add, change or remove keys and passwords in this vault.";
 
 /// A vault's files at one point: a change, or the working tree. Paths are vault-relative and
 /// `/`-separated.
@@ -64,4 +66,32 @@ pub(crate) fn canon_age(s: &str) -> String {
     s.trim()
         .parse::<age::x25519::Recipient>()
         .map_or_else(|_| s.to_owned(), |r| r.to_string())
+}
+
+/// Every device age key and recovery key any members file listed in the history up to `at`
+/// (canonical form): a key once used in the vault is never taken again by a new device or as a
+/// recovery (review M4, round 2 I-1).
+// shortcut: reads every change that touched a members file; cache per vault if histories grow long.
+pub fn ages_in_history(
+    store: &dyn VaultStore,
+    at: &ChangeId,
+) -> Result<std::collections::HashSet<String>> {
+    let mut out = std::collections::HashSet::new();
+    for c in store.range(None, at)? {
+        let parent = store.parents(&c)?.into_iter().next();
+        for path in store.changed_paths(parent.as_ref(), &c)? {
+            if !path.starts_with(&format!("{MEMBERS_DIR}/")) {
+                continue;
+            }
+            let Some(bytes) = store.read_at(&c, &path)? else {
+                continue;
+            };
+            if let Ok(m) = Member::parse(&bytes) {
+                out.extend(m.devices.iter().map(|d| canon_age(&d.age)));
+                // A recovery key is sealed to as well: it is never taken again either (round 2 I-1).
+                out.insert(canon_age(&m.recovery));
+            }
+        }
+    }
+    Ok(out)
 }

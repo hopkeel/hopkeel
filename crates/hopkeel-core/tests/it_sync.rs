@@ -1075,6 +1075,69 @@ mod team {
         .unwrap();
     }
 
+    /// `p` writes (or with None removes) several files as one signed change made by hand.
+    pub fn signed_files(p: &Peer, files: &[(&str, Option<Vec<u8>>)], summary: &str) {
+        signed_files_as(&p.root, p.vault.id(), &p.dev, files, summary);
+    }
+
+    /// `signed_files` in the clone at `root`, signed by `dev` (who may not have a clone).
+    pub fn signed_files_as(
+        root: &Path,
+        vault: EntityId,
+        dev: &Dev,
+        files: &[(&str, Option<Vec<u8>>)],
+        summary: &str,
+    ) {
+        let p = (root, vault, dev);
+        let repo = git2::Repository::open(p.0).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let mut idx = repo.index().unwrap();
+        let mut hashes = vec![];
+        for (rel, bytes) in files {
+            let abs = p.0.join(rel);
+            match bytes {
+                Some(b) => {
+                    std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+                    std::fs::write(&abs, b).unwrap();
+                    idx.add_path(Path::new(rel)).unwrap();
+                }
+                None => {
+                    std::fs::remove_file(&abs).unwrap();
+                    idx.remove_path(Path::new(rel)).unwrap();
+                }
+            }
+            hashes.push(FileHash {
+                path: (*rel).into(),
+                sha256: bytes.as_deref().map(hex),
+            });
+        }
+        idx.write().unwrap();
+        let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+        let m = Manifest {
+            format: 1,
+            kind: Kind::Change,
+            vault: p.1,
+            person: p.2.ks.person(),
+            device: p.2.ks.device(),
+            time: 1,
+            summary: summary.into(),
+            parents: vec![head.id().to_string()],
+            files: hashes,
+            endorses: None,
+        };
+        let s = Signed::sign(m, &*p.2.ks).unwrap();
+        let sig = git2::Signature::now("t", "t@localhost").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            &embed(summary, &s),
+            &tree,
+            &[&head],
+        )
+        .unwrap();
+    }
+
     fn hex(b: &[u8]) -> String {
         Sha256::digest(b)
             .iter()
@@ -5098,8 +5161,9 @@ mod team {
         .is_err());
     }
 
-    /// "Only admins can add keys and passwords": refused in core for a member, before a commit,
-    /// with the reason; a change made past that check is refused by the verifier too.
+    /// "Only admins can add, change or remove keys and passwords": refused in core for a member,
+    /// before a commit, with the reason; a change made past that check is refused by the verifier
+    /// too.
     pub fn admin_only_secrets_refused_in_core_for_member(w: Where, rt: tokio::runtime::Handle) {
         let (mut priya, mut marco) = team(&w, &rt);
         assert!(!priya.vault.policy().admin_only_secrets, "off by default");
@@ -5149,6 +5213,451 @@ mod team {
             .vault
             .put_secret(SecretString::from("pw"), &to_me(&priya))
             .unwrap();
+    }
+
+    /// The admin-only rule covers changing a value too (owner 2026-11-22): a member's hand-made
+    /// change of an existing secret's value, sealed to the same readers so a peer opens both
+    /// versions and compares, is refused on their own device and, pushed past that, by a peer.
+    pub fn a_members_value_change_is_refused_by_a_peer(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.vault.put_admin_only_secrets(true).unwrap();
+        let readers = [
+            priya.dev.ks.device_recipient(),
+            marco.dev.ks.device_recipient(),
+        ];
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &readers)
+            .unwrap();
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        let tip = marco.remote_tip().unwrap();
+        let blob = hopkeel_core::crypto::secrets::seal(
+            &secrecy::SecretSlice::from(b"other".to_vec()),
+            &readers,
+        )
+        .unwrap();
+        signed_change(
+            &marco,
+            &format!("secrets/{id}.age"),
+            &blob,
+            "secret: change",
+        );
+        let forged = marco.head();
+        outbox::release(
+            &mut marco.vault,
+            &*marco.dev.ks,
+            marco.trust.trusted_head.as_ref(),
+            &forged,
+        )
+        .unwrap();
+        let o = marco.sync();
+        assert!(
+            matches!(o.state, SyncState::LocalChangesRefused { .. }),
+            "{o:?}"
+        );
+        assert_eq!(marco.remote_tip().as_ref(), Some(&tip));
+        // Pushed by hand: Priya's device refuses it and keeps the value it trusts.
+        assert_eq!(
+            marco
+                .remote
+                .push(marco.vault.store().unwrap(), &forged, None)
+                .unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = priya.sync();
+        assert!(
+            matches!(o.state, SyncState::WaitingForReview { .. }),
+            "{o:?}"
+        );
+        assert_eq!(priya.trust.trusted_head, Some(tip));
+        let pw = priya.vault.get_secret(id, &priya.dev.ks).unwrap();
+        assert_eq!(secrecy::ExposeSecret::expose_secret(&pw), "pw");
+    }
+
+    /// Owner ruling (strict): under the rule a member's new device gets its keys from an admin's
+    /// device. The member adds it without any re-seal; the admin's next round re-seals for it;
+    /// the device then joins, walks the history from genesis, trusts all of it and opens the key.
+    pub fn a_members_new_device_gets_its_keys_from_an_admin(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.vault.put_admin_only_secrets(true).unwrap();
+        let readers = [
+            priya.dev.ks.device_recipient(),
+            marco.dev.ks.device_recipient(),
+        ];
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &readers)
+            .unwrap();
+        // Db (prod/, Marco edits it) uses it: Marco reads it by the policy.
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        let phone = dev("marco-phone");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: phone.ks.device(),
+            name: phone.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: phone.ks.age_recipient().to_string(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+        };
+        let ch = marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert_eq!(ch.waiting, 1, "{ch:?}");
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        let blob = |p: &Peer| std::fs::read(p.root.join(format!("secrets/{id}.age"))).unwrap();
+        let opens =
+            |b: &[u8]| hopkeel_core::crypto::secrets::open(b, phone.ks.device_identity()).is_ok();
+        assert!(!opens(&blob(&marco)), "not before an admin re-seals");
+        // The admin's round re-seals for the new device and sends it.
+        let o = priya.sync();
+        assert_eq!(o.resealed.len(), 1, "{o:?}");
+        let o = priya.send();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        // Marco's device takes the admin's re-seal; his own device never re-sealed.
+        let o = marco.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(opens(&blob(&marco)));
+        // The new device clones: from genesis, everything verifies (`join` checks the walk reaches
+        // the tip), and it opens the key. (This test device has its own person id, so the vault
+        // opens it as a stranger: NotAMember; a real pairing adopts the person.)
+        let identity = phone.ks.device_identity().clone();
+        let (p, _) = join(&w, "marco", phone, &rt);
+        assert_eq!(p.trust.trusted_head, priya.remote_tip());
+        let plain = hopkeel_core::crypto::secrets::open(&blob(&p), &identity).unwrap();
+        assert_eq!(secrecy::ExposeSecret::expose_secret(&plain), b"pw");
+    }
+
+    /// Review I1(b): under the rule an admin's automatic re-seal follows only device and recovery
+    /// keys a members file changed, never a member's move of who reads a value. Marco (editing
+    /// prod/ and staging/) moves Db, holding a sealed variable, to staging/ (Ana reads it) and
+    /// renames his own device in the same change; under a v1 rule peers take it, but Priya's
+    /// device seals nothing to Ana.
+    pub fn admins_auto_reseal_never_follows_a_members_reader_move(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        let g = |who: &Dev, area: &str, level: Level| Grant {
+            person: who.ks.person(),
+            area: area.into(),
+            level,
+        };
+        priya
+            .vault
+            .put_access(&[
+                g(&marco.dev, "prod/", Level::Editor),
+                g(&marco.dev, "staging/", Level::Editor),
+                g(&ana, "staging/", Level::Viewer),
+            ])
+            .unwrap();
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &to_me(&priya))
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        signed_change(
+            &priya,
+            ".hopkeel/rules.toml",
+            b"admin_only_secrets = true\n",
+            "vault: rules (v1)",
+        );
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        let db = marco.host("Db");
+        let from = marco
+            .vault
+            .hosts()
+            .find(|(_, h)| h.id == db.id)
+            .map(|(f, _)| f.clone())
+            .unwrap();
+        let old_rel = format!("hosts/{}/{}.toml", from.segments().join("/"), db.slug);
+        let bytes = std::fs::read(marco.root.join(&old_rel)).unwrap();
+        let mut me = marco
+            .vault
+            .policy()
+            .member(marco.dev.ks.person())
+            .unwrap()
+            .clone();
+        me.devices[0].name = "marco-renamed".into();
+        let me_rel = format!(".hopkeel/members/{}.toml", me.slug);
+        signed_files(
+            &marco,
+            &[
+                (&old_rel, None),
+                (&format!("hosts/staging/{}.toml", db.slug), Some(bytes)),
+                (&me_rel, Some(me.to_toml().unwrap().into_bytes())),
+            ],
+            "move db, rename device",
+        );
+        // Sent as is (Marco's own app would refuse to re-seal it).
+        assert_eq!(
+            marco
+                .remote
+                .push(marco.vault.store().unwrap(), &marco.head(), None)
+                .unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(o.resealed.is_empty(), "{o:?}");
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        assert!(hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err());
+        // Re-review N4: Marco then adds a device. Priya's pass shares the value with it (only the
+        // changed member key moves), still not with Ana.
+        let phone = dev("marco-phone");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: phone.ks.device(),
+            name: phone.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: phone.ks.age_recipient().to_string(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+        };
+        let _ = marco.sync();
+        marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert!(marco.sync().pushed > 0);
+        let o = priya.sync();
+        assert_eq!(o.resealed.len(), 1, "{o:?}");
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        assert!(hopkeel_core::crypto::secrets::open(&blob, phone.ks.device_identity()).is_ok());
+        assert!(
+            hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err(),
+            "{o:?}"
+        );
+        // Round 2 I-2: the narrowing holds in later rounds. Marco adds a tablet: it gets the
+        // value, Ana still doesn't.
+        let pair = |d: &Dev| hopkeel_core::pairing::PairDevice {
+            id: d.ks.device(),
+            name: d.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: d.ks.age_recipient().to_string(),
+            ssh: d.ks.public_key().to_openssh().unwrap(),
+        };
+        let tablet = dev("marco-tablet");
+        marco
+            .vault
+            .add_own_device(&pair(&tablet), &|_, _| {})
+            .unwrap();
+        assert!(marco.sync().pushed > 0);
+        let _ = priya.sync();
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        let opens = |who: &Dev| {
+            hopkeel_core::crypto::secrets::open(&blob, who.ks.device_identity()).is_ok()
+        };
+        assert!(opens(&tablet));
+        assert!(!opens(&ana), "the tablet round widened Db to Ana");
+        // Ana (who reads staging/ by the policy, but was never sealed to) pairs a device: it
+        // doesn't get Db either.
+        let ana_phone = dev("ana-phone");
+        let mut ana_m = priya
+            .vault
+            .policy()
+            .member(ana.ks.person())
+            .unwrap()
+            .clone();
+        ana_m.devices.push(hopkeel_core::policy::Device {
+            id: ana_phone.ks.device(),
+            name: "ana-phone".into(),
+            age: ana_phone.ks.age_recipient().to_string(),
+            ssh: ana_phone.ks.public_key().to_openssh().unwrap(),
+            added: 2,
+            added_by: Some(ana.ks.device()),
+        });
+        // Signed by Ana's own device, as her pairing would be (made in Marco's clone).
+        let _ = marco.sync();
+        signed_files_as(
+            &marco.root,
+            marco.vault.id(),
+            &ana,
+            &[(
+                &format!(".hopkeel/members/{}.toml", ana_m.slug),
+                Some(ana_m.to_toml().unwrap().into_bytes()),
+            )],
+            "device: add ana-phone",
+        );
+        assert_eq!(
+            marco
+                .remote
+                .push(marco.vault.store().unwrap(), &marco.head(), None)
+                .unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        assert!(
+            hopkeel_core::crypto::secrets::open(&blob, ana_phone.ks.device_identity()).is_err(),
+            "{o:?}"
+        );
+        assert!(hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err());
+    }
+
+    /// Round 2 hardening: the walk-back skips only an admin's automatic re-seal. A member's change
+    /// that merely carries that summary (a v1-era re-seal of Db to Ana, which peers took) is still
+    /// where the value was written: Priya's next pass keeps it as sealed, Ana keeps reading it.
+    pub fn a_members_change_with_the_auto_share_summary_is_not_skipped(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        let g = |who: &Dev, area: &str, level: Level| Grant {
+            person: who.ks.person(),
+            area: area.into(),
+            level,
+        };
+        priya
+            .vault
+            .put_access(&[
+                g(&marco.dev, "prod/", Level::Editor),
+                g(&marco.dev, "staging/", Level::Editor),
+                g(&ana, "staging/", Level::Viewer),
+            ])
+            .unwrap();
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &to_me(&priya))
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        signed_change(
+            &priya,
+            ".hopkeel/rules.toml",
+            b"admin_only_secrets = true\n",
+            "vault: rules (v1)",
+        );
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        // Marco moves Db to staging/ and, under v1, re-seals its value to Ana as well, signing
+        // the change with the automatic re-seal's summary.
+        let db = marco.host("Db");
+        let from = marco
+            .vault
+            .hosts()
+            .find(|(_, h)| h.id == db.id)
+            .map(|(f, _)| f.clone())
+            .unwrap();
+        let old_rel = format!("hosts/{}/{}.toml", from.segments().join("/"), db.slug);
+        let bytes = std::fs::read(marco.root.join(&old_rel)).unwrap();
+        let to = [
+            priya.dev.ks.device_recipient(),
+            priya.dev.ks.recovery_recipient(),
+            marco.dev.ks.device_recipient(),
+            marco.dev.ks.recovery_recipient(),
+            ana.ks.device_recipient(),
+            ana.ks.recovery_recipient(),
+        ];
+        let blob =
+            hopkeel_core::crypto::secrets::seal(&secrecy::SecretSlice::from(b"pw".to_vec()), &to)
+                .unwrap();
+        signed_files(
+            &marco,
+            &[
+                (&old_rel, None),
+                (&format!("hosts/staging/{}.toml", db.slug), Some(bytes)),
+                (&format!("secrets/{id}.age"), Some(blob)),
+            ],
+            "secrets: share with new devices (1)",
+        );
+        assert_eq!(
+            marco
+                .remote
+                .push(marco.vault.store().unwrap(), &marco.head(), None)
+                .unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        // Marco then adds a device: Priya's pass shares the value with it and keeps Ana.
+        let phone = dev("marco-phone");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: phone.ks.device(),
+            name: phone.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: phone.ks.age_recipient().to_string(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+        };
+        let _ = marco.sync();
+        marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert!(marco.sync().pushed > 0);
+        let o = priya.sync();
+        assert_eq!(o.resealed.len(), 1, "{o:?}");
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        let opens = |who: &Dev| {
+            hopkeel_core::crypto::secrets::open(&blob, who.ks.device_identity()).is_ok()
+        };
+        assert!(opens(&phone));
+        assert!(
+            opens(&ana),
+            "the member's change was skipped as an automatic re-seal"
+        );
+    }
+
+    /// Test gap: under the rule a member's device re-seals nothing when another member's new
+    /// device arrives (only an admin's device does).
+    pub fn a_member_device_ignores_another_members_new_device(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.vault.put_admin_only_secrets(true).unwrap();
+        let readers = [
+            priya.dev.ks.device_recipient(),
+            marco.dev.ks.device_recipient(),
+        ];
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &readers)
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        // Priya adds a second device of her own; Marco's round applies it.
+        let tablet = dev("priya-tablet");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: tablet.ks.device(),
+            name: tablet.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: tablet.ks.age_recipient().to_string(),
+            ssh: tablet.ks.public_key().to_openssh().unwrap(),
+        };
+        let _ = priya.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert!(priya.send().pushed > 0);
+        let o = marco.sync();
+        assert!(o.resealed.is_empty(), "{o:?}");
+        assert_eq!(o.pushed, 0, "{o:?}");
     }
 
     /// The first-secret confirm names who the secret is sealed for, as the team's verified
@@ -5464,6 +5973,26 @@ scenario!(
 scenario!(
     admin_only_secrets_refused_in_core_for_member,
     admin_only_secrets_refused_in_core_for_member_on_gitea
+);
+scenario!(
+    a_members_value_change_is_refused_by_a_peer,
+    a_members_value_change_is_refused_by_a_peer_on_gitea
+);
+scenario!(
+    admins_auto_reseal_never_follows_a_members_reader_move,
+    admins_auto_reseal_never_follows_a_members_reader_move_on_gitea
+);
+scenario!(
+    a_members_change_with_the_auto_share_summary_is_not_skipped,
+    a_members_change_with_the_auto_share_summary_is_not_skipped_on_gitea
+);
+scenario!(
+    a_member_device_ignores_another_members_new_device,
+    a_member_device_ignores_another_members_new_device_on_gitea
+);
+scenario!(
+    a_members_new_device_gets_its_keys_from_an_admin,
+    a_members_new_device_gets_its_keys_from_an_admin_on_gitea
 );
 scenario!(
     first_secret_confirm_names_from_teamview,

@@ -48,6 +48,9 @@ pub struct HostSummary {
     pub unverified_change: Option<String>,
     /// How many waiting changes touch it (the route card's "1 unverified change waiting").
     pub unverified_waiting: u32,
+    /// The host holds a sealed value of its own (one-time-code key, proxy password, sealed
+    /// variable): deleting it removes one, which the admin-only rule keeps from members.
+    pub holds_secrets: bool,
 }
 
 /// What an ssh_config export wrote; counts are `u32` (TypeScript `number`).
@@ -961,6 +964,7 @@ impl AppState {
                         startup_snippet,
                         unverified_waiting: badge.map_or(0, |b| b.waiting),
                         unverified_change: badge.map(|b| b.text.clone()),
+                        holds_secrets: !h.secret_ids().is_empty(),
                     }
                 })
                 .collect())

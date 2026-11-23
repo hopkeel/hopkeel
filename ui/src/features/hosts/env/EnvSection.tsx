@@ -7,6 +7,7 @@ import { copyText } from "../../../app/clipboard";
 import { InfoTip } from "../../../app/InfoTip";
 import { EnvPasteDialog } from "./EnvPasteDialog";
 import { EnvRowView } from "./EnvVarRow";
+import { BlockedHint } from "../common";
 import type { EnvEditor } from "./useEnvEditor";
 import "./env.css";
 
@@ -23,8 +24,17 @@ export function EnvSection({
   owner,
   inherited,
   where,
-}: Readonly<{ ed: EnvEditor; owner: EnvOwner | null; inherited: readonly InheritedVar[]; where: "host" | "folder" }>) {
+  secretWhy = null,
+}: Readonly<{
+  ed: EnvEditor;
+  owner: EnvOwner | null;
+  inherited: readonly InheritedVar[];
+  where: "host" | "folder";
+  /** Why sealed values can't be set, replaced or removed here (the admin-only rule), null when they can. */
+  secretWhy?: string | null;
+}>) {
   const headId = useId();
+  const whyId = useId();
   const { rows, setRows, setNote } = ed;
   const [pasting, setPasting] = useState(false);
   // The note a sealed Copy set: it carries the secret-mark tip while it is still the note shown (P102).
@@ -113,7 +123,14 @@ export function EnvSection({
           </div>
         ))}
         {rows.map((r, i) => (
-          <EnvRowView key={r.id} row={r} n={i + 1} error={rowError(r, rows)} act={actions} />
+          <EnvRowView
+            key={r.id}
+            row={r}
+            n={i + 1}
+            error={rowError(r, rows)}
+            act={actions}
+            held={secretWhy ? { id: whyId, reason: secretWhy } : undefined}
+          />
         ))}
       </div>
       <p role="status" className="env-note">
@@ -136,6 +153,7 @@ export function EnvSection({
             Copy as .env
           </button>
         </div>
+        <BlockedHint id={whyId} reason={secretWhy} />
         <p className="env-hint">
           {`Sealed values are encrypted in the vault, like passwords. Others are stored with the ${where} as plain text.`}
         </p>

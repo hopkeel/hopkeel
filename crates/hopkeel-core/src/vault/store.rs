@@ -25,6 +25,8 @@ pub use copy::{
 };
 mod members;
 pub use members::{access_area, DeviceChange, DeviceReplacement};
+mod probe;
+pub use probe::Probe;
 mod recovery;
 mod reseal;
 pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVERY};
@@ -704,8 +706,7 @@ impl Vault {
                 None => self.guard.remove(&path),
             };
             if let Err(e) = r {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
             paths.push(path);
         }
@@ -713,8 +714,7 @@ impl Vault {
         let more = match self.reseal_for(&paths) {
             Ok(m) => m,
             Err(e) => {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
         };
         paths.extend(more.iter().cloned());
@@ -762,9 +762,17 @@ impl Vault {
                     .flatten(),
             )
         };
+        let history = std::cell::OnceCell::new();
+        let retired = |age: &str| -> Result<bool> {
+            if history.get().is_none() {
+                let _ = history.set(crate::policy::ages_in_history(repo, &head)?);
+            }
+            Ok(history.get().is_some_and(|h| h.contains(age)))
+        };
         for path in changed {
-            if !crate::policy::may_write(&policy, member, device, path, &before, &after, &creator)?
-            {
+            if !crate::policy::may_write(
+                &policy, member, device, path, &before, &after, &creator, &retired,
+            )? {
                 return Ok(Some(path.clone()));
             }
         }
@@ -900,8 +908,8 @@ impl Vault {
         self.commit("access", "update", vec![rel], Some("grants".into()))
     }
 
-    /// Turn the team rule "Only admins can add keys and passwords" on or off (`.hopkeel/rules.toml`)
-    /// and commit it. Admins only (`Forbidden`); peers refuse anyone else's write of it too.
+    /// Turn the team rule "Only admins can add, change or remove keys and passwords" on or off
+    /// (`.hopkeel/rules.toml`) and commit it. Admins only (`Forbidden`); peers refuse anyone else's write of it too.
     pub fn put_admin_only_secrets(&mut self, on: bool) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         if !self.team {
@@ -948,8 +956,10 @@ impl Vault {
     }
 
     /// Refused (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) when this team vault's admin-only rule is on
-    /// (at the trusted head or in the working tree) and this device's person isn't an admin.
-    pub(super) fn may_add_secret(&self) -> Result<()> {
+    /// (at the trusted head or in the working tree) and this device's person isn't an admin: a
+    /// sealed value may then be neither added, changed nor removed from here. Checked before
+    /// anything is written (a failed `batch` leaves its files in the working tree).
+    pub(super) fn may_change_secrets(&self) -> Result<()> {
         let Some(s) = &self.signer else {
             return Ok(());
         };
@@ -1310,6 +1320,15 @@ impl Vault {
         self.folders.get(f)
     }
 
+    /// Folders whose own settings name a sealed value (one-time-code key, proxy password, sealed
+    /// variable).
+    pub fn folders_holding_secrets(&self) -> impl Iterator<Item = &FolderPath> {
+        self.folders
+            .iter()
+            .filter(|(_, s)| !s.secret_ids().is_empty())
+            .map(|(f, _)| f)
+    }
+
     /// Commit `paths` as `"<kind>: <verb> <subject>"`; the subject is the last path
     /// minus its kind directory and `.toml` (e.g. `prod/db-1`), or `detail` if given.
     fn commit(
@@ -1331,8 +1350,7 @@ impl Vault {
         let more = match self.reseal_for(&paths) {
             Ok(more) => more,
             Err(e) => {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
         };
         let mut all = paths.clone();
@@ -1379,9 +1397,9 @@ impl Vault {
     }
 
     /// Run `f` with commits deferred, then make one commit of everything it changed, with
-    /// the message `message(&result)` returns. If `f` errors nothing is committed; files it
-    /// already wrote stay in the working tree, uncommitted (not rolled back), like
-    /// `reseal_all`. A nested call joins the outer batch.
+    /// the message `message(&result)` returns. If `f` errors nothing is committed and every file
+    /// it recorded is put back as HEAD has it (an import refused part way leaves nothing behind,
+    /// review M6). A nested call joins the outer batch.
     pub fn batch<T>(
         &mut self,
         message: impl FnOnce(&T) -> String,
@@ -1402,16 +1420,14 @@ impl Vault {
         let out = match res {
             Ok(o) => o,
             Err(e) => {
-                self.sealed.clear();
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
         };
         // Who may read each secret is settled only now, with every file of the batch written.
         let more = match self.reseal_for(&paths) {
             Ok(more) => more,
             Err(e) => {
-                self.undo(&paths);
-                return Err(e);
+                return Err(self.undone(&paths, e));
             }
         };
         let mine = paths.clone();
@@ -1623,7 +1639,7 @@ impl Vault {
         recipients: &[age::x25519::Recipient],
     ) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
-        self.may_add_secret()?;
+        self.may_change_secrets()?;
         let to = self.new_secret_keys(id, recipients)?;
         let keys: Vec<age::x25519::Recipient> = to.values().cloned().collect();
         let blob = crate::crypto::secrets::seal(
@@ -1640,6 +1656,7 @@ impl Vault {
     /// old ciphertext, which stays sealed.
     pub fn delete_secret(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
+        self.may_change_secrets()?;
         let rel = PathBuf::from(SECRETS_DIR).join(format!("{id}.age"));
         self.guard.remove(&rel)?;
         self.commit("secret", "delete", vec![rel], Some(id.to_string()))
@@ -1663,6 +1680,25 @@ impl Vault {
         let s = std::str::from_utf8(plain.expose_secret())
             .map_err(|_| CoreError::Crypto("secret is not valid UTF-8".into()))?;
         Ok(SecretString::from(s.to_owned()))
+    }
+
+    /// [`Vault::may_change_secrets`] for a write of an entity that named the sealed values `old`
+    /// (None: new) and will name `new`: anything dropped, re-pointed, moved to another role or
+    /// named twice changes a credential (review M1).
+    fn may_drop_secrets(&self, old: Option<SecretRoles>, new: SecretRoles) -> Result<()> {
+        let mut ids: Vec<EntityId> = new.iter().map(|(_, s)| *s).collect();
+        ids.sort();
+        ids.dedup();
+        if old.unwrap_or_default() != new || ids.len() != new.len() {
+            self.may_change_secrets()?;
+        }
+        Ok(())
+    }
+
+    /// Refused (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) when this device's person may not add, change
+    /// or remove a sealed value here: checked before work that would end in one (a key rotation).
+    pub fn check_secrets_writable(&self) -> Result<()> {
+        self.may_change_secrets()
     }
 
     /// Re-seal every `secrets/*.age` to `recipients` as one mutation and one commit.
@@ -1782,6 +1818,7 @@ impl Vault {
         check_identity_choice(h.identity, h.no_identity)?;
         check_proxy_choice(&h.proxy, h.no_proxy)?;
         none_wins(&mut h.startup_snippet, h.no_startup_snippet);
+        self.may_drop_secrets(self.host(h.id).map(Host::secret_roles), h.secret_roles())?;
         let old = self.hosts.path_of(h.id);
         let p = self.hosts.put(&self.guard, folder, h)?;
         self.committed("host", old, p)
@@ -1862,16 +1899,9 @@ impl Vault {
             |_| msg,
             |v| {
                 v.relocate_folder(&from, &tmp, "rename")?;
-                if let Err(e) = v.relocate_folder(&tmp, &to, "rename") {
-                    // Back to where it was; if that fails too, say where the folder is now.
-                    return Err(match v.relocate_folder(&tmp, &from, "rename") {
-                        Ok(_) => e,
-                        Err(_) => CoreError::Conflict(format!(
-                            "The rename failed part way; the folder is now {}.",
-                            folder_label(&tmp)
-                        )),
-                    });
-                }
+                // A failure here is put back by the batch (both steps' files), so the folder keeps
+                // its old name and the error says the rename failed (re-review N5).
+                v.relocate_folder(&tmp, &to, "rename")?;
                 Ok(v.batch.clone().unwrap_or_default())
             },
         )
@@ -2062,6 +2092,7 @@ impl Vault {
         Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        self.may_drop_secrets(self.host(id).map(Host::secret_roles), vec![])?;
         let p = self.hosts.delete(&self.guard, id)?;
         self.commit("host", "delete", p, None)
     }
@@ -2238,6 +2269,10 @@ impl Vault {
         check_proxy_choice(&s.proxy, s.no_proxy)?;
         none_wins(&mut s.startup_snippet, s.no_startup_snippet);
         self.guard.writable()?;
+        self.may_drop_secrets(
+            self.folders.get(f).map(FolderSettings::secret_roles),
+            s.secret_roles(),
+        )?;
         let rel = folder_settings_file(f);
         if !self.folders.contains_key(f) && self.guard.occupied(&rel) {
             return Err(CoreError::Conflict(format!(
@@ -2253,20 +2288,27 @@ impl Vault {
         self.commit("folder", "update", vec![rel], Some(folder_label(f)))
     }
     pub fn put_identity(&mut self, e: Identity) -> Result<Vec<PathBuf>> {
+        self.may_drop_secrets(
+            self.identity(e.id).map(Identity::secret_roles),
+            e.secret_roles(),
+        )?;
         let old = self.identities.path_of(e.id);
         let p = self.identities.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("identity", old, p)
     }
     pub fn delete_identity(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        self.may_drop_secrets(self.identity(id).map(Identity::secret_roles), vec![])?;
         let p = self.identities.delete(&self.guard, id)?;
         self.commit("identity", "delete", p, None)
     }
     pub fn put_key(&mut self, e: SshKey) -> Result<Vec<PathBuf>> {
+        self.may_drop_secrets(self.key(e.id).map(SshKey::secret_roles), e.secret_roles())?;
         let old = self.keys.path_of(e.id);
         let p = self.keys.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("key", old, p)
     }
     pub fn delete_key(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        self.may_drop_secrets(self.key(id).map(SshKey::secret_roles), vec![])?;
         let p = self.keys.delete(&self.guard, id)?;
         self.commit("key", "delete", p, None)
     }

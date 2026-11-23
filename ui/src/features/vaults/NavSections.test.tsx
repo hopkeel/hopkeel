@@ -26,6 +26,7 @@ const TEAM = {
   unverified: 0,
   conflicts: 0,
   read_only: false,
+  secret_folders: [],
 };
 vi.mock("../../bindings", () => ({
   commands: {

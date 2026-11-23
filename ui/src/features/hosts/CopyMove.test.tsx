@@ -34,6 +34,8 @@ const TEAM: VaultSummaryDto = {
   ready_to_send: 0,
   admin_only_secrets: false,
   helper_sign_in: false,
+  secret_folders: [],
+  admin_only_outdated: false,
 };
 const DTO: CopyToVaultDto = {
   hosts: 1,
@@ -265,7 +267,7 @@ it("unwritable_folder_greyed_with_reason", async () => {
 it("refused_move_writes_nothing", async () => {
   vi.mocked(commands.copyToVault).mockRejectedValue({
     kind: "Forbidden",
-    message: "Only admins can add keys and passwords in this vault.",
+    message: "Only admins can add, change or remove keys and passwords in this vault.",
     details: null,
   });
   await ready();
@@ -275,7 +277,7 @@ it("refused_move_writes_nothing", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Move…" }));
   // E: refused before anything is written, with the reason; the dialog stays open.
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Only admins can add keys and passwords in this vault. Nothing was moved.",
+    "Only admins can add, change or remove keys and passwords in this vault. Nothing was moved.",
   );
   expect(screen.getByRole("dialog", { name: "Copy or move ARIA" })).toBeInTheDocument();
   expect(modes()).toEqual(["preview_move"]);
