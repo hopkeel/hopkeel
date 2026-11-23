@@ -172,7 +172,11 @@ it("a key row's context menu (right-click or Shift+F10) has the ⋯ menu's items
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   const row = screen.getByRole("row", { name: /ops-2020/ });
   fireEvent.contextMenu(row);
-  expect(names(await screen.findByRole("menu", { name: "Actions for key ops-2020" }))).toEqual(dots);
+  const ctx = await screen.findByRole("menu", { name: "Actions for key ops-2020" });
+  expect(names(ctx)).toEqual(dots);
+  // Base UI focuses the popup a tick after it opens. Esc before that finds focus still on the ⋯ trigger (outside the
+  // popup), which finalFocus rightly reads as "an item moved focus away" and leaves alone (a slow CI runner did this).
+  await waitFor(() => expect(ctx.contains(document.activeElement)).toBe(true));
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   // The menu stays mounted, so its close hands focus back to the row it opened on.
