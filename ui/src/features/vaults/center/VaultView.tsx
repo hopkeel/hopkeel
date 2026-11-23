@@ -1,0 +1,150 @@
+import { useState, type Ref } from "react";
+import type { VaultSummaryDto } from "../../../bindings";
+import { useSettings } from "../../../state/tabs";
+import { Confirm } from "../../hosts/common";
+import { PERSONAL_COLOUR, vaultInk } from "../colours";
+import { openResolve, useConflicts } from "../conflicts/store";
+import { openVault } from "../store";
+import { discardLocal, runSyncNow, setPaused, useNow, useSync } from "../sync";
+import { UnfinishedMoves } from "../UnfinishedMoves";
+import { canSync } from "../vaultActions";
+import { CameIn } from "./CameIn";
+import { ToSend } from "./ToSend";
+import { needs, problemOf, serverLine, stateLine, type FixId } from "./words";
+
+/** When sync can't finish: what happened, what is safe, the one fix, and the details on request. A fill, no outline. */
+function ProblemBlock({ v, onDiscard }: Readonly<{ v: VaultSummaryDto; onDiscard: () => void }>) {
+  const p = problemOf(v);
+  if (!p) return null;
+  const run: Record<FixId, () => void> = {
+    sync: () => void runSyncNow(v.id),
+    settings: () => openVault(v.id, "settings"),
+    resume: () => void setPaused(v.id, false),
+    resolve: () => void openResolve(v.id),
+    discard: onDiscard,
+    overview: () => openVault(v.id, "overview"),
+  };
+  return (
+    <section className="sc-prob" aria-label="Sync problem">
+      <b>{p.title}</b>
+      <span>{p.safe}</span>
+      {(p.fix || p.details) && (
+        <span className="sc-pb">
+          {p.fix && (
+            <button type="button" className="btn btn-sm btn-primary" onClick={run[p.fix.id]}>
+              {p.fix.label}
+            </button>
+          )}
+          {p.details && (
+            <details className="sc-det">
+              <summary>Show details</summary>
+              <span>{p.details}</span>
+            </details>
+          )}
+        </span>
+      )}
+    </section>
+  );
+}
+
+/** Files in conflict, each with Resolve… (shown only when there are some). */
+function Conflicts({ v }: Readonly<{ v: VaultSummaryDto }>) {
+  const items = useConflicts((s) => s.byVault[v.id]);
+  if (!v.conflicts || !items?.length) return null;
+  return (
+    <section className="sc-sec" aria-label="Conflicts">
+      <div className="sc-sech">
+        <div className="sc-shr">
+          <h2>Conflicts</h2>
+        </div>
+        <p className="sc-hint">The rest synced. Pick a side, field by field, to finish.</p>
+      </div>
+      <ul className="sc-list" aria-label="Conflicts">
+        {items.map((c) => (
+          <li key={c.path} className="sc-row">
+            <div className="sc-line">
+              <span className="sc-text">
+                <b>{c.label}</b>
+                <span>{c.path}</span>
+              </span>
+              <span className="sc-acts">
+                <button
+                  type="button"
+                  className="link-btn sc-go"
+                  aria-label={`Resolve the conflict in ${c.label}`}
+                  onClick={() => void openResolve(v.id, c.path)}
+                >
+                  Resolve…
+                </button>
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** One vault in the Sync center: its header (name, state, server, Sync now, Pause), the problem first when sync can't
+ * finish, then To send, Came in, and conflicts or unfinished moves when there are some. */
+export function VaultView({ v, heading }: Readonly<{ v: VaultSummaryDto; heading: Ref<HTMLHeadingElement> }>) {
+  const colour = useSettings((s) => s.vaultColours[v.id] ?? PERSONAL_COLOUR);
+  const running = useSync((s) => !!s.running[v.id]);
+  const lastAt = useSync((s) => s.lastAt[v.id]);
+  const now = useNow();
+  const [ask, setAsk] = useState(false);
+  const paused = v.state.type === "Paused";
+  const loud = needs(v) > 0 || problemOf(v) !== null;
+  const team = v.role !== "owner";
+  return (
+    <>
+      <div className="sc-vh">
+        <span className="vdot sc-big" style={vaultInk(colour)} aria-hidden="true" />
+        <span className="sc-vht">
+          <h1 ref={heading} tabIndex={-1}>
+            {v.name}
+          </h1>
+          <span className="sc-vhs" data-loud={loud || undefined}>
+            {stateLine(v)}
+          </span>
+          <span className="sc-sub">{serverLine(v, lastAt, now)}</span>
+        </span>
+        {v.remote && (
+          <span className="sc-vhb">
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={!canSync(v) || running}
+              onClick={() => void runSyncNow(v.id)}
+            >
+              {running ? "Syncing…" : "Sync now"}
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => void setPaused(v.id, !paused)}>
+              {paused ? "Resume" : "Pause"}
+            </button>
+          </span>
+        )}
+      </div>
+      <ProblemBlock v={v} onDiscard={() => setAsk(true)} />
+      {team ? (
+        <>
+          <ToSend vault={v} />
+          <CameIn vault={v} />
+        </>
+      ) : (
+        <p className="sc-hint">Changes in {v.name} go out on their own: nothing here waits to be sent or reviewed.</p>
+      )}
+      <Conflicts v={v} />
+      <UnfinishedMoves vaultId={v.id} />
+      {ask && v.state.type === "LocalChangesRefused" && (
+        <Confirm
+          title={`Discard ${v.state.count} ${v.state.count === 1 ? "change" : "changes"} on this computer?`}
+          body="They're removed from your vault and kept in a recovery copy on this computer."
+          action="Discard"
+          onClose={() => setAsk(false)}
+          onConfirm={() => discardLocal(v.id)}
+        />
+      )}
+    </>
+  );
+}

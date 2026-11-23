@@ -37,6 +37,7 @@ const TOOL_ICON: Readonly<Record<ToolId, IconName>> = {
   "tool:run": "play",
   "tool:settings": "settings",
   "tool:vault": "lock",
+  "tool:sync": "sync",
 };
 
 /**

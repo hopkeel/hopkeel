@@ -308,6 +308,20 @@ const SCENES: [string, number, number, string?][] = [
     "owner-r2-helper",
     "owner-r2-palette",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  // Owner 2026-11-23 (M3SyncCenter): one scene per board frame; the pointer on the third Accept fills the line; 12
+  // changes scrolled to the bottom keep Accept all in view, also at 900 px.
+  ...[
+    "owner-sc-all",
+    "owner-sc-send",
+    "owner-sc-diff",
+    "owner-sc-sent",
+    "owner-sc-came-in",
+    "owner-sc-many",
+    "owner-sc-problem",
+    "owner-sc-header",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
+  ["owner-sc-accept", 1400, 820, "pointer:.sc-row:nth-child(3) .sc-go"],
+  ["owner-sc-many-narrow", 900, 700],
   // Owner R3 (OwnerCopyMove): A the folder menu, B the picker, C the confirm, D1 the result line, D2 Ready to send in
   // the team vault, E a refusal in the picker, F an identity still used here, copied with the reason.
   // Review round 1: an unfinished move in the footer (Finish / Keep both).

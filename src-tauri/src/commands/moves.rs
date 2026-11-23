@@ -283,7 +283,7 @@ impl AppState {
             }
             match where_is(u, &m) {
                 Copy::Waiting | Copy::Rewritten => Err(AppError::invalid(format!(
-                    "The copy hasn't gone out from {} yet. Send it from Ready to send first.",
+                    "The copy hasn't gone out from {} yet. Send it from the Sync center first.",
                     m.to_name
                 ))),
                 Copy::Gone => {

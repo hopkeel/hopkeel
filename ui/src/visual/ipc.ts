@@ -2,6 +2,7 @@
 import { DV, NONE, ONE_ADMIN, RECOVERED_TEAM, deviceResult } from "./devicesIpc";
 import { nearbyResult } from "./nearbyIpc";
 import { REVIEW, SUMMARY, reviewResult } from "./reviewIpc";
+import { syncCenterResult } from "./syncCenterIpc";
 import { signingResult } from "./signingIpc";
 import { sessionsResult } from "./sessionsIpc";
 import { TASK_OSC_SCREEN, TASK_SCREEN } from "./tasks";
@@ -614,7 +615,7 @@ const SYNC_FOR: Record<string, string> = {
 };
 /** Task 18 (M3Conflicts): the Resolve conflict flyover over Hosts, whole host and conflicts only. */
 const CONFLICT = SCENE.startsWith("sync-conflict-");
-// Owner R2 (OwnerVaultFocus): Ready to send, the admin-only rule, the credential-helper sign-in.
+// Owner R2 (OwnerVaultFocus): what waits to be sent (now the Sync center), the admin-only rule, the credential-helper sign-in.
 const R2 = SCENE.startsWith("owner-r2-");
 const R2_RULE = R2 && (SCENE.endsWith("-member") || SCENE === "owner-r2-settings");
 // Owner R3 (OwnerCopyMove): copy and move between vaults; the team vault gets a view-only staging/.
@@ -799,11 +800,22 @@ const V_RESULTS: Record<string, unknown> = {
           id: "c".repeat(40),
           text: "You added 3 hosts, identity prod-deploy and key prod-deploy",
           detail: "hosts prod-db, prod-db-replica, staging-web · 2 secrets",
+          time: Math.floor(Date.now() / 1000) - 120,
         },
       ]
     : [
-        { id: "a".repeat(40), text: "You added key ARIA-GPU-Deploy", detail: null },
-        { id: "b".repeat(40), text: "You added host ARIA-PROD-MI300x8-1536GB-ATL1", detail: "address 198.51.100.140" },
+        {
+          id: "a".repeat(40),
+          text: "You added key ARIA-GPU-Deploy",
+          detail: null,
+          time: Math.floor(Date.now() / 1000) - 900,
+        },
+        {
+          id: "b".repeat(40),
+          text: "You added host ARIA-PROD-MI300x8-1536GB-ATL1",
+          detail: "address 198.51.100.140",
+          time: Math.floor(Date.now() / 1000) - 240,
+        },
       ],
   first_secret: { vault: "Platform team", names: ["Priya", "Marco", "Ben"] },
   list_snippets: [],
@@ -974,6 +986,8 @@ mockIPC(
   (cmd, args) => {
     const nb = nearbyResult(cmd, args);
     if (nb !== NONE) return nb;
+    const sc = syncCenterResult(cmd, args);
+    if (sc !== NONE) return sc;
     const rv = reviewResult(cmd);
     if (rv !== NONE) return rv;
     const sg = signingResult(cmd);

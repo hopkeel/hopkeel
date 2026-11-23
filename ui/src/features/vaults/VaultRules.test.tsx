@@ -74,7 +74,7 @@ it("colour_and_sending_rules_admin_view", async () => {
   const ask = screen.getByRole("switch", { name: "Ask before sending changes" });
   expect(ask).toHaveAttribute("aria-checked", "false");
   expect(
-    screen.getByText("Other changes wait in Ready to send too. Keys and passwords always wait."),
+    screen.getByText("Other changes wait in the Sync center too. Keys and passwords always wait."),
   ).toBeInTheDocument();
   await userEvent.click(ask);
   expect(commands.setSendReview).toHaveBeenCalledWith("t1", true);
@@ -117,7 +117,7 @@ it("credential_helper_sync_says_background_sync_cant_use_it", async () => {
 
 it("unreadable_device_choices_are_said_and_ask_before_sending_shows_on", async () => {
   const why =
-    "This device's vault choices can't be read (x). Until vault-prefs.toml is fixed or removed, every change waits in Ready to send.";
+    "This device's vault choices can't be read (x). Until vault-prefs.toml is fixed or removed, every change waits in the Sync center.";
   vi.mocked(commands.vaultSettings).mockResolvedValue(settings({ ask_before_sending: true, prefs_error: why }));
   render(<VaultSettings vault={vault()} />);
   expect(await screen.findByText(why)).toHaveAttribute("role", "alert");

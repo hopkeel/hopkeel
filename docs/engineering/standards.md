@@ -528,6 +528,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Snooze an action item (notification panel) | clock | icon, `aria-label` "Snooze <title> for 1 hour" |
   | Settings | gear | icon |
   | Notifications (title bar) | bell, with the count of action items | icon, `aria-haspopup="dialog"`, 30 px |
+  | Sync center (title bar) | two chasing arrows, with the count of changes that need you | icon, `aria-label` "Sync center, N changes need you", 30 px |
   | Rename in place | pencil + dashed underline on the name | the name itself is the control |
   | Delete / remove / discard | — | text (rule 2) |
   | Remove row in a form (env variable, route hop; nothing is lost until Save, P89) | circle-minus | icon, `aria-label` "Remove <name>" |

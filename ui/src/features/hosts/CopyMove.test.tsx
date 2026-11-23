@@ -162,7 +162,7 @@ it("copy_dialog_lists_vaults_and_confirms_team_target", async () => {
   expect(within(confirm).getByText("Encrypted for Priya, Marco and you.")).toBeInTheDocument();
   // A copy (not a move): no line about originals.
   expect(within(confirm).queryByText(/The originals stay/)).toBeNull();
-  expect(within(confirm).getByText("They wait in Ready to send until you send them.")).toBeInTheDocument();
+  expect(within(confirm).getByText("They wait in the Sync center until you send them.")).toBeInTheDocument();
   expect(within(confirm).getByText("2 saved secrets")).toBeInTheDocument();
   expect(modes()).toEqual(["preview_copy"]);
   await userEvent.click(within(confirm).getByRole("button", { name: "Copy" }));
@@ -314,7 +314,7 @@ it("Copy to… on a host row in a team vault goes into Personal", async () => {
   );
   // Into Personal: no one else to name, nothing waits.
   expect(screen.queryByText(/Encrypted for/)).toBeNull();
-  expect(screen.queryByText(/Ready to send/)).toBeNull();
+  expect(screen.queryByText(/Sync center/)).toBeNull();
 });
 
 it("a destination in the source vault itself moves there as a Cut and Paste would, with no copy between vaults", async () => {
@@ -353,7 +353,7 @@ const moveAriaToProd = async () => {
 it("a move into a team vault says the originals stay until sent, and never asks the first-secret question", async () => {
   const confirm = await moveAriaToProd();
   expect(within(confirm).getByText("The originals stay in Personal until the copy has gone out.")).toBeInTheDocument();
-  expect(within(confirm).getByText("They wait in Ready to send until you send them.")).toBeInTheDocument();
+  expect(within(confirm).getByText("They wait in the Sync center until you send them.")).toBeInTheDocument();
   await userEvent.click(within(confirm).getByRole("button", { name: "Move" }));
   await waitFor(() => expect(modes()).toEqual(["preview_move", "move"]));
   expect(commands.firstSecret).not.toHaveBeenCalled();
@@ -362,7 +362,7 @@ it("a move into a team vault says the originals stay until sent, and never asks 
 it("no waiting line when the change won't wait", async () => {
   vi.mocked(commands.copyToVault).mockImplementation(answer({ waits: false }));
   const confirm = await moveAriaToProd();
-  expect(within(confirm).queryByText(/Ready to send/)).toBeNull();
+  expect(within(confirm).queryByText(/Sync center/)).toBeNull();
 });
 
 it("a failure at the write keeps the dialog open with core's words and shows no result", async () => {
@@ -473,7 +473,7 @@ it("an unfinished move shows in the footer with Finish and Keep both", async () 
     return null;
   });
   await ready();
-  // Only the one the person must settle: a copy that just waits to be sent is Ready to send's.
+  // Only the one the person must settle: a copy that just waits to be sent is the Sync center's.
   expect(await screen.findByText("A move to ARIA Team Vault didn't finish")).toBeInTheDocument();
   expect(screen.getAllByText(/didn't finish/)).toHaveLength(1);
   expect(screen.getByText(/wouldn't let you remove host gpu-1/)).toBeInTheDocument();
@@ -520,7 +520,7 @@ it("the originals of a waiting move say where they are going, and moving them ag
   fireEvent.click(screen.getByRole("treeitem", { name: /^All hosts/ }));
   expect(await screen.findByRole("row", { name: /^gpu-1\b.*moving to ARIA Team Vault/ })).toBeInTheDocument();
   expect(screen.getByText("Moving to ARIA Team Vault")).toBeInTheDocument();
-  // Not stuck, target open: nothing in the footer (Ready to send has it).
+  // Not stuck, target open: nothing in the footer (the Sync center has it).
   expect(screen.queryByText(/didn't finish/)).toBeNull();
 });
 

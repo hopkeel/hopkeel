@@ -104,7 +104,7 @@ impl Registry {
 /// One vault's device-local choices (owner R2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prefs {
-    /// "Ask before sending changes": every change waits in Ready to send.
+    /// "Ask before sending changes": every change waits in the Sync center.
     #[serde(default)]
     pub ask_before_sending: bool,
     /// The first-secret confirm was answered with Save on this device: not asked again.
@@ -153,7 +153,7 @@ impl VaultPrefs {
     pub fn error(&self) -> Option<String> {
         self.broken
             .as_ref()
-            .map(|why| format!("This device's vault choices can't be read ({why}). Until vault-prefs.toml is fixed or removed, every change waits in Ready to send."))
+            .map(|why| format!("This device's vault choices can't be read ({why}). Until vault-prefs.toml is fixed or removed, every change waits in the Sync center."))
     }
 
     pub fn get(&self, id: EntityId) -> Prefs {

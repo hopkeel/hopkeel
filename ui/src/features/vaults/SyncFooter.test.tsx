@@ -27,7 +27,7 @@ import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { SyncFooter } from "./SyncFooter";
 import { cameIn, useSync } from "./sync";
-import { useSendSheet } from "./ReadyToSend";
+import { useSyncCenter } from "./center/store";
 import { useVaultTab } from "./store";
 
 const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
@@ -86,10 +86,10 @@ it("the_footer_shows_only_the_open_vaults_sync_state", () => {
   ).toEqual(["Personal sync: Local only"]);
 });
 
-it("ready_to_send_line_opens_the_sheet_and_changes_came_in_opens_activity", async () => {
+it("ready_to_send_line_opens_the_sync_center_and_changes_came_in_opens_activity", async () => {
   show({ type: "UpToDate" }, { ready_to_send: 2 });
   await userEvent.click(screen.getByRole("button", { name: "Review 2 changes ready to send in Platform team" }));
-  expect(useSendSheet.getState().open).toBe("t1");
+  expect(useSyncCenter.getState().view).toBe("t1");
   expect(screen.getByText("2 ready to send")).toBeInTheDocument();
   act(() => cameIn("t1", 3));
   await userEvent.click(screen.getByRole("button", { name: "View 3 changes that came in to Platform team" }));

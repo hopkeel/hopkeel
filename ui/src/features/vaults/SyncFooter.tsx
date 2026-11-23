@@ -6,7 +6,7 @@ import { useHosts } from "../../state/hosts";
 import { Confirm } from "../hosts/common";
 import { dropConflicts, loadConflicts, openResolve, useConflicts } from "./conflicts/store";
 import { Dot } from "./Dot";
-import { openSendSheet } from "./ReadyToSend";
+import { openSyncCenter } from "./center/store";
 import { openVault } from "./store";
 import { SyncPopover } from "./SyncPopover";
 import { discardLocal, pushMine, runSyncNow, seenCameIn, useNow, useSync } from "./sync";
@@ -30,7 +30,7 @@ function FooterNotes({ v }: Readonly<{ v: VaultSummaryDto }>) {
             type="button"
             className="link-btn"
             aria-label={`Review ${changes(v.ready_to_send)} ready to send in ${v.name}`}
-            onClick={() => openSendSheet(v.id)}
+            onClick={() => openSyncCenter(v.id)}
           >
             Review
           </button>

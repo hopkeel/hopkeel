@@ -1,0 +1,144 @@
+import type { VaultSummaryDto } from "../../../bindings";
+import { when } from "../changes/actions";
+import { serverName } from "../serverName";
+import { agoText } from "../syncRow";
+import { syncText } from "../syncText";
+import { stateWords } from "../VaultMenu";
+
+export const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
+
+/** When a row was made: "4 min ago" within the hour, then "today 09:12", then "Nov 20 18:02". */
+export function stamp(secs: number, now: number): string {
+  if (now - secs * 1000 < 3_600_000) return agoText(secs, now);
+  const d = new Date(secs * 1000);
+  return d.toDateString() === new Date(now).toDateString() ? `today ${when(secs)}` : when(secs);
+}
+
+/** What waits for the person in `v`: changes to send and changes to review (the header badge adds these up). */
+export const needs = (v: VaultSummaryDto) => v.ready_to_send + v.unverified;
+
+/** The one action a vault needs on All vaults, or null when it is fine. "open": its page in the Sync center. */
+export type VaultAct = { to: "open" | "resolve" | "settings"; label: string };
+export function actionOf(v: VaultSummaryDto): VaultAct | null {
+  const s = v.state.type;
+  if (s === "Conflicts") return { to: "resolve", label: "Resolve…" };
+  if (s === "PushFailed" || v.helper_sign_in) return { to: "settings", label: "Open vault settings…" };
+  if (s === "WaitingForReview" || s === "HistoryRewritten" || s === "LocalChangesRefused" || v.unverified > 0)
+    return { to: "open", label: "Review" };
+  if (v.attention?.type === "SignIn") return { to: "open", label: "Review" };
+  if (v.ready_to_send > 0) return { to: "open", label: "Review and send" };
+  return null;
+}
+
+/** A vault's state in a word or two (the vault menu's words, with review counted). */
+export const stateWord = (v: VaultSummaryDto) =>
+  v.state.type === "WaitingForReview" || (v.unverified > 0 && v.ready_to_send === 0)
+    ? `${v.unverified} came in for review`
+    : stateWords(v);
+
+export type FixId = "sync" | "settings" | "resume" | "resolve" | "discard" | "overview";
+/** When sync can't finish: what happened, what is safe, the one fix, and details (owner board "When sync can't
+ * finish"). Null while sync works. */
+export type Problem = { title: string; safe: string; fix: { id: FixId; label: string } | null; details?: string };
+
+const sentence = (s: string) => {
+  const t = s.trim();
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
+};
+
+export function problemOf(v: VaultSummaryDto): Problem | null {
+  const server = serverName(v.remote);
+  const n = v.ready_to_send;
+  const kept = (until: string) =>
+    n > 0
+      ? `Your ${changes(n)} ${n === 1 ? "is" : "are"} safe on this device and go out ${until}.`
+      : "Nothing is lost.";
+  const s = v.state;
+  switch (s.type) {
+    case "Conflicts":
+      return {
+        title: `${s.paths.length} ${s.paths.length === 1 ? "conflict" : "conflicts"} to resolve.`,
+        safe: "The rest synced. Your changes are safe on this device.",
+        fix: { id: "resolve", label: "Resolve…" },
+      };
+    case "HistoryRewritten":
+      return {
+        title: `Someone replaced the vault's history on ${server}.`,
+        safe: "Hopkeel keeps using the version you trust and sends nothing until this is settled.",
+        fix: { id: "overview", label: "What now?" },
+      };
+    case "LocalChangesRefused":
+      return {
+        title: `${s.count} of your changes weren't accepted.`,
+        safe: "Discard them to continue. A recovery copy stays on this computer.",
+        fix: { id: "discard", label: "Discard…" },
+        details: s.reason,
+      };
+    case "PushFailed":
+      return {
+        title: sentence(s.reason),
+        safe: `${kept("once the server lets Hopkeel in")} Check the token for ${server} in Vault settings.`,
+        fix: { id: "settings", label: "Open vault settings" },
+        details: s.reason,
+      };
+    case "Paused":
+      return {
+        title: "Sync is paused for this vault on this computer.",
+        safe: kept("when you resume"),
+        fix: { id: "resume", label: "Resume sync" },
+      };
+    case "Offline":
+      return {
+        title: `Hopkeel can't reach ${server}.`,
+        safe: kept(`when ${server} is back`),
+        fix: { id: "sync", label: "Sync now" },
+      };
+    case "WaitingForReview":
+      // Review alone is the Came in section's (board "Changes that came in"); a problem only when it holds sends.
+      return n > 0
+        ? {
+            title: "Your changes wait behind changes that came in.",
+            safe: `Nothing goes out while what came in waits for your review. ${kept("once you accept them below")}`,
+            fix: null,
+          }
+        : null;
+    default:
+  }
+  if (v.helper_sign_in || v.attention?.type === "SignIn")
+    return {
+      title: `Hopkeel needs your answer to reach ${server}.`,
+      safe: kept("once you sign in"),
+      fix: { id: "sync", label: "Sync now" },
+    };
+  if (v.attention?.type === "Error")
+    return {
+      title: sentence(v.attention.message),
+      safe: kept("on the next sync"),
+      fix: { id: "sync", label: "Sync now" },
+    };
+  return null;
+}
+
+/** Why sending can't work now, or null. */
+export function sendBlocked(v: VaultSummaryDto): string | null {
+  if (v.state.type === "Paused") return "Sync is paused: resume it to send.";
+  if (v.state.type === "HistoryRewritten") return "Nothing can be sent while the server's history is rewritten.";
+  if (v.read_only) return "This vault is read-only on this device.";
+  return null;
+}
+
+/** The vault's state in one line: the problem, else what waits, else how it stands with its server. */
+export function stateLine(v: VaultSummaryDto): string {
+  const p = problemOf(v);
+  if (p) return p.title.replace(/\.$/, "");
+  if (v.ready_to_send > 0) return `${changes(v.ready_to_send)} ready to send`;
+  if (v.unverified > 0) return `${changes(v.unverified)} came in for review`;
+  const t = syncText(v.state);
+  return t.detail ? `${t.label}, ${t.detail}` : t.label;
+}
+
+/** "Server git.example.com · synced 2 min ago". */
+export function serverLine(v: VaultSummaryDto, lastAt: number | undefined, now: number): string {
+  if (!v.remote) return "No sync server: this vault stays on this computer.";
+  return `Server ${serverName(v.remote)} · ${lastAt ? `synced ${agoText(lastAt, now)}` : "not synced since you unlocked"}`;
+}

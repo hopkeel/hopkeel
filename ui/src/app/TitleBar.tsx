@@ -3,6 +3,7 @@ import { hasTab, useSessions } from "../state/sessions";
 import { toggleRail, useRailShown, useUi } from "../state/ui";
 import { RAIL_NOTE, SIDE_NOTE, useInShownView } from "../features/split/split";
 import { Bell } from "../features/notify/Bell";
+import { SyncButton } from "../features/vaults/center/SyncButton";
 import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
 import { WindowButtons } from "./WindowButtons";
@@ -66,8 +67,8 @@ export function SearchPill({ onOpenPalette }: { onOpenPalette?: () => void }) {
   );
 }
 
-/** Right side of the bar: the palette pill (tabs on top; on the left it is centred, outside), the notification bell,
- * and the views and rail toggles. */
+/** Right side of the bar: the palette pill (tabs on top; on the left it is centred, outside), the Sync center button,
+ * the notification bell, and the views and rail toggles. */
 export function BarActions({ onOpenPalette, pill = true }: { onOpenPalette?: () => void; pill?: boolean }) {
   const railOpen = useRailShown();
   const editorOpen = useUi((s) => s.editor !== null);
@@ -80,6 +81,7 @@ export function BarActions({ onOpenPalette, pill = true }: { onOpenPalette?: () 
   return (
     <>
       {pill && <SearchPill onOpenPalette={onOpenPalette} />}
+      <SyncButton />
       <Bell />
       <IconButton
         icon="panelSplit"

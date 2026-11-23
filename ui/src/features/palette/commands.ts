@@ -19,6 +19,10 @@ import { clipActions, KEYS as CLIP_KEYS } from "../hosts/clipboard";
 import { browseFiles } from "../files/register";
 import { FILES_VIEW } from "../files/useSftp";
 import { termActions, type TermActions } from "../terminal/termActions";
+import { openSyncCenter } from "../vaults/center/store";
+import { needs } from "../vaults/center/words";
+import { runSyncNow, setPaused } from "../vaults/sync";
+import { canSync } from "../vaults/vaultActions";
 
 export type Command = {
   id: string;
@@ -57,7 +61,19 @@ export const runCommand = (id: string) => {
   const c = registry.get(id);
   if (c && !c.disabled?.() && !c.hidden?.()) void c.run();
 };
-export const listCommands = () => [...registry.values(), ...viewCommands()].filter((c) => !c.hidden?.());
+/** "Pause sync for <vault>", one per vault that syncs now (built on each listing: vaults come and go). */
+const pauseCommands = (): Command[] =>
+  useHosts
+    .getState()
+    .vaults.filter(canSync)
+    .map((v) => ({
+      id: `sync.pause.${v.id}`,
+      title: `Pause sync for ${v.name}`,
+      keywords: ["sync", "vault", "stop"],
+      run: () => setPaused(v.id, true),
+    }));
+export const listCommands = () =>
+  [...registry.values(), ...viewCommands(), ...pauseCommands()].filter((c) => !c.hidden?.());
 
 /** Opens the rail if needed, then the Cards… checklist of the active tab, if that tab has a rail (Hosts or a session). */
 export const showCards = () => {
@@ -221,6 +237,30 @@ registerCommand({
   keywords: ["preferences", "options", "general", "restore", "tabs", "about", "shortcuts", "keyboard"],
   shortcut: keyOf("Settings"),
   run: () => useUi.getState().openTool("tool:settings"),
+});
+// Owner 2026-11-23 (M3SyncCenter): the Sync center and syncing every vault.
+registerCommand({
+  id: "sync.center",
+  title: "Open sync center",
+  keywords: ["sync", "send", "review", "changes", "vaults", "ready to send"],
+  note: () => {
+    const n = useHosts.getState().vaults.reduce((sum, v) => sum + needs(v), 0);
+    return n ? `${n} ${n === 1 ? "change needs" : "changes need"} you` : "Nothing waits for you";
+  },
+  run: () => openSyncCenter(),
+});
+registerCommand({
+  id: "sync.all",
+  title: "Sync all vaults now",
+  keywords: ["sync", "vaults", "fetch", "send"],
+  disabled: () => !useHosts.getState().vaults.some(canSync),
+  run: () =>
+    Promise.all(
+      useHosts
+        .getState()
+        .vaults.filter(canSync)
+        .map((v) => runSyncNow(v.id)),
+    ),
 });
 // Owner R1: the tab mode and the left bar, as the strip menu and Settings › Appearance › Tabs offer them.
 const tabMode = () => useSettings.getState().tabMode;

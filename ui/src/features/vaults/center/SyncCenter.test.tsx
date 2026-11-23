@@ -1,0 +1,414 @@
+// Owner 2026-11-23 (board M3SyncCenter): the Sync center replaces the Ready to send dialog. All vaults, one page per
+// vault (To send, Came in, problem first), numbered dots on a line, "up to here" both ways, the header badge.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { ChangeDto, OutgoingDto, VaultSummaryDto } from "../../../bindings";
+
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+const C = "c".repeat(40);
+vi.mock("../../../bindings", () => ({
+  commands: {
+    readyToSend: vi.fn(),
+    listChanges: vi.fn(),
+    sendChanges: vi.fn(async () => ({ type: "UpToDate" })),
+    discardWaiting: vi.fn(async () => null),
+    acceptChange: vi.fn(async () => null),
+    changeDiff: vi.fn(async () => ({
+      change: { id: "x", short: "aaaaaaa" },
+      parents: [{ short: "1234567", trusted: true }],
+      files: [{ host: "db", path: "hosts/db.toml", security: false, rows: [], file_diff: "+port = 2222" }],
+    })),
+    syncNow: vi.fn(async () => ({ type: "UpToDate" })),
+    pauseSync: vi.fn(async () => null),
+    resumeSync: vi.fn(async () => null),
+    listConflicts: vi.fn(async () => []),
+    pendingMoves: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+  },
+  SYNC_EVENT: "sync-round",
+}));
+import { commands } from "../../../bindings";
+import { useHosts } from "../../../state/hosts";
+import { useUi } from "../../../state/ui";
+import { useChangesRev, when } from "../changes/actions";
+import { useSync } from "../sync";
+import { SyncFooter } from "../SyncFooter";
+import { SyncButton } from "./SyncButton";
+import { SyncCenter } from "./SyncCenter";
+import { openSyncCenter, useSyncCenter } from "./store";
+import { stamp } from "./words";
+
+const NOW = Math.floor(Date.now() / 1000);
+const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
+  id: "t1",
+  name: "ARIA Team Vault",
+  remote: "git@git.aria.example:aria/vault.git",
+  role: "admin",
+  state: { type: "UpToDate" },
+  unverified: 0,
+  conflicts: 0,
+  read_only: false,
+  attention: null,
+  joining: null,
+  ready_to_send: 0,
+  admin_only_secrets: false,
+  helper_sign_in: false,
+  secret_folders: [],
+  admin_only_outdated: false,
+  ...over,
+});
+const personal = vault({ id: "p", name: "Personal", role: "owner", remote: null, state: { type: "LocalOnly" } });
+const outgoing: OutgoingDto[] = [
+  { id: A, text: "You changed the password of prod-db", detail: "Sealed value changed", time: NOW - 3 * 3600 },
+  { id: B, text: "You added host ARIA-Utility-ATL2", detail: "198.51.100.31", time: NOW - 2 * 3600 },
+  { id: C, text: "You moved 2 hosts to ARIA / Staging", detail: null, time: NOW - 4 * 60 },
+];
+const change = (id: string, line: string, time: number, over: Partial<ChangeDto> = {}): ChangeDto => ({
+  id,
+  short: id.slice(0, 7),
+  kind: "unverified",
+  who: "Priya · laptop",
+  reason: null,
+  time,
+  summary: [line],
+  security: [],
+  values: [],
+  note: null,
+  can_endorse: true,
+  endorse_reason: null,
+  can_accept: true,
+  accept_reason: null,
+  too_large: false,
+  ignored: false,
+  ...over,
+});
+// Newest first, as the backend lists them.
+const incoming = [
+  change(C, "infra/build-runner-3 · added", NOW - 600),
+  change(B, "members · Sam added", NOW - 700),
+  change(A, "infra/db-primary · address 10.0.4.12 → 10.0.4.20", NOW - 800),
+];
+const changesDto = (changes: ChangeDto[]) => ({
+  changes,
+  trusted: "1234567",
+  waiting: changes.length,
+  me: "You · admin",
+  ignored: 0,
+  accepted: [],
+});
+
+const show = (vaults: VaultSummaryDto[], view: string) => {
+  vi.mocked(commands.listVaults).mockResolvedValue(vaults);
+  useHosts.setState({ vaults, vault: { id: "p", name: "Personal" } });
+  useSyncCenter.setState({ view, back: null });
+  return render(<SyncCenter />);
+};
+const rowsOf = (name: string) => within(screen.getByRole("list", { name })).getAllByRole("listitem");
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(commands.readyToSend).mockResolvedValue(outgoing);
+  vi.mocked(commands.listChanges).mockResolvedValue(changesDto([]));
+  useSync.setState({ running: {}, lastAt: {}, fail: {}, cameIn: {} });
+  useChangesRev.setState({ rev: 0, busy: null, vault: null, err: null, status: null });
+  useSyncCenter.setState({ view: "all", back: null });
+  useUi.setState({ active: "hosts" });
+});
+
+it("sync_center_lists_every_vault_with_its_one_action", async () => {
+  show(
+    [
+      personal,
+      vault({ ready_to_send: 3 }),
+      vault({ id: "t2", name: "Infra Team", unverified: 2, state: { type: "WaitingForReview", unverified: 2 } }),
+      vault({ id: "t3", name: "Ops", state: { type: "PushFailed", reason: "the server refused the sign-in" } }),
+    ],
+    "all",
+  );
+  expect(screen.getByRole("heading", { level: 1, name: "All vaults" })).toBeInTheDocument();
+  expect(screen.getByText(/Nothing leaves this device until you send it\./)).toBeInTheDocument();
+  const rows = rowsOf("Vaults");
+  expect(
+    rows.map((r) =>
+      within(r)
+        .queryAllByRole("button")
+        .map((b) => b.textContent),
+    ),
+  ).toEqual([[], ["Review and send"], ["Review"], ["Open vault settings…"]]);
+  expect(within(rows[0] as HTMLElement).getByText("Local only")).toBeInTheDocument();
+  expect(within(rows[1] as HTMLElement).getByText("3 to send")).toBeInTheDocument();
+  expect(within(rows[2] as HTMLElement).getByText("2 came in for review")).toBeInTheDocument();
+  expect(screen.getByText("Hopkeel also syncs on its own every 5 minutes.")).toBeInTheDocument();
+  // The nav marks the vaults that need you with a dot, never a count.
+  const nav = screen.getByRole("navigation", { name: "Sync center" });
+  expect(within(nav).getByRole("button", { name: "ARIA Team Vault, needs you" })).toBeInTheDocument();
+  expect(within(nav).getByRole("button", { name: "Personal" })).toBeInTheDocument();
+  expect(nav.textContent).not.toMatch(/\d/);
+  await userEvent.click(screen.getByRole("button", { name: "Sync all now" }));
+  expect(vi.mocked(commands.syncNow).mock.calls.map((c) => c[0])).toEqual(["t1", "t2", "t3"]);
+  await userEvent.click(
+    within(rows[1] as HTMLElement).getByRole("button", { name: "Review and send ARIA Team Vault" }),
+  );
+  expect(useSyncCenter.getState().view).toBe("t1");
+  expect(await screen.findByRole("heading", { level: 1, name: "ARIA Team Vault" })).toBeInTheDocument();
+});
+
+it("send_up_to_here_sends_that_row_and_above", async () => {
+  show([personal, vault({ ready_to_send: 3 })], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const rows = rowsOf("To send");
+  const sendLabels = rows.map((r) => within(r).getAllByRole("button").slice(-1)[0]?.textContent);
+  expect(sendLabels).toEqual(["Send", "Send up to here", "Send up to here"]);
+  const second = within(rows[1] as HTMLElement).getByRole("button", {
+    name: "Send You added host ARIA-Utility-ATL2 and the 1 change above it",
+  });
+  // Pointing at it fills the dots and the line down to that row, and the label counts them.
+  fireEvent.mouseEnter(second);
+  expect(second).toHaveTextContent("Send these 2");
+  expect(rows.map((r) => r.dataset.lit === "true")).toEqual([true, true, false]);
+  fireEvent.mouseLeave(second);
+  expect(second).toHaveTextContent("Send up to here");
+  expect(rows.map((r) => r.dataset.lit === "true")).toEqual([false, false, false]);
+  await userEvent.click(second);
+  expect(commands.sendChanges).toHaveBeenCalledWith("t1", B);
+  expect(await screen.findByText("Sent 2 changes just now. Teammates get them on their next sync.")).toHaveAttribute(
+    "role",
+    "status",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Send all 3 changes" }));
+  await waitFor(() => expect(commands.sendChanges).toHaveBeenLastCalledWith("t1", C));
+});
+
+it("discard_lights_row_and_below_and_confirm_counts", async () => {
+  show([personal, vault({ ready_to_send: 3 })], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const rows = rowsOf("To send");
+  const discard = within(rows[1] as HTMLElement).getByRole("button", {
+    name: "Discard You added host ARIA-Utility-ATL2",
+  });
+  fireEvent.focus(discard);
+  expect(rows.map((r) => r.dataset.lit === "true")).toEqual([false, true, true]);
+  fireEvent.blur(discard);
+  await userEvent.click(discard);
+  const ask = await screen.findByRole("dialog", { name: "Discard 2 changes on this computer?" });
+  await userEvent.click(within(ask).getByRole("button", { name: "Discard" }));
+  expect(commands.discardWaiting).toHaveBeenCalledWith("t1", B);
+});
+
+it("accept_up_to_here_accepts_in_order_and_stops_on_failure", async () => {
+  vi.mocked(commands.listChanges).mockResolvedValue(changesDto(incoming));
+  vi.mocked(commands.acceptChange)
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce({ kind: "Forbidden", message: "the vault is busy", details: null });
+  show([personal, vault({ unverified: 3, state: { type: "WaitingForReview", unverified: 3 } })], "t1");
+  await screen.findByText("infra/build-runner-3 · added");
+  // Review alone is not a problem (board "Changes that came in"): the rows lead.
+  expect(screen.queryByRole("region", { name: "Sync problem" })).toBeNull();
+  const rows = rowsOf("Came in");
+  // Oldest first, on the same numbered line.
+  expect(rows.map((r) => r.querySelector("b")?.textContent)).toEqual([
+    "infra/db-primary · address 10.0.4.12 → 10.0.4.20",
+    "members · Sam added",
+    "infra/build-runner-3 · added",
+  ]);
+  expect(rows.map((r) => within(r).getByRole("button", { name: /^Accept/ }).textContent)).toEqual([
+    "Accept",
+    "Accept up to here",
+    "Accept up to here",
+  ]);
+  const third = within(rows[2] as HTMLElement).getByRole("button", { name: /^Accept/ });
+  fireEvent.mouseEnter(third);
+  expect(third).toHaveTextContent("Accept these 3");
+  fireEvent.mouseLeave(third);
+  await userEvent.click(third);
+  await waitFor(() => expect(commands.acceptChange).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(commands.acceptChange).mock.calls).toEqual([
+    ["t1", A],
+    ["t1", B],
+  ]);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Accepted 1 of 3. bbbbbbb wasn't accepted: the vault is busy",
+  );
+  // Never out of order: the per-row menu has no accept of its own.
+  await userEvent.click(within(rows[2] as HTMLElement).getByRole("button", { name: /^More actions/ }));
+  const menu = await screen.findByRole("menu");
+  expect(within(menu).queryByRole("menuitem", { name: /Accept/ })).toBeNull();
+  expect(within(menu).getByRole("menuitem", { name: "Endorse for the team" })).toBeInTheDocument();
+});
+
+it("bulk_button_stays_visible_with_many_rows", async () => {
+  const many = Array.from({ length: 14 }, (_, i) => ({
+    id: String(i).padStart(40, "0"),
+    text: `You added host h-${i}`,
+    detail: null,
+    time: NOW - 60 * (20 - i),
+  }));
+  vi.mocked(commands.readyToSend).mockResolvedValue(many);
+  show([personal, vault({ ready_to_send: 14 })], "t1");
+  await screen.findByText("You added host h-13");
+  const list = screen.getByRole("list", { name: "To send" });
+  const all = screen.getByRole("button", { name: "Send all 14 changes" });
+  // The bulk button sits in the section's sticky header row beside the title, never inside the scrolling rows.
+  expect(list.contains(all)).toBe(false);
+  const head = all.closest(".sc-sech");
+  expect(head).not.toBeNull();
+  expect(within(head as HTMLElement).getByRole("heading", { name: "To send" })).toBeInTheDocument();
+  expect(within(list).getAllByRole("listitem")).toHaveLength(14);
+});
+
+it("problem_state_leads_with_the_fix_and_keeps_rows", async () => {
+  show(
+    [personal, vault({ ready_to_send: 3, state: { type: "PushFailed", reason: "the server refused the sign-in" } })],
+    "t1",
+  );
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const problem = screen.getByRole("region", { name: "Sync problem" });
+  expect(problem).toHaveTextContent("The server refused the sign-in.");
+  expect(problem).toHaveTextContent("Your 3 changes are safe on this device");
+  expect(within(problem).getByRole("button", { name: "Open vault settings" })).toBeInTheDocument();
+  // The problem comes before the sections, and the waiting rows stay listed.
+  const toSend = screen.getByRole("heading", { name: "To send" });
+  expect(problem.compareDocumentPosition(toSend) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(rowsOf("To send")).toHaveLength(3);
+});
+
+it("paused_sync_disables_send_all_with_the_reason", async () => {
+  show([personal, vault({ ready_to_send: 3, state: { type: "Paused" } })], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const problem = screen.getByRole("region", { name: "Sync problem" });
+  expect(within(problem).getByRole("button", { name: "Resume sync" })).toBeInTheDocument();
+  const all = screen.getByRole("button", { name: "Send all 3 changes" });
+  expect(all).toBeDisabled();
+  expect(all).toHaveAccessibleDescription("Sync is paused: resume it to send.");
+});
+
+it("every_row_shows_when_it_was_made", async () => {
+  vi.mocked(commands.listChanges).mockResolvedValue(changesDto(incoming));
+  show([personal, vault({ ready_to_send: 3, unverified: 3 })], "t1");
+  await screen.findByText("infra/build-runner-3 · added");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const now = Date.now();
+  const sent = rowsOf("To send");
+  outgoing.forEach((o, i) => {
+    const row = sent[i] as HTMLElement;
+    expect(row).toHaveTextContent(stamp(o.time, now));
+    expect(row).toHaveAccessibleName(expect.stringContaining(stamp(o.time, now)));
+  });
+  const came = rowsOf("Came in");
+  [...incoming].reverse().forEach((c, i) => {
+    const row = came[i] as HTMLElement;
+    expect(row).toHaveTextContent(`${stamp(c.time, now)} · signed by Priya · laptop`);
+    expect(row).toHaveAccessibleName(expect.stringContaining(stamp(c.time, now)));
+  });
+});
+
+it("stamp_says_minutes_then_today_then_the_date", () => {
+  const now = new Date();
+  now.setHours(12, 0, 0, 0);
+  const at = now.getTime();
+  const secs = (ms: number) => Math.floor(ms / 1000);
+  expect(stamp(secs(at - 4 * 60_000), at)).toBe("4 min ago");
+  expect(stamp(secs(at - 3 * 3_600_000), at)).toBe(`today ${when(secs(at - 3 * 3_600_000))}`);
+  const before = secs(at - 2 * 86_400_000);
+  expect(stamp(before, at)).toBe(when(before));
+});
+
+it("header_badge_counts_send_and_review_across_vaults", async () => {
+  const openTool = vi.fn();
+  useUi.setState({ openTool });
+  useHosts.setState({
+    vaults: [personal, vault({ ready_to_send: 3 }), vault({ id: "t2", name: "Infra Team", unverified: 2 })],
+  });
+  render(<SyncButton />);
+  const btn = screen.getByRole("button", { name: "Sync center, 5 changes need you" });
+  expect(btn).toHaveTextContent("5");
+  await userEvent.click(btn);
+  expect(openTool).toHaveBeenCalledWith("tool:sync");
+  act(() => useHosts.setState({ vaults: [personal] }));
+  expect(screen.getByRole("button", { name: "Sync center, nothing needs you" })).not.toHaveTextContent(/\d/);
+});
+
+it("ready_to_send_sheet_callers_open_the_page", async () => {
+  const openTool = vi.fn();
+  useUi.setState({ openTool, active: "s-1" });
+  const vaults = [personal, vault({ ready_to_send: 2 })];
+  useHosts.setState({ vaults, navVault: "t1", vault: { id: "p", name: "Personal" } });
+  render(<SyncFooter />);
+  await userEvent.click(screen.getByRole("button", { name: "Review 2 changes ready to send in ARIA Team Vault" }));
+  expect(useSyncCenter.getState()).toEqual({ view: "t1", back: "s-1" });
+  expect(openTool).toHaveBeenCalledWith("tool:sync");
+});
+
+it("escape_goes_back_and_the_heading_takes_focus", async () => {
+  useUi.setState({ active: "tool:sync" });
+  show([personal, vault()], "all");
+  useSyncCenter.setState({ back: "s-1" });
+  const h = screen.getByRole("heading", { level: 1, name: "All vaults" });
+  await waitFor(() => expect(h).toHaveFocus());
+  await userEvent.keyboard("{Escape}");
+  expect(useUi.getState().active).toBe("s-1");
+  act(() => openSyncCenter("t1"));
+  expect(useSyncCenter.getState().view).toBe("t1");
+});
+
+it("palette_opens_the_page_syncs_all_and_pauses_one", async () => {
+  const { listCommands } = await import("../../palette/commands");
+  const openTool = vi.fn();
+  useUi.setState({ openTool, active: "hosts" });
+  useHosts.setState({ vaults: [personal, vault({ ready_to_send: 3 }), vault({ id: "t2", name: "Infra Team" })] });
+  const byTitle = (t: string) => listCommands().find((c) => c.title === t);
+  const open = byTitle("Open sync center");
+  expect(open?.note?.()).toBe("3 changes need you");
+  await open?.run();
+  expect(openTool).toHaveBeenCalledWith("tool:sync");
+  await byTitle("Sync all vaults now")?.run();
+  expect(vi.mocked(commands.syncNow).mock.calls.map((c) => c[0])).toEqual(["t1", "t2"]);
+  await byTitle("Pause sync for Infra Team")?.run();
+  expect(commands.pauseSync).toHaveBeenCalledWith("t2");
+  // Personal has no server here: nothing to pause.
+  expect(byTitle("Pause sync for Personal")).toBeUndefined();
+});
+
+it("vault_menu_opens_the_page_at_the_vault_in_view", async () => {
+  const { VaultMenu } = await import("../VaultMenu");
+  const openTool = vi.fn();
+  useUi.setState({ openTool, active: "hosts" });
+  useHosts.setState({ vaults: [personal, vault()], navVault: "t1", vault: { id: "p", name: "Personal" } });
+  render(<VaultMenu className="vt" />);
+  await userEvent.click(screen.getByRole("button", { name: "ARIA Team Vault, switch vault" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Sync center" }));
+  expect(useSyncCenter.getState().view).toBe("t1");
+  expect(openTool).toHaveBeenCalledWith("tool:sync");
+});
+
+it("row_buttons_wait_while_a_send_runs_and_view_diff_opens_in_place", async () => {
+  let done: (v: { type: "UpToDate" }) => void = () => {};
+  vi.mocked(commands.sendChanges).mockImplementationOnce(() => new Promise((r) => (done = r)));
+  show([personal, vault({ ready_to_send: 3 })], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const rows = rowsOf("To send");
+  await userEvent.click(
+    within(rows[0] as HTMLElement).getByRole("button", { name: "Send You changed the password of prod-db" }),
+  );
+  for (const b of within(rows[1] as HTMLElement).getAllByRole("button", { name: /^(Send|Discard) / }))
+    expect(b).toBeDisabled();
+  done({ type: "UpToDate" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send all 3 changes" })).toBeEnabled());
+  const row = rowsOf("To send")[2] as HTMLElement;
+  await userEvent.click(within(row).getByRole("button", { name: "View diff You moved 2 hosts to ARIA / Staging" }));
+  expect(commands.changeDiff).toHaveBeenCalledWith("t1", C);
+  expect(await within(row).findByText("hosts/db.toml")).toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "Hide diff You moved 2 hosts to ARIA / Staging" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+});

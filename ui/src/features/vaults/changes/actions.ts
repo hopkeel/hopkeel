@@ -51,6 +51,30 @@ export async function act(vaultId: string, c: ChangeDto, a: Act): Promise<boolea
   }
 }
 
+/** "Accept up to here" (Sync center): accepts `chain` (oldest first) one change at a time, in order, and stops at the
+ * first that fails, so nothing is ever accepted out of order. Core accepts per change; the vault stays busy for the
+ * whole chain. Resolves how many went through. */
+export async function acceptChain(vaultId: string, chain: readonly ChangeDto[]): Promise<number> {
+  const first = chain[0];
+  if (!first || useChangesRev.getState().busy) return 0;
+  useChangesRev.setState({ busy: first.id, vault: vaultId, err: null, status: null });
+  let done = 0;
+  try {
+    for (const c of chain) {
+      await commands.acceptChange(vaultId, c.id);
+      done += 1;
+    }
+    const n = `${done} ${done === 1 ? "change" : "changes"}`;
+    useChangesRev.setState({ status: `${n} accepted for you only. Nothing new is signed or sent.` });
+  } catch (e) {
+    const stuck = chain[done]?.short ?? "";
+    useChangesRev.setState({ err: `Accepted ${done} of ${chain.length}. ${stuck} wasn't accepted: ${errText(e)}` });
+  } finally {
+    useChangesRev.setState((s) => ({ rev: s.rev + 1, busy: null }));
+  }
+  return done;
+}
+
 /** The card's actions in the card's order (M3-R17): Keep ignoring, Accept for me only, Endorse for the team. A change
  * too large for a vault can only be ignored; an accepted one can still be endorsed; a verified or already endorsed one
  * has none. */

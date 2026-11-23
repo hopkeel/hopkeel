@@ -7,6 +7,7 @@ import { useSettings } from "../../state/tabs";
 import { requestEditor } from "../../state/ui";
 import { PERSONAL_COLOUR, useVaultLook, vaultInk } from "./colours";
 import { openJoin } from "./join/JoinVault";
+import { openSyncCenter } from "./center/store";
 import { showVault } from "./store";
 import { syncText } from "./syncText";
 
@@ -73,6 +74,9 @@ export function VaultMenu({ className }: Readonly<{ className: string }>) {
               ))}
             </Menu.RadioGroup>
             <Menu.Separator className="menu-sep" />
+            <Menu.Item className="menu-item" onClick={() => openSyncCenter(open ?? undefined)}>
+              Sync center
+            </Menu.Item>
             <Menu.Item className="menu-item" onClick={() => requestEditor({ kind: "vault", mode: "clone" })}>
               Add team vault…
             </Menu.Item>

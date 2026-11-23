@@ -6,6 +6,8 @@ const GLYPHS = {
   add: <path d="M8 3v10M3 8h10" />,
   // Refresh, reload, retry and run again share the circular arrow.
   refresh: <path d="M3 8a5 5 0 1 1 1.5 3.5M3 12V8.5h3.5" />,
+  // Sync center (title bar): two arrows chasing each other, never Refresh's single arrow.
+  sync: <path d="M13 6.5A5 5 0 0 0 3.6 5M3 2.8v2.6h2.6M3 9.5A5 5 0 0 0 12.4 11M13 13.2v-2.6h-2.6" />,
   clock: (
     <>
       <circle cx="8" cy="8" r="5.8" />

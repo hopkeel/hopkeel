@@ -4,7 +4,7 @@ import { confirmRows, encryptedLine, whatGoes, type Along } from "./copyMoveText
 
 /**
  * C: what goes, what is copied instead and why, and who it is encrypted for (names from the team's verified policy only,
- * per folder when they differ). It says when the change waits in Ready to send, and, for a move into a team vault, that
+ * per folder when they differ). It says when the change waits in the Sync center, and, for a move into a team vault, that
  * the originals stay until it is sent. A move never opens R2's first-secret confirm: this one already says it.
  */
 export function CopyConfirm({
@@ -71,7 +71,7 @@ export function CopyConfirm({
         </label>
       ))}
       {dto.deferred && <p className="dim small">The originals stay in {source} until the copy has gone out.</p>}
-      {dto.waits && <p className="dim small">They wait in Ready to send until you send them.</p>}
+      {dto.waits && <p className="dim small">They wait in the Sync center until you send them.</p>}
       <div className="dlg-actions">
         <button type="button" className="btn" onClick={onCancel}>
           Cancel

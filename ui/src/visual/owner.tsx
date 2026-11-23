@@ -4,7 +4,7 @@
 // leaks its tab mode into the next one. owner-left-peek: the runner moves a real pointer over the bar (visual-check.ts).
 import { useFiles } from "../features/files/useSftp";
 import { rememberOs } from "../features/os/osCache";
-import { openSendSheet } from "../features/vaults/ReadyToSend";
+import { openSyncCenter } from "../features/vaults/center/store";
 import { openVault, showVault } from "../features/vaults/store";
 import { useSync } from "../features/vaults/sync";
 import { useHosts } from "../state/hosts";
@@ -101,8 +101,8 @@ function r2Scene(scene: string): Scene {
       if (scene === "owner-r2-ready")
         return inView(() =>
           when(".v-fnote", () => {
-            openSendSheet("t1");
-            when(".rs-row", () => settled(ready));
+            openSyncCenter("t1");
+            when(".sc-row", () => settled(ready));
           }),
         );
       if (scene === "owner-r2-came-in") {
@@ -171,7 +171,7 @@ const byText = <T extends HTMLElement>(sel: string, text: string) =>
   [...document.querySelectorAll<T>(sel)].find((e) => e.textContent?.replace(/^[^\p{L}]+/u, "").startsWith(text));
 
 /** Owner R3 (OwnerCopyMove), Personal in view: A Personal's prod/ menu, B the picker on Platform team › prod, C the
- * confirm with the jump host ticked, D1 the result line, D2 Ready to send in the team vault, E a refusal in the picker,
+ * confirm with the jump host ticked, D1 the result line, D2 what waits to be sent, in the Sync center, E a refusal in the picker,
  * F the confirm with an identity still used here. */
 function r3Scene(scene: string): Scene {
   const menu = (then: () => void) =>
@@ -220,8 +220,8 @@ function r3Scene(scene: string): Scene {
           next(".cm-done", () => {
             if (scene === "owner-r3-d1") return settled(ready);
             showVault("t1");
-            openSendSheet("t1");
-            return when(".rs-row", () => settled(ready));
+            openSyncCenter("t1");
+            return when(".sc-row", () => settled(ready));
           }),
         ),
       );
@@ -321,7 +321,45 @@ function r4Scene(scene: string): Scene {
   };
 }
 
+/** Owner 2026-11-23 (M3SyncCenter), one scene per board frame: all vaults, what goes out, looking before sending,
+ * after sending, changes that came in, accepting from the top (pointer on the third Accept: visual-check.ts), many
+ * changes scrolled to the bottom (sticky header), when sync can't finish, and getting there (the header button). */
+function scScene(scene: string): Scene {
+  const at = (vault: string | undefined, sel: string, then: () => void) =>
+    loaded(() => {
+      showVault("t1");
+      openSyncCenter(vault);
+      when(sel, then);
+    });
+  return {
+    focus: null,
+    after: (ready) => {
+      if (scene === "owner-sc-header") return loaded(() => when(".sc-btn .bell-badge", () => settled(ready)));
+      if (scene === "owner-sc-all") return at(undefined, ".sc-ar", () => settled(ready));
+      if (scene === "owner-sc-came-in" || scene === "owner-sc-accept") return at("t2", ".sc-row", () => settled(ready));
+      if (scene.startsWith("owner-sc-many"))
+        return at("t2", ".sc-row:nth-child(12)", () => {
+          const body = document.querySelector(".sc-body");
+          if (body) body.scrollTop = body.scrollHeight;
+          settled(ready);
+        });
+      if (scene === "owner-sc-diff")
+        return at("t1", ".sc-row:nth-child(3)", () => {
+          document.querySelector<HTMLElement>(".sc-row:nth-child(3) .link-btn")?.click();
+          when(".sc-diff .ch-card", () => settled(ready));
+        });
+      if (scene === "owner-sc-sent")
+        return at("t1", ".sc-row", () => {
+          document.querySelector<HTMLElement>(".sc-sech .btn-primary")?.click();
+          when(".sc-ok:not(:empty)", () => settled(ready));
+        });
+      return at("t1", ".sc-row:nth-child(3)", () => settled(ready));
+    },
+  };
+}
+
 export function ownerScene(scene: string): Scene | null {
+  if (scene.startsWith("owner-sc-")) return scScene(scene);
   if (scene.startsWith("owner-r4-")) return r4Scene(scene);
   if (scene.startsWith("owner-r2-")) return r2Scene(scene);
   if (scene.startsWith("owner-r3-")) return r3Scene(scene);

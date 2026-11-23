@@ -666,32 +666,6 @@
   color: var(--text);
 }
 
-/* Ready to send: one filled row per waiting change. */
-.rs-list {
-  list-style: none;
-  margin: 8px 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.rs-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--hover);
-}
-.rs-text {
-  font-weight: 500;
-}
-.rs-acts {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
-}
-
 /* Vault settings › Colour: swatches as radios (the input stays for keyboard and name; the dot shows it). */
 .vs-swatches {
   display: flex;

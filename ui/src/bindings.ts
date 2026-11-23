@@ -1419,6 +1419,8 @@ export type OutgoingDto = {
 	text: string,
 	/**  Its files in words, when the text doesn't say it all ("port 22 → 2222 · tags + #db"). */
 	detail: string | null,
+	/**  When it was saved on this device, unix seconds. */
+	time: number,
 };
 
 export type PairingApprovedDto = {

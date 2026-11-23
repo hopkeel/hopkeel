@@ -27,6 +27,7 @@ export const TOOLS = {
   "tool:run": "Run",
   "tool:settings": "Settings",
   "tool:vault": "Vault",
+  "tool:sync": "Sync center",
 } as const;
 export type ToolId = keyof typeof TOOLS;
 export const isToolId = (id: string): id is ToolId => Object.prototype.hasOwnProperty.call(TOOLS, id);

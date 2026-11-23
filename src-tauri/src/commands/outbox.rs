@@ -35,6 +35,8 @@ pub struct OutgoingDto {
     pub text: String,
     /// Its files in words, when the text doesn't say it all ("port 22 → 2222 · tags + #db").
     pub detail: Option<String>,
+    /// When it was saved on this device, unix seconds.
+    pub time: u32,
 }
 
 /// The first-secret confirm for a team vault (owner R2 D2).
@@ -136,10 +138,14 @@ fn words(st: &dyn VaultStore, view: &TeamView, c: ChangeId) -> OutgoingDto {
         }
         None => ("You made a change".to_owned(), None),
     };
+    let time = st
+        .time(&c)
+        .map_or(0, |t| u32::try_from(t.max(0)).unwrap_or(u32::MAX));
     OutgoingDto {
         id: c.0,
         text,
         detail,
+        time,
     }
 }
 
@@ -635,6 +641,9 @@ mod tests {
         let rows = s.ready_to_send(&vid).unwrap();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows[0].text.starts_with("You "), "{rows:?}");
+        // When it was saved here (owner, 2026-11-23: every Sync center row says when).
+        let now = u32::try_from(stamp()).unwrap();
+        assert!(rows[0].time > 0 && rows[0].time <= now, "{rows:?}");
         assert_eq!(s.list_vaults().unwrap()[1].ready_to_send, 1);
         assert!(s.ready_to_send("not-an-id").is_err());
         assert!(s.send_changes(emitter(), &vid, "zz").await.is_err());

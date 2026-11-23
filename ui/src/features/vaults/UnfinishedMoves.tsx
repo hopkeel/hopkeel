@@ -8,9 +8,9 @@ import { useMoves } from "../../state/moves";
  * finish", with why, Finish (remove the originals that haven't changed, if the copy is out) and Keep both (forget it:
  * the copy and the originals both stay). Listed: the app stopped before it could check the copy, removing the
  * originals failed or was held back (something changed since), or the target vault isn't open here. A move whose copy
- * just waits to be sent is Ready to send's.
+ * just waits to be sent is the Sync center's. `vaultId`: only the moves into or out of that vault (its Sync center page).
  */
-export function UnfinishedMoves() {
+export function UnfinishedMoves({ vaultId }: Readonly<{ vaultId?: string }> = {}) {
   const vaults = useHosts((s) => s.vaults);
   const all = useMoves((s) => s.moves);
   const [msg, setMsg] = useState<{ text: string; err: boolean } | null>(null);
@@ -19,7 +19,9 @@ export function UnfinishedMoves() {
     if (vaults.length) void useMoves.getState().load();
   }, [vaults]);
   const open = (id: string) => vaults.some((v) => v.id === id);
-  const moves = all.filter((m) => !m.change || !!m.stuck || !open(m.to));
+  const moves = all.filter(
+    (m) => (!m.change || !!m.stuck || !open(m.to)) && (!vaultId || m.to === vaultId || m.from === vaultId),
+  );
   const settle = async (m: PendingMoveDto, finish: boolean) => {
     setMsg(null);
     try {

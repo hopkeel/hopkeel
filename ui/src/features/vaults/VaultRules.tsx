@@ -132,7 +132,7 @@ export function VaultRules({
         )}
         <Switch
           label="Ask before sending changes"
-          sub="Other changes wait in Ready to send too. Keys and passwords always wait."
+          sub="Other changes wait in the Sync center too. Keys and passwords always wait."
           on={settings.ask_before_sending}
           onToggle={() =>
             void run(() => commands.setSendReview(vault.id, !settings.ask_before_sending)).then(

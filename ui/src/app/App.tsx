@@ -39,6 +39,7 @@ import { UnlockScreen } from "../features/unlock/UnlockScreen";
 import { loadLocalInfo } from "../features/local/local";
 import { CommandPalette } from "../features/palette/CommandPalette";
 import { Settings } from "../features/settings/Settings";
+import { SyncCenter } from "../features/vaults/center/SyncCenter";
 import { useHosts } from "../state/hosts";
 import { isTabPinned, tabIds, useSessions } from "../state/sessions";
 import { Icon } from "./icons";
@@ -322,6 +323,8 @@ function ToolView({ id }: { id: ToolId }) {
       return <Settings />;
     case "tool:vault":
       return <VaultTab />;
+    case "tool:sync":
+      return <SyncCenter />;
     default: {
       const never: never = id;
       return never;
