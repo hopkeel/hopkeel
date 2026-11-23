@@ -658,6 +658,11 @@ pub mod test_support {
         pub before_keep_badges: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
         /// Runs just before a team vault's round pushes (after its fetch and apply).
         pub before_push: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+        /// Runs in a connect's quiet retry after its sync round, before the host is prepared again
+        /// (as if that round had brought a teammate's change).
+        #[expect(clippy::type_complexity, reason = "test-only hook")]
+        pub before_reprepare:
+            Mutex<Option<std::sync::Arc<dyn Fn(&crate::state::AppState) + Send + Sync>>>,
         /// A rotation or sync round reaching a named point sends on the first channel, then waits on the second.
         #[expect(clippy::type_complexity, reason = "test-only hook table")]
         pub park_at: Mutex<

@@ -70,9 +70,11 @@ pub struct Blame {
 /// How recent someone else's change must be for a refusal of an unchanged credential to name them.
 pub const RECENT_SECS: i64 = 30 * 24 * 3600;
 
-/// What a connect's route is and where it came from.
-pub struct Route<'a> {
+/// What a connect's route is and where it came from. `known` goes with the hops into each dial:
+/// a retry dials with what the refresh read afresh (a host key just accepted included).
+pub struct Route<'a, K> {
     pub hops: Vec<Hop>,
+    pub known: K,
     /// The host's label, for "Couldn't sign in to <host>" when no hop is named.
     pub host: &'a str,
     /// The vault it lives in, by name.
@@ -85,8 +87,8 @@ pub struct Route<'a> {
 /// kind, and the hop that refused it when known); it is
 /// told when the retry fails too, or, with nothing changed, when someone else set it within
 /// [`RECENT_SECS`] of `now`. Every other outcome is the dial's own.
-pub async fn dial_with_retry<C, D, DF, R, RF, B, BF>(
-    route: Route<'_>,
+pub async fn dial_with_retry<C, K, D, DF, R, RF, B, BF>(
+    route: Route<'_, K>,
     dial: D,
     refresh: R,
     blame: B,
@@ -94,16 +96,21 @@ pub async fn dial_with_retry<C, D, DF, R, RF, B, BF>(
     now: i64,
 ) -> Result<C, CoreError>
 where
-    D: Fn(Vec<Hop>) -> DF,
+    D: Fn(Vec<Hop>, K) -> DF,
     DF: Future<Output = Result<C, CoreError>>,
     R: FnOnce() -> RF,
-    RF: Future<Output = Option<Vec<Hop>>>,
+    RF: Future<Output = Option<(Vec<Hop>, K)>>,
     B: FnOnce(SavedCredential, Option<String>) -> BF,
     BF: Future<Output = Option<Blame>>,
 {
-    let Route { hops, host, vault } = route;
+    let Route {
+        hops,
+        known,
+        host,
+        vault,
+    } = route;
     let (saved, print) = (saved_on(&hops), credential_print(&hops));
-    let e = match dial(hops).await {
+    let e = match dial(hops, known).await {
         Ok(c) => return Ok(c),
         Err(e) => e,
     };
@@ -111,14 +118,16 @@ where
         return Err(e);
     };
     note(SignInNote::Refused { kind: kind.into() });
-    let fresh = refresh().await.filter(|h| credential_print(h) != print);
+    let fresh = refresh()
+        .await
+        .filter(|(h, _)| credential_print(h) != print);
     let (e, retried) = match fresh {
-        Some(hops) => {
+        Some((hops, known)) => {
             note(SignInNote::Retried {
                 vault: vault.to_owned(),
             });
             let again = saved_on(&hops);
-            match dial(hops).await {
+            match dial(hops, known).await {
                 Ok(c) => {
                     note(SignInNote::Connected);
                     return Ok(c);
@@ -149,6 +158,29 @@ where
     Err(e)
 }
 
+/// Which file and field hold the refused credential `kind` on a route to `target`, given the
+/// refusing hop's identity and host when known: the hop's own identity (password, key, one-time
+/// code), else the hop's host (one-time code); a proxy is the destination's (`build_hops`: the
+/// host being opened decides it). None: no one can be named.
+// shortcut: a password or key with no identity file names no one; resolve the source if that case matters.
+pub(crate) fn blame_place(
+    kind: SavedCredential,
+    target: EntityId,
+    refusing: Option<(Option<EntityId>, EntityId)>,
+) -> Option<(EntityId, &'static str)> {
+    let (identity, hop) = match refusing {
+        Some((i, h)) => (i, Some(h)),
+        None => (None, None),
+    };
+    match (kind, identity, hop) {
+        (SavedCredential::Password | SavedCredential::Key, Some(i), _) => Some((i, "auth")),
+        (SavedCredential::OneTimeCode, Some(i), _) => Some((i, "totp")),
+        (SavedCredential::OneTimeCode, None, Some(h)) => Some((h, "totp")),
+        (SavedCredential::ProxyPassword, _, _) => Some((target, "proxy")),
+        _ => None,
+    }
+}
+
 /// How far back "who set it" looks.
 const BLAME_STEPS: usize = 2_000;
 
@@ -160,18 +192,13 @@ impl AppState {
         &self,
         host: EntityId,
         kind: SavedCredential,
-        identity: Option<EntityId>,
+        refusing: Option<(Option<EntityId>, EntityId)>,
     ) -> Option<Blame> {
         let (vault, file, field, me) = self
             .with(|u| {
                 let v = u.vaults.of_host(host)?;
-                let (owner, field) = match (kind, identity) {
-                    (SavedCredential::Password | SavedCredential::Key, Some(i)) => (i, "auth"),
-                    (SavedCredential::OneTimeCode, Some(i)) => (i, "totp"),
-                    (SavedCredential::OneTimeCode, None) => (host, "totp"),
-                    (SavedCredential::ProxyPassword, _) => (host, "proxy"),
-                    // shortcut: a password or key with no identity file names no one; resolve the source if that case matters.
-                    _ => return Ok(None),
+                let Some((owner, field)) = blame_place(kind, host, refusing) else {
+                    return Ok(None);
                 };
                 Ok(v.entity_file(owner)
                     .map(|f| (v.id(), f, field, u.keys.person())))
@@ -227,8 +254,8 @@ mod tests {
     fn server(
         good: &'static str,
         dials: Arc<AtomicUsize>,
-    ) -> impl Fn(Vec<Hop>) -> std::future::Ready<Result<u8, CoreError>> {
-        move |h: Vec<Hop>| {
+    ) -> impl Fn(Vec<Hop>, ()) -> std::future::Ready<Result<u8, CoreError>> {
+        move |h: Vec<Hop>, ()| {
             dials.fetch_add(1, Ordering::SeqCst);
             let ok = matches!(&h[0].auth, ResolvedAuth::Password(p) if p.expose_secret() == good);
             std::future::ready(if ok { Ok(7) } else { Err(refused()) })
@@ -243,9 +270,10 @@ mod tests {
         (n, move |x| m.lock().unwrap().push(x))
     }
 
-    fn route(pw: &str) -> Route<'static> {
+    fn route(pw: &str) -> Route<'static, ()> {
         Route {
             hops: hops(pw),
+            known: (),
             host: "db",
             vault: "Platform",
         }
@@ -272,7 +300,7 @@ mod tests {
             server("new", dials.clone()),
             || {
                 s.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(Some(hops("new")))
+                std::future::ready(Some((hops("new"), ())))
             },
             |_, _| std::future::ready(None),
             &note,
@@ -305,7 +333,7 @@ mod tests {
         let e = dial_with_retry(
             route("old"),
             server("new", dials.clone()),
-            || std::future::ready(Some(hops("old"))),
+            || std::future::ready(Some((hops("old"), ()))),
             |_, _| std::future::ready(priya(NOW - RECENT_SECS - 1)),
             &note,
             NOW,
@@ -342,7 +370,7 @@ mod tests {
             let (d, s) = (dials.clone(), synced.clone());
             let e = dial_with_retry(
                 route("old"),
-                move |_| {
+                move |_, ()| {
                     d.fetch_add(1, Ordering::SeqCst);
                     std::future::ready(Err::<u8, _>(match &err {
                         CoreError::Timeout => CoreError::Timeout,
@@ -351,7 +379,7 @@ mod tests {
                 },
                 || {
                     s.fetch_add(1, Ordering::SeqCst);
-                    std::future::ready(Some(hops("new")))
+                    std::future::ready(Some((hops("new"), ())))
                 },
                 |_, _| std::future::ready(priya(NOW)),
                 &note,
@@ -370,7 +398,7 @@ mod tests {
         dial_with_retry(
             route("old"),
             server("other", dials.clone()),
-            || std::future::ready(Some(hops("new"))),
+            || std::future::ready(Some((hops("new"), ()))),
             |_, _| std::future::ready(None),
             &note,
             NOW,
@@ -380,6 +408,67 @@ mod tests {
         assert_eq!(dials.load(Ordering::SeqCst), 2);
     }
 
+    /// Review round 1, I4: the retry dials with what the refresh read (the known hosts, the host
+    /// key the first dial accepted included), never the copy from before the first dial.
+    #[tokio::test]
+    async fn the_retry_dials_with_what_the_refresh_read() {
+        let seen: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let (_, note) = notes();
+        let s = seen.clone();
+        let route = Route {
+            hops: hops("old"),
+            known: "read before the first dial",
+            host: "db",
+            vault: "Platform",
+        };
+        let got = dial_with_retry(
+            route,
+            move |h: Vec<Hop>, k: &'static str| {
+                s.lock().unwrap().push(k);
+                let ok =
+                    matches!(&h[0].auth, ResolvedAuth::Password(p) if p.expose_secret() == "new");
+                std::future::ready(if ok { Ok(1u8) } else { Err(refused()) })
+            },
+            || std::future::ready(Some((hops("new"), "read by the refresh"))),
+            |_, _| std::future::ready(None),
+            &note,
+            NOW,
+        )
+        .await;
+        assert_eq!(got.unwrap(), 1);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["read before the first dial", "read by the refresh"]
+        );
+    }
+
+    /// Review round 1, M2: blame reads the file of the hop that refused, not the destination's.
+    #[test]
+    fn blame_reads_the_refusing_hops_file() {
+        let (target, jump, ident) = (EntityId::new(), EntityId::new(), EntityId::new());
+        let otp = SavedCredential::OneTimeCode;
+        assert_eq!(
+            blame_place(otp, target, Some((None, jump))),
+            Some((jump, "totp"))
+        );
+        assert_eq!(
+            blame_place(otp, target, Some((Some(ident), jump))),
+            Some((ident, "totp"))
+        );
+        assert_eq!(
+            blame_place(SavedCredential::Password, target, Some((Some(ident), jump))),
+            Some((ident, "auth"))
+        );
+        assert_eq!(
+            blame_place(SavedCredential::Password, target, Some((None, jump))),
+            None
+        );
+        assert_eq!(
+            blame_place(SavedCredential::ProxyPassword, target, None),
+            Some((target, "proxy"))
+        );
+    }
+
     #[tokio::test]
     async fn retry_failure_names_who_changed_it() {
         // The newer password is refused too: name who changed it.
@@ -387,7 +476,7 @@ mod tests {
         dial_with_retry(
             route("old"),
             server("other", Arc::default()),
-            || std::future::ready(Some(hops("new"))),
+            || std::future::ready(Some((hops("new"), ()))),
             |_, _| std::future::ready(priya(NOW - 300)),
             &note,
             NOW,
@@ -409,7 +498,7 @@ mod tests {
         dial_with_retry(
             route("old"),
             server("new", Arc::default()),
-            || std::future::ready(Some(hops("old"))),
+            || std::future::ready(Some((hops("old"), ()))),
             |_, _| std::future::ready(priya(NOW - 3600)),
             &note,
             NOW,
@@ -425,7 +514,7 @@ mod tests {
         dial_with_retry(
             route("old"),
             server("new", Arc::default()),
-            || std::future::ready(Some(hops("old"))),
+            || std::future::ready(Some((hops("old"), ()))),
             |_, _| {
                 std::future::ready(Some(Blame {
                     by: "me".into(),

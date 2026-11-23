@@ -8,7 +8,9 @@ use super::access::{same_key, Device, Level, Member, Policy, Role};
 use super::refs::{
     folder_areas, host_area, host_refs, identity_refs, key_refs, parse, settings, Index, Node,
 };
-use super::rotation::{mark_of, read_list, RotationMark, ROTATE_DIR};
+use super::rotation::{
+    mark_of, mark_target, read_list, read_mark, switches_to, RotationMark, ROTATE_DIR,
+};
 use super::{Tree, MEMBERS_DIR};
 use crate::model::*;
 use crate::vault::paths::*;
@@ -192,25 +194,51 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
         && (!p.admin_only_strict || strict_ok(c, top, &file, path)?))
 }
 
-/// A member's mark on a credential to rotate: added or updated (never removed), naming the
-/// signer, for an item of a list already in `before` (an admin wrote it), of a credential the
-/// signer could give a new value under the rules at `before` (the admin-only rule included).
+/// A member's mark on a credential to rotate (review round 1): spelt canonically; never under the
+/// admin-only rule (any version: a member can't give a credential a new value there); naming the
+/// signer; for an item of a list already in `before`; never touching someone else's mark nor
+/// undoing a done one; linking a new key only in the change that switches to it; and only when
+/// the signer could change the credential where it sits now (`mark_target`; gone or unused: an
+/// admin's call).
 fn mark_ok(c: &Ctx<'_>, path: &str) -> Result<bool> {
     let Some((removal, secret)) = mark_of(path) else {
         return Ok(false);
     };
-    let listed =
-        read_list(c.before, removal)?.is_some_and(|l| l.items.iter().any(|i| i.secret == secret));
-    if !listed {
+    if c.p.admin_only_secrets {
         return Ok(false);
     }
+    let Some(item) = read_list(c.before, removal)?
+        .and_then(|l| l.items.into_iter().find(|i| i.secret == secret))
+    else {
+        return Ok(false);
+    };
     let Some(mark) = c.after.read(path)?.and_then(|b| parse::<RotationMark>(&b)) else {
         return Ok(false);
     };
     if mark.by != c.signer.id {
         return Ok(false);
     }
-    let file = format!("{SECRETS_DIR}/{secret}.age");
+    let old = read_mark(c.before, removal, secret)?;
+    if old
+        .as_ref()
+        .is_some_and(|o| o.by != c.signer.id || (o.done && !mark.done))
+    {
+        return Ok(false);
+    }
+    let linked = old.as_ref().and_then(|o| o.new_key);
+    if mark.new_key != linked {
+        let switched = match mark.new_key {
+            Some(new) => switches_to(c.before, c.after, item.owner.as_deref(), new)?,
+            None => false,
+        };
+        if !switched {
+            return Ok(false);
+        }
+    }
+    let Some(target) = mark_target(c.before, &item, linked)? else {
+        return Ok(false);
+    };
+    let file = format!("{SECRETS_DIR}/{target}.age");
     let mut value = c.before.read(&file)?.unwrap_or_default();
     value.push(0);
     let changed = OneFile {

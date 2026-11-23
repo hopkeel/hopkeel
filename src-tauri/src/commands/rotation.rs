@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use hopkeel_core::change::Signer as _;
-use hopkeel_core::model::EntityId;
+use hopkeel_core::keys;
+use hopkeel_core::model::{AuthMethod, EntityId};
 use hopkeel_core::policy::CredKind;
 use hopkeel_core::vault::{RotationItemView, Vault};
 use serde::Serialize;
@@ -86,7 +87,12 @@ fn secs(t: i64) -> u32 {
     u32::try_from(t.max(0)).unwrap_or(u32::MAX)
 }
 
-fn item_dto(v: &Vault, me: EntityId, i: RotationItemView) -> Result<RotationItemDto> {
+fn item_dto(
+    v: &Vault,
+    me: EntityId,
+    removal: EntityId,
+    i: RotationItemView,
+) -> Result<RotationItemDto> {
     let it = &i.item;
     let variable = it
         .role
@@ -100,11 +106,22 @@ fn item_dto(v: &Vault, me: EntityId, i: RotationItemView) -> Result<RotationItem
         .filter(|_| it.kind == CredKind::SshKey)
         .and_then(|k| k.parse::<EntityId>().ok())
         .filter(|k| v.key(*k).is_some())
+        // Rotate now while something signs in with the old key, or, once a new key is out, while
+        // hosts sign in with that one (its old line comes off them). Otherwise (rotated from the
+        // Keychain, or no host ever used it) Mark changed is what's left (review round 1, M6).
+        .filter(|k| match i.replaced_by.filter(|_| !i.done) {
+            Some(new) => !keys::hosts_using_key(v, new).is_empty(),
+            None => {
+                v.identities()
+                    .any(|x| x.auth == AuthMethod::Key { key: *k })
+                    || !keys::hosts_using_key(v, *k).is_empty()
+            }
+        })
         .map(|k| k.to_string());
     let blocked = if i.done {
         None
     } else {
-        v.may_mark_rotated(it.secret)?
+        v.may_mark_rotated(removal, it.secret)?
     };
     Ok(RotationItemDto {
         secret: it.secret.to_string(),
@@ -129,18 +146,27 @@ impl AppState {
     /// vault.
     pub fn rotation_lists(&self, vault_id: &str) -> Result<Vec<RotationListDto>> {
         let id = parse_id(vault_id)?;
+        // Read under the state lock; values are opened outside it (review round 1, M4).
+        let read = self.with(|u| {
+            let v = u.vaults.vault(id)?;
+            Ok(v.is_team()
+                .then(|| v.rotation_plan().map(|p| (p, u.keys.clone())))
+                .transpose()?)
+        })?;
+        let Some((plan, ks)) = read else {
+            return Ok(vec![]);
+        };
+        let judged = plan.judge(&ks);
+        drop(ks);
         self.with(|u| {
             let me = u.keys.person();
             let v = u.vaults.vault(id)?;
-            if !v.is_team() {
-                return Ok(vec![]);
-            }
             let mut out = vec![];
-            for l in v.rotation_lists(&u.keys)? {
+            for l in judged {
                 let items = l
                     .items
                     .into_iter()
-                    .map(|i| item_dto(v, me, i))
+                    .map(|i| item_dto(v, me, l.removal, i))
                     .collect::<Result<Vec<_>>>()?;
                 out.push(RotationListDto {
                     removal: l.removal.to_string(),
@@ -327,18 +353,18 @@ mod tests {
         let a_name = t.a.with(|u| Ok(my_bundle(u)?.name)).unwrap();
         let b = t
             .cara
-            .credential_blame(t.db, SavedCredential::Password, Some(ops))
+            .credential_blame(t.db, SavedCredential::Password, Some((Some(ops), t.db)))
             .unwrap();
         assert_eq!((b.by.as_str(), b.mine), (a_name.as_str(), false));
         assert!(b.at > 0);
         let mine =
-            t.a.credential_blame(t.db, SavedCredential::Password, Some(ops))
+            t.a.credential_blame(t.db, SavedCredential::Password, Some((Some(ops), t.db)))
                 .unwrap();
         assert!(mine.mine);
         // No identity to look in: no one is named.
         assert!(t
             .cara
-            .credential_blame(t.db, SavedCredential::Password, None)
+            .credential_blame(t.db, SavedCredential::Password, Some((None, t.db)))
             .is_none());
     }
 }

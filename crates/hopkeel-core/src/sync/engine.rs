@@ -354,6 +354,9 @@ fn after_fetch<P: SyncProvider + ?Sized>(
         // pending (`RESEAL_PENDING`) and is retried every round.
         out.resealed
             .extend(reseal_incoming(v, pre.as_ref(), &out.applied, took_theirs));
+        // A member's own-device revoke among them gets its Credentials to rotate list from an
+        // admin's app (owner ruling 2026-11-23). Never fails the round; written once per revoke.
+        let _ = v.list_device_revokes(&out.applied);
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
         // A re-encryption replaces the queued changes with one new change: it is sent only when
         // all of them could go (Ready to send, owner R2).

@@ -102,7 +102,7 @@ function Item({
   const [busy, setBusy] = useState(false);
   const [now] = useState(Date.now);
   const [err, setErr] = useState<string | null>(null);
-  const why = `rot-why-${item.secret}`;
+  const why = `rot-why-${removal}-${item.secret}`;
   const mark = async () => {
     setBusy(true);
     try {
@@ -143,6 +143,7 @@ function Item({
             className="m-rot-act"
             disabled={!!item.blocked}
             aria-describedby={item.blocked ? why : undefined}
+            aria-label={`Rotate ${item.label} now`}
             onClick={onRotate}
           >
             Rotate now

@@ -1174,7 +1174,9 @@ export type KeyBundleDto = {
 };
 
 /**  What an install or rotation run sends: each host's steps, then `Finished` once, last. */
-export type KeyEvent = { type: "Step"; data: HostStep } | { type: "Finished" };
+export type KeyEvent = { type: "Step"; data: HostStep } | 
+/**  The run's own last step failed after the hosts (why); sent before `Finished`. */
+{ type: "Failed"; data: string } | { type: "Finished" };
 
 /**
  *  One host's place in an install or a rotation (module doc). Ends in `Added`, `AlreadyPresent`,

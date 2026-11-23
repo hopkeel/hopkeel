@@ -100,7 +100,7 @@ it("lists what the person who left could read, for everyone, with the action eac
   const rows = within(s).getAllByRole("listitem");
   expect(rows[0]).toHaveTextContent("DigitalOcean-GenericSSH key, used by 4 hosts");
   expect(rows[0]).toHaveTextContent("Adds a new key to the 4 hosts, shares it, then removes the old one.");
-  expect(within(rows[0]!).getByRole("button", { name: "Rotate now" })).toBeEnabled();
+  expect(within(rows[0]!).getByRole("button", { name: "Rotate DigitalOcean-Generic now" })).toBeEnabled();
   expect(rows[1]).toHaveTextContent("prod-dbLogin password");
   expect(rows[1]).toHaveTextContent("Change it on the server, then save the new one here.");
   expect(rows[2]).toHaveTextContent("bastion-euProxy password");
@@ -141,7 +141,7 @@ it("greys what this person can't change, with core's reason", async () => {
     ]),
   ]);
   render(<CredentialsToRotate vault={vault} />);
-  const rotate = await screen.findByRole("button", { name: "Rotate now" });
+  const rotate = await screen.findByRole("button", { name: "Rotate DigitalOcean-Generic now" });
   expect(rotate).toBeDisabled();
   expect(rotate).toHaveAccessibleDescription(why);
   expect(screen.getByRole("button", { name: "Mark prod-db changed" })).toBeDisabled();
@@ -150,7 +150,7 @@ it("greys what this person can't change, with core's reason", async () => {
 it("rotates a key in three steps: added and tested, shared, then the old key off now or later", async () => {
   commands.rotationLists.mockResolvedValue([list([KEY, DB])]);
   render(<CredentialsToRotate vault={vault} />);
-  await userEvent.click(await screen.findByRole("button", { name: "Rotate now" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Rotate DigitalOcean-Generic now" }));
   const dlg = screen.getByRole("dialog", { name: "Rotate DigitalOcean-Generic" });
   const steps = within(dlg).getByRole("list", { name: "Steps" });
   expect(steps).toHaveTextContent("Add the new key to the 4 hosts");
@@ -189,10 +189,37 @@ it("a key whose new key is already out opens at the last step", async () => {
   commands.rotationLists.mockResolvedValue([list([{ ...KEY, replaced: true }])]);
   render(<CredentialsToRotate vault={vault} />);
   expect(await screen.findByText(/The new key is on the 4 hosts\. Remove the old one soon\./)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Rotate now" }));
+  await userEvent.click(screen.getByRole("button", { name: "Rotate DigitalOcean-Generic now" }));
   const dlg = screen.getByRole("dialog");
   expect(within(dlg).getAllByRole("listitem")[2]).toHaveTextContent("Now");
   await userEvent.click(within(dlg).getByRole("button", { name: "Later" }));
   expect(commands.rotateKey).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("names each action by its credential and keeps hint ids unique across lists", async () => {
+  const why = "Only admins can add, change or remove keys and passwords in this vault.";
+  const second = { ...list([{ ...DB, blocked: why }]), removal: "r2" };
+  commands.rotationLists.mockResolvedValue([list([{ ...DB, blocked: why }]), second]);
+  const { container } = render(<CredentialsToRotate vault={vault} />);
+  await screen.findAllByRole("button", { name: "Mark prod-db changed" });
+  const ids = [...container.querySelectorAll("[id]")].map((e) => e.id);
+  expect(new Set(ids).size).toBe(ids.length);
+});
+
+it("says so when the old key came off but marking it changed failed", async () => {
+  commands.rotationLists.mockResolvedValue([list([{ ...KEY, replaced: true }])]);
+  render(<CredentialsToRotate vault={vault} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Rotate DigitalOcean-Generic now" }));
+  await userEvent.click(screen.getByRole("button", { name: "Remove old key now" }));
+  send({ type: "Rotated", data: { old_removed: true } }, "h1");
+  act(() =>
+    channels[channels.length - 1]!.onmessage({
+      type: "Failed",
+      data: "The old key is off every host, but marking it changed failed: busy",
+    }),
+  );
+  finish();
+  expect(screen.getByRole("alert")).toHaveTextContent("marking it changed failed: busy");
+  expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
 });

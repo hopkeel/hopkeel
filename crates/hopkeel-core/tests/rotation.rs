@@ -410,7 +410,7 @@ fn mark_changed_refused_for_member_under_admin_only() {
     let removal = remove_marco(&mut t);
     // Without the rule, Ana (editor of prod/) may mark the password, and peers accept it.
     let mut a = ana(&t);
-    assert_eq!(a.may_mark_rotated(t.password).unwrap(), None);
+    assert_eq!(a.may_mark_rotated(removal, t.password).unwrap(), None);
     a.mark_rotated(removal, t.password).unwrap();
     let lists = a.rotation_lists(&t.ana.ks).unwrap();
     let item = lists[0]
@@ -430,7 +430,9 @@ fn mark_changed_refused_for_member_under_admin_only() {
     t.v.put_admin_only_secrets(true).unwrap();
     let mut a = ana(&t);
     assert_eq!(
-        a.may_mark_rotated(t.key.secret).unwrap().as_deref(),
+        a.may_mark_rotated(removal, t.key.secret)
+            .unwrap()
+            .as_deref(),
         Some(ADMIN_ONLY_SECRETS)
     );
     let e = a.mark_rotated(removal, t.key.secret).unwrap_err();
@@ -446,7 +448,7 @@ fn mark_changed_refused_for_member_under_admin_only() {
         Some(mark_text(t.ana.ks.person()))
     ));
     // The admin may.
-    assert_eq!(t.v.may_mark_rotated(t.key.secret).unwrap(), None);
+    assert_eq!(t.v.may_mark_rotated(removal, t.key.secret).unwrap(), None);
 }
 
 #[test]
@@ -508,6 +510,19 @@ fn key_rotation_item_stays_open_until_old_key_removed() {
         files.contains(&rotation_mark_path(removal, old.secret)),
         "{files:?}"
     );
+    // One change: the new key, the switched identity and the mark (review round 1).
+    assert!(files.iter().any(|f| f.starts_with("keys/")), "{files:?}");
+    assert!(
+        files.iter().any(|f| f.starts_with("identities/")),
+        "{files:?}"
+    );
+    // The item is found by its place, not by the key text's id the passphrase change replaced.
+    assert_eq!(
+        t.v.rotation_item_for_key(removal, old.id)
+            .unwrap()
+            .map(|i| i.secret),
+        Some(old.secret)
+    );
     let lists = t.v.rotation_lists(&t.priya.ks).unwrap();
     let item = lists[0]
         .items
@@ -527,4 +542,194 @@ fn key_rotation_item_stays_open_until_old_key_removed() {
     assert!(item.done);
     assert_eq!(item.changed_by, Some(t.priya.ks.person()));
     assert_verifies(&t.v, &t.priya.ks);
+}
+
+// ---- Review round 1 ----
+
+/// Would peers accept `who` writing `files` on top of the vault's head (the policy there, adjusted
+/// by `tweak`)? Every written path must pass, as the verifier judges a change.
+fn peer_accepts_all(
+    v: &Vault,
+    who: &KeyStore,
+    files: &[(String, Option<Vec<u8>>)],
+    tweak: impl Fn(&mut Policy),
+) -> bool {
+    let h = head(v);
+    let store = v.store().unwrap();
+    let mut p = Policy::load(&(store, &h)).unwrap();
+    tweak(&mut p);
+    let m = p.member(who.person()).unwrap().clone();
+    let d = m.devices[0].clone();
+    let before = (store, &h);
+    let after = With {
+        base: (store, &h),
+        files: files.iter().cloned().collect(),
+    };
+    files.iter().all(|(path, _)| {
+        may_write(&p, &m, &d, path, &before, &after, &|_| Ok(None), &|_| {
+            Ok(false)
+        })
+        .unwrap()
+    })
+}
+
+fn mark_bytes(by: EntityId, done: bool, new_key: Option<EntityId>) -> Vec<u8> {
+    let nk = new_key
+        .map(|k| format!("new_key = \"{k}\"\n"))
+        .unwrap_or_default();
+    format!("by = \"{by}\"\nat = 1\n{nk}done = {done}\n").into_bytes()
+}
+
+/// Carol: a member who edits dev/ only (no rights on prod/).
+fn add_carol(t: &mut Team) -> Dev {
+    let carol = dev("carol");
+    t.v.put_members(&member_of(&carol.ks, Role::Member))
+        .unwrap();
+    t.v.put_access(&[
+        grant(&t.marco.ks, "prod/", Level::Viewer),
+        grant(&t.ana.ks, "prod/", Level::Editor),
+        grant(&carol.ks, "dev/", Level::Editor),
+    ])
+    .unwrap();
+    carol
+}
+
+/// I1: marking is judged against the credential's place now, so a re-save that drops the old
+/// sealed file doesn't let a member without rights on it close the item.
+#[test]
+fn a_member_without_rights_cannot_mark_even_after_a_same_value_resave() {
+    let mut t = team();
+    let carol = add_carol(&mut t);
+    let removal = remove_marco(&mut t);
+    let mark = rotation_mark_path(removal, t.password);
+    let carols = |t: &Team| {
+        peer_accepts_all(
+            &t.v,
+            &carol.ks,
+            &[(mark.clone(), Some(mark_text(carol.ks.person())))],
+            |_| {},
+        )
+    };
+    assert!(!carols(&t), "the old file is still there");
+    // Priya re-saves prod-db with the same value: a new id, the old file deleted.
+    new_password(&mut t, "hunter2");
+    assert!(!carols(&t), "peers refuse Carol's mark");
+    assert!(
+        t.v.may_mark_rotated(removal, t.password).unwrap().is_none(),
+        "the admin may"
+    );
+    let trusted = head(&t.v);
+    let (c, _) = Vault::open_clone(t.d.path(), Some(carol.ks.clone()), Some(&trusted)).unwrap();
+    assert!(c.may_mark_rotated(removal, t.password).unwrap().is_some());
+    // Ana, an editor of prod/, still may: she could change it where it is now.
+    let ana_ok = peer_accepts_all(
+        &t.v,
+        &t.ana.ks,
+        &[(mark.clone(), Some(mark_text(t.ana.ks.person())))],
+        |_| {},
+    );
+    assert!(ana_ok);
+}
+
+/// I1: under the older (v1) admin-only rule a member can't give a credential a new value (a new
+/// sealed file is admins only), so they can't mark one either.
+#[test]
+fn a_member_cannot_mark_under_the_v1_rule() {
+    let mut t = team();
+    let removal = remove_marco(&mut t);
+    let mark = rotation_mark_path(removal, t.password);
+    let ana = t.ana.ks.person();
+    let v1 = |p: &mut Policy| {
+        p.admin_only_secrets = true;
+        p.admin_only_strict = false;
+    };
+    assert!(peer_accepts_all(
+        &t.v,
+        &t.ana.ks,
+        &[(mark.clone(), Some(mark_text(ana)))],
+        |_| {}
+    ));
+    assert!(!peer_accepts_all(
+        &t.v,
+        &t.ana.ks,
+        &[(mark, Some(mark_text(ana)))],
+        v1
+    ));
+}
+
+/// I2: a member's mark can't carry a new key unless the same change switches to it, and can't
+/// change or undo someone else's mark.
+#[test]
+fn a_member_cannot_forge_a_new_key_or_flip_a_mark() {
+    let mut t = team();
+    let removal = remove_marco(&mut t);
+    let ana = t.ana.ks.person();
+    let mark = rotation_mark_path(removal, t.key.secret);
+    let accepts = |t: &Team, files: &[(String, Option<Vec<u8>>)]| {
+        peer_accepts_all(&t.v, &t.ana.ks, files, |_| {})
+    };
+    // A pending mark naming the old key itself, or any key the identities don't switch to.
+    let forged = mark_bytes(ana, false, Some(t.key.id));
+    assert!(!accepts(&t, &[(mark.clone(), Some(forged))]));
+    let other = mark_bytes(ana, false, Some(EntityId::new()));
+    assert!(!accepts(&t, &[(mark.clone(), Some(other))]));
+    // A done mark without a new key is still Ana's to write (she can change the key).
+    assert!(accepts(
+        &t,
+        &[(mark.clone(), Some(mark_bytes(ana, true, None)))]
+    ));
+
+    // Priya marks the password done; Ana may neither flip it back nor take it over.
+    t.v.mark_rotated(removal, t.password).unwrap();
+    let pw = rotation_mark_path(removal, t.password);
+    assert!(!accepts(
+        &t,
+        &[(pw.clone(), Some(mark_bytes(ana, false, None)))]
+    ));
+    assert!(!accepts(&t, &[(pw, Some(mark_bytes(ana, true, None)))]));
+}
+
+/// I2: the rotation's own change, which adds the new key and switches the identities, may carry
+/// the link; Ana's rotation from the list then verifies, and so does her later done mark.
+#[test]
+fn a_members_own_rotation_and_done_mark_verify() {
+    let mut t = team();
+    let removal = remove_marco(&mut t);
+    let mut a = ana(&t);
+    let hosts = keys::hosts_using_key(&a, t.key.id);
+    let ks = t.ana.ks.clone();
+    let new = keys::generate(keys::KeyKind::Ed25519, "deploy-2", None).unwrap();
+    let item = a.rotation_item_for_key(removal, t.key.id).unwrap().unwrap();
+    a.batch(
+        |_: &SshKey| "rotate".into(),
+        |v| {
+            let k = keys::rotate_commit(v, &ks, t.key.id, "deploy-2", new, &hosts)?;
+            v.mark_key_replaced(removal, item.secret, k.id)?;
+            Ok(k)
+        },
+    )
+    .unwrap();
+    assert_verifies(&a, &t.priya.ks);
+    assert_eq!(a.may_mark_rotated(removal, item.secret).unwrap(), None);
+    a.mark_rotated(removal, item.secret).unwrap();
+    assert_verifies(&a, &t.priya.ks);
+}
+
+/// M1: a mark's path is exactly the canonical one; another spelling of the same ids is refused.
+#[test]
+fn a_mark_path_must_be_canonical() {
+    let mut t = team();
+    let removal = remove_marco(&mut t);
+    let ana = t.ana.ks.person();
+    let lower = format!(
+        ".hopkeel/rotate/{}/{}.toml",
+        removal.to_string().to_lowercase(),
+        t.password
+    );
+    assert!(!peer_accepts_all(
+        &t.v,
+        &t.ana.ks,
+        &[(lower, Some(mark_text(ana)))],
+        |_| {}
+    ));
 }

@@ -888,8 +888,24 @@ impl AppState {
         }) else {
             return self.dial(hops, known, prompter, on_event, log).await;
         };
-        let ids: Vec<(String, Option<hopkeel_core::model::EntityId>)> =
-            hops.iter().map(|h| (h.label.clone(), h.identity)).collect();
+        // Each hop's label, identity and host (the route as `build_hops` laid it out).
+        let route_hosts = self
+            .with(|u| {
+                Ok(hopkeel_core::ssh::chain::route_hosts(
+                    u.vaults.of_host(host)?,
+                    host,
+                )?)
+            })
+            .unwrap_or_default();
+        let ids: Vec<(
+            String,
+            Option<hopkeel_core::model::EntityId>,
+            Option<hopkeel_core::model::EntityId>,
+        )> = hops
+            .iter()
+            .enumerate()
+            .map(|(i, h)| (h.label.clone(), h.identity, route_hosts.get(i).copied()))
+            .collect();
         let note = {
             let on_event = on_event.clone();
             move |n| on_event(SessionEvent::SignIn(n))
@@ -897,12 +913,20 @@ impl AppState {
         let round_emitter = emitter.untagged().unwrap_or_else(|| emitter.clone());
         let route = super::signin::Route {
             hops,
+            known: None,
             host: &label,
             vault: &vault_name,
         };
         super::signin::dial_with_retry(
             route,
-            |h| self.dial(h, known, prompter.clone(), on_event, log),
+            // The retry's known hosts are the refresh's own read (review round 1, I4).
+            |h, fresh: Option<KnownHosts>| {
+                let prompter = prompter.clone();
+                async move {
+                    let k = fresh.as_ref().unwrap_or(known);
+                    self.dial(h, k, prompter, on_event, log).await
+                }
+            },
             || async move {
                 // Any failure (offline, busy, needs sign-in) just means nothing new arrived.
                 let _ = crate::sync_service::round(
@@ -912,18 +936,25 @@ impl AppState {
                     crate::sync_service::Op::Background,
                 )
                 .await;
+                #[cfg(test)]
+                {
+                    let hook = guard(&self.hooks.before_reprepare).clone();
+                    if let Some(f) = hook {
+                        f(self);
+                    }
+                }
                 let (t, l) = (Target::Host(host), log.clone());
                 blocking(self, move |s| s.prepare(&t, &l))
                     .await
                     .ok()
-                    .map(|p| p.hops)
+                    .map(|p| (p.hops, Some(p.known)))
             },
             |kind, hop| async move {
-                let identity = ids
+                let refusing = ids
                     .iter()
-                    .find(|(l, _)| Some(l) == hop.as_ref())
-                    .and_then(|(_, i)| *i);
-                blocking(self, move |s| Ok(s.credential_blame(host, kind, identity)))
+                    .find(|(l, _, _)| Some(l) == hop.as_ref())
+                    .and_then(|(_, i, h)| h.map(|h| (*i, h)));
+                blocking(self, move |s| Ok(s.credential_blame(host, kind, refusing)))
                     .await
                     .ok()
                     .flatten()
@@ -2899,6 +2930,95 @@ pub(crate) mod tests {
     }
 
     /// A vault with the fixture key and a host for the `direct` fixture (127.0.0.1:2201).
+    /// Review round 1, I4: a first connect accepts the host key, the saved password is refused,
+    /// the quiet retry gets a newer one and dials again with the known hosts read afresh: the user
+    /// is asked about the host key once, not again mid-retry.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_retry_never_asks_again_about_a_host_key_just_accepted() {
+        use crate::commands::hosts::{AuthType, IdentityForm};
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let form = |id: Option<String>, pw: &str, vault: Option<String>| IdentityForm {
+            vault_id: vault,
+            id,
+            label: "pw".into(),
+            username: "pwonly".into(),
+            auth_type: AuthType::Password,
+            password: Some(pw.into()),
+            key_id: None,
+        };
+        let ident = s.save_identity(form(None, "stale", pid(&s))).unwrap();
+        let host = s
+            .save_host(HostForm {
+                vault_id: pid(&s),
+                id: None,
+                label: "pw-host".into(),
+                hostname: "127.0.0.1".into(),
+                port: Some(2201),
+                username: None,
+                folder: vec![],
+                identity: Some(ident.clone()),
+                no_identity: false,
+                proxy: None,
+                no_proxy: false,
+                no_startup_snippet: false,
+                jump: None,
+                env: Default::default(),
+                startup_snippet: None,
+                tags: vec![],
+                terminal: None,
+                detect_os: None,
+                agent_forward: None,
+                startup_seen: None,
+            })
+            .unwrap();
+        let fresh = ident.clone();
+        *guard(&s.hooks.before_reprepare) = Some(Arc::new(move |s: &AppState| {
+            s.save_identity(form(Some(fresh.clone()), "pwonly", None))
+                .unwrap();
+        }));
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let (_data, events, on_data, on_event) = capture();
+        let id = s
+            .connect(
+                auto.clone(),
+                Some(host),
+                None,
+                80,
+                24,
+                false,
+                on_data,
+                on_event,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            auto.host_key_prompts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let notes: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::SignIn(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes.last(),
+            Some(&super::super::signin::SignInNote::Connected)
+        );
+        s.session_close(id).await.unwrap();
+    }
+
     pub(crate) async fn direct_host(s: &Arc<AppState>) -> String {
         direct_host_at(s, 2201).await
     }

@@ -22,7 +22,11 @@ const WITH_TEXT = new Set(["NotSwitched", "RemoveFailed", "Failed"]);
 export function isKeyEvent(x: unknown): x is KeyEvent {
   if (typeof x !== "object" || x === null) return false;
   const o: Record<string, unknown> = { ...x };
-  return o.type === "Finished" || (o.type === "Step" && isHostStep(o.data));
+  return (
+    o.type === "Finished" ||
+    (o.type === "Failed" && typeof o.data === "string") ||
+    (o.type === "Step" && isHostStep(o.data))
+  );
 }
 
 export function isHostStep(x: unknown): x is HostStep {
@@ -140,6 +144,10 @@ export function useKeySteps(onDone?: () => void) {
       if (e.type === "Finished") {
         setFinished(true);
         onDone?.();
+        return;
+      }
+      if (e.type === "Failed") {
+        setErr(visible(e.data));
         return;
       }
       steps.set(e.data.host_id, e.data.step);

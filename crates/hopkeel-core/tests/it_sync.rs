@@ -5337,6 +5337,113 @@ mod team {
         assert_eq!(secrecy::ExposeSecret::expose_secret(&plain), b"pw");
     }
 
+    /// Owner ruling 2026-11-23: Marco (a member) revokes his own phone; peers refuse a member's
+    /// list, so the next admin app online writes it, signed. Priya comes online first and writes
+    /// it; Ana, a second admin, then writes none (one list per revoke); Marco sees it. A member's
+    /// change that revokes nothing leads to no list.
+    pub fn an_admin_lists_a_members_own_device_revoke(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        let mut a = member_of(&ana.ks, &priya.dev.ks);
+        a.role = Role::Admin;
+        priya.vault.put_members(&a).unwrap();
+        // A sealed variable on Db (prod/, Marco edits it): Marco's devices read it.
+        let readers = [priya.dev.ks.device_recipient()];
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw".to_owned()), &readers)
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let (mut ana, err) = join(&w, "priya", ana, &rt);
+        assert!(err.is_none(), "{err:?}");
+        let _ = marco.sync();
+        // Marco pairs a phone, Priya's app shares the keys with it, then Marco revokes it.
+        let phone = dev("marco-phone");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: phone.ks.device(),
+            name: phone.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: phone.ks.age_recipient().to_string(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+        };
+        marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert_eq!(marco.send().state, SyncState::UpToDate);
+        let _ = priya.send();
+        let _ = ana.sync();
+        let _ = marco.sync();
+        // A plain member edit first: no revoke, no list.
+        marco.edit("Web", |h| h.label = "Web-1".into());
+        assert_eq!(marco.send().state, SyncState::UpToDate);
+        let _ = priya.send();
+        assert!(priya
+            .vault
+            .rotation_lists(&priya.dev.ks)
+            .unwrap()
+            .is_empty());
+        marco
+            .vault
+            .remove_own_device(phone.ks.device(), &|_, _| {})
+            .unwrap();
+        assert!(
+            marco
+                .vault
+                .rotation_lists(&marco.dev.ks)
+                .unwrap()
+                .is_empty(),
+            "a member's own revoke writes no list"
+        );
+        assert_eq!(marco.send().state, SyncState::UpToDate);
+
+        // Priya comes online: the list is written, signed by her, and sent.
+        let o = priya.send();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        let lists = priya.vault.rotation_lists(&priya.dev.ks).unwrap();
+        assert_eq!(lists.len(), 1, "{lists:?}");
+        assert_eq!(lists[0].device.as_deref(), Some("marco-phone"));
+        assert_eq!(lists[0].person, marco.dev.ks.person());
+        assert!(lists[0].items.iter().any(|i| i.item.secret == id));
+        // Ana comes online later: it is there already, she writes none.
+        let o = ana.send();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        let lists = |p: &Peer| {
+            std::fs::read_dir(p.root.join(".hopkeel/rotate"))
+                .map(|d| {
+                    d.filter_map(Result::ok)
+                        .filter(|e| e.path().is_file())
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        assert_eq!(lists(&ana), 1);
+        // Marco sees it.
+        let o = marco.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert_eq!(marco.vault.rotation_lists(&marco.dev.ks).unwrap().len(), 1);
+        assert_eq!(lists(&marco), 1);
+        // Both admins again: still one.
+        let _ = priya.send();
+        let _ = ana.send();
+        assert_eq!(lists(&priya), 1);
+
+        // Marco (an editor of prod/) marks it changed; the mark travels and peers verify it.
+        let removal = marco.vault.rotation_lists(&marco.dev.ks).unwrap()[0].removal;
+        marco.vault.mark_rotated(removal, id).unwrap();
+        assert_eq!(marco.send().state, SyncState::UpToDate);
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(priya
+            .vault
+            .rotation_lists(&priya.dev.ks)
+            .unwrap()
+            .is_empty());
+    }
+
     /// Owner 2026-11-22: Priya removes Marco; the list of what they could read rides in the
     /// removal's own change, so Ana's device sees it after a sync; Priya gives the credential a
     /// new value and Ana's device sees it done (it opens both values to compare), so the list
@@ -6071,6 +6178,10 @@ scenario!(
 scenario!(
     a_members_new_device_gets_its_keys_from_an_admin,
     a_members_new_device_gets_its_keys_from_an_admin_on_gitea
+);
+scenario!(
+    an_admin_lists_a_members_own_device_revoke,
+    an_admin_lists_a_members_own_device_revoke_on_gitea
 );
 scenario!(
     a_removal_lists_credentials_every_member_sees_until_rotated,

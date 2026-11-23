@@ -97,18 +97,22 @@ pub fn rotation_mark_path(removal: EntityId, secret: EntityId) -> String {
     format!("{ROTATE_DIR}/{removal}/{secret}.toml")
 }
 
-/// The removal and secret of a mark's path; None for any other path.
+/// The removal and secret of a mark's path, spelt exactly as [`rotation_mark_path`] spells it;
+/// None for any other path.
 pub(crate) fn mark_of(path: &str) -> Option<(EntityId, EntityId)> {
     let rest = path.strip_prefix(ROTATE_DIR)?.strip_prefix('/')?;
     let (removal, file) = rest.split_once('/')?;
     let secret = file.strip_suffix(".toml")?;
-    Some((removal.parse().ok()?, secret.parse().ok()?))
+    let ids: (EntityId, EntityId) = (removal.parse().ok()?, secret.parse().ok()?);
+    // Exactly the canonical spelling: an id parses in lower case too (review round 1, M1).
+    (path == rotation_mark_path(ids.0, ids.1)).then_some(ids)
 }
 
 /// The removal of a list's path; None for any other path.
 pub(crate) fn list_of(path: &str) -> Option<EntityId> {
     let rest = path.strip_prefix(ROTATE_DIR)?.strip_prefix('/')?;
-    rest.strip_suffix(".toml")?.parse().ok()
+    let id: EntityId = rest.strip_suffix(".toml")?.parse().ok()?;
+    (path == rotation_list_path(id)).then_some(id)
 }
 
 pub(crate) fn read_list(t: &dyn Tree, removal: EntityId) -> Result<Option<RotationList>> {
@@ -162,6 +166,49 @@ pub(crate) fn items_for(
         });
     }
     Ok(out)
+}
+
+/// The credential a mark on `item` is judged against in `tree` (review round 1, I1): the value in
+/// the item's place now, or, for a key whose mark already links a new key (`linked`), the new
+/// key's. None when that place is gone or nothing uses it any more: then only an admin may mark.
+pub(crate) fn mark_target(
+    tree: &dyn Tree,
+    item: &RotationItem,
+    linked: Option<EntityId>,
+) -> Result<Option<EntityId>> {
+    let idx = Index::of(tree)?;
+    let place = match (item.kind, linked, &item.owner, &item.role) {
+        (CredKind::SshKey, Some(k), _, _) => Some((format!("key:{k}"), "secret".to_owned())),
+        (_, _, Some(o), Some(r)) => Some((o.clone(), r.clone())),
+        _ => None,
+    };
+    Ok(place
+        .and_then(|(o, r)| idx.secret_at(&o, &r))
+        .filter(|s| idx.referenced(*s)))
+}
+
+/// Whether the change from `before` to `after` is a key rotation from `old_owner` (`key:<id>`)
+/// to key `new`: `new` is added here, the identities that used the old key now use it, and none
+/// uses the old one. Only such a change may link a new key to an item (review round 1, I2).
+pub(crate) fn switches_to(
+    before: &dyn Tree,
+    after: &dyn Tree,
+    old_owner: Option<&str>,
+    new: EntityId,
+) -> Result<bool> {
+    let Some(old) = old_owner
+        .and_then(|o| o.strip_prefix("key:"))
+        .and_then(|k| k.parse::<EntityId>().ok())
+    else {
+        return Ok(false);
+    };
+    let (b, a) = (Index::of(before)?, Index::of(after)?);
+    Ok(old != new
+        && !b.has(&super::refs::Node::Key(new))
+        && a.has(&super::refs::Node::Key(new))
+        && b.key_users(old) > 0
+        && a.key_users(old) == 0
+        && a.key_users(new) >= b.key_users(old))
 }
 
 /// The secret that `owner`'s `role` names in `tree` now; None when it is gone.

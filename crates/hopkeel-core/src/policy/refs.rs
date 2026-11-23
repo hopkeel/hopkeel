@@ -270,6 +270,26 @@ impl Index {
         out
     }
 
+    /// Whether any host or folder settings reach `secret` (through identities, keys and jumps).
+    pub(super) fn referenced(&self, secret: EntityId) -> bool {
+        let target = Node::Secret(secret);
+        self.hosts
+            .iter()
+            .any(|(_, h)| self.reach(vec![Node::Host(h.id)]).contains(&target))
+            || self.folders.iter().any(|(_, s)| {
+                self.reach(settings(s.identity, s.jump.as_deref(), s.secret_ids()))
+                    .contains(&target)
+            })
+    }
+
+    /// How many identities sign in with key `key`.
+    pub(super) fn key_users(&self, key: EntityId) -> usize {
+        self.identities
+            .values()
+            .filter(|i| i.auth == AuthMethod::Key { key })
+            .count()
+    }
+
     /// How many hosts use `secret`: through their own settings, identity, keys and jumps, or
     /// through the settings of a folder they sit in.
     // shortcut: counts a folder's settings for every host below it, even one that overrides them; resolve per host if the figure must be exact.

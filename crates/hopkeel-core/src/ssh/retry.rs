@@ -99,15 +99,21 @@ impl SavedOn {
                 .iter()
                 .find(|(l, _)| l == hop)
                 .and_then(|(_, k)| *k),
-            // Our own SOCKS5 words, or the server's HTTP status line (net::proxy).
-            CoreError::Proxy(m)
-                if self.proxy && (m.contains("authentication failed") || m.contains("407")) =>
-            {
+            CoreError::Proxy(m) if self.proxy && proxy_auth_refused(m) => {
                 Some(SavedCredential::ProxyPassword)
             }
             _ => None,
         }
     }
+}
+
+/// `net::proxy`'s own SOCKS5 words, or its "refused the tunnel" with an HTTP 407 status line.
+fn proxy_auth_refused(m: &str) -> bool {
+    let status = m
+        .strip_prefix("proxy refused the tunnel: HTTP/1.")
+        .and_then(|r| r.get(1..))
+        .map(str::trim_start);
+    m == "proxy authentication failed" || status.is_some_and(|r| r.split(' ').next() == Some("407"))
 }
 
 #[cfg(test)]
@@ -161,5 +167,37 @@ mod tests {
         assert_eq!(saved_on(&hops).refused(&refused("other")), None);
         assert_eq!(saved_on(&hops).refused(&CoreError::Timeout), None);
         assert_eq!(saved_on(&hops).refused(&CoreError::HostKeyRejected), None);
+    }
+
+    /// Review round 1, M3: a proxy refusal is its auth failure or a 407 status, never any text
+    /// that happens to hold "407" (a port, an address).
+    #[test]
+    fn a_proxy_refusal_is_its_status_not_any_407() {
+        let mut h = hop(ResolvedAuth::Agent);
+        h.proxy = Some(crate::net::proxy::ResolvedProxy {
+            kind: crate::model::ProxyKind::Http,
+            host: "proxy.example.com".into(),
+            port: 1407,
+            username: Some("u".into()),
+            password: Some(SecretString::from("p".to_owned())),
+        });
+        let on = saved_on(&[h]);
+        let proxy = |m: &str| on.refused(&CoreError::Proxy(m.into()));
+        assert_eq!(
+            proxy("proxy refused the tunnel: HTTP/1.1 407 Proxy Authentication Required"),
+            Some(SavedCredential::ProxyPassword)
+        );
+        assert_eq!(
+            proxy("proxy authentication failed"),
+            Some(SavedCredential::ProxyPassword)
+        );
+        assert_eq!(
+            proxy("cannot reach proxy proxy.example.com:1407: refused"),
+            None
+        );
+        assert_eq!(
+            proxy("proxy refused the tunnel: HTTP/1.1 502 Bad Gateway (via 10.4.0.7)"),
+            None
+        );
     }
 }

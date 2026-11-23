@@ -301,6 +301,8 @@ pub struct HostStep {
 #[serde(tag = "type", content = "data")]
 pub enum KeyEvent {
     Step(HostStep),
+    /// The run's own last step failed after the hosts (why); sent before `Finished`.
+    Failed(String),
     Finished,
 }
 
@@ -504,11 +506,20 @@ impl AppState {
             let v = u.vaults.vault(vid)?;
             // Before any server is touched: a rotation ends in a new sealed key (review M5).
             v.check_secrets_writable()?;
-            if removal.is_some() {
-                if let Some(why) = v.may_mark_rotated(k.secret)? {
-                    return Err(AppError::new("Forbidden", why));
+            // The list item, found by where it sits (a passphrase change gives the key text a new
+            // id), and its mark target, known before any server is touched (review round 1, I3).
+            let item = match removal {
+                Some(r) => {
+                    let item = v
+                        .rotation_item_for_key(r, old)?
+                        .ok_or_else(|| AppError::not_found("this key on that list"))?;
+                    if let Some(why) = v.may_mark_rotated(r, item.secret)? {
+                        return Err(AppError::new("Forbidden", why));
+                    }
+                    Some((r, item.secret))
                 }
-            }
+                None => None,
+            };
             let hosts = keys::hosts_using_key(v, old);
             let broken: Vec<String> = hosts
                 .iter()
@@ -524,10 +535,9 @@ impl AppState {
                     ),
                 ));
             }
-            Ok(((k.public_key, k.secret), hosts))
+            Ok(((k.public_key, item), hosts))
         })?;
-        let (old_line, old_secret) = old_line;
-        let removal = removal.map(|r| (r, old_secret));
+        let (old_line, removal) = old_line;
         let old_line: Arc<str> = keys_install::canonical(&old_line)?.into();
         let (run_id, stop) = self.start_run()?;
         let state = self.clone();
@@ -713,32 +723,47 @@ impl AppState {
         let (vid, removal, secret) = (parse_id(vault_id)?, parse_id(removal)?, parse_id(secret)?);
         let (old_line, hosts) = self.with(|u| {
             let v = u.vaults.vault(vid)?;
-            let item = v
-                .rotation_lists(&u.keys)?
-                .into_iter()
-                .filter(|l| l.removal == removal)
-                .flat_map(|l| l.items)
-                .find(|i| i.item.secret == secret)
+            let (item, mark) = v
+                .rotation_item(removal, secret)?
                 .ok_or_else(|| AppError::not_found("credential to rotate"))?;
-            let new = item
-                .replaced_by
-                .filter(|_| !item.done)
-                .ok_or_else(|| AppError::new("Conflict", "Add the new key to the hosts first."))?;
-            let old = item
-                .item
+            let conflict = |m: &str| AppError::new("Conflict", m);
+            let new = match mark {
+                Some(m) if m.done => return Err(conflict("This credential is already changed.")),
+                Some(m) => m.new_key,
+                None => None,
+            }
+            .ok_or_else(|| conflict("Add the new key to the hosts first."))?;
+            let old_id = item
                 .owner
                 .as_deref()
                 .and_then(|o| o.strip_prefix("key:"))
                 .and_then(|k| k.parse::<EntityId>().ok())
-                .and_then(|k| v.key(k))
                 .ok_or_else(|| AppError::not_found("key"))?;
-            if let Some(why) = v.may_mark_rotated(secret)? {
-                return Err(AppError::new("Forbidden", why));
+            let old = v.key(old_id).ok_or_else(|| AppError::not_found("key"))?;
+            // Never trust the link blindly (review round 1, I2): a real, other key that every
+            // identity switched to, and hosts that sign in with it.
+            if new == old_id || v.key(new).is_none() {
+                return Err(conflict("The recorded new key isn't a different key in this vault."));
+            }
+            let in_use = v.identities().any(|i| i.auth == AuthMethod::Key { key: old_id })
+                || !keys::hosts_using_key(v, old_id).is_empty();
+            if in_use {
+                return Err(conflict(
+                    "Something still signs in with the old key. Rotate it again from the list first.",
+                ));
             }
             let hosts: Vec<String> = keys::hosts_using_key(v, new)
                 .iter()
                 .map(ToString::to_string)
                 .collect();
+            if hosts.is_empty() {
+                return Err(conflict(
+                    "No host signs in with this key, so there's nothing to remove. Mark it changed instead.",
+                ));
+            }
+            if let Some(why) = v.may_mark_rotated(removal, secret)? {
+                return Err(AppError::new("Forbidden", why));
+            }
             Ok((old.public_key.clone(), hosts))
         })?;
         let old_line: Arc<str> = keys_install::canonical(&old_line)?.into();
@@ -761,11 +786,17 @@ impl AppState {
                 .iter()
                 .all(|(_, s)| matches!(s, KeyStep::Rotated { .. }))
             {
-                // The list shows what is left when it reloads after `Finished`.
-                let _ = blocking(&state, move |s| {
+                // The list shows what is left when it reloads after `Finished`; a failed mark says so.
+                let marked = blocking(&state, move |s| {
                     s.with(|u| Ok(u.vaults.vault_mut(vid)?.mark_rotated(removal, secret)?))
                 })
                 .await;
+                if let Err(e) = marked {
+                    sink(KeyEvent::Failed(format!(
+                        "The old key is off every host, but marking it changed failed: {}",
+                        e.message
+                    )));
+                }
             }
         });
         Ok(run_id)
@@ -1208,6 +1239,8 @@ mod tests {
     type Seen = Arc<std::sync::Mutex<Vec<HostStep>>>;
     /// Stands for `KeyEvent::Finished` in a recording.
     const FINISHED: &str = "<finished>";
+    /// Stands for `KeyEvent::Failed` in a recording.
+    const FAILED: &str = "<failed>";
 
     fn recorder() -> (Seen, Sink<KeyEvent>) {
         let seen: Seen = Arc::default();
@@ -1215,6 +1248,10 @@ mod tests {
         let sink: Sink<KeyEvent> = Arc::new(move |e| {
             guard(&s).push(match e {
                 KeyEvent::Step(h) => h,
+                KeyEvent::Failed(why) => HostStep {
+                    host_id: FAILED.into(),
+                    step: KeyStep::Failed(why),
+                },
                 KeyEvent::Finished => HostStep {
                     host_id: FINISHED.into(),
                     step: KeyStep::Queued,
@@ -1881,29 +1918,45 @@ mod tests {
         assert_eq!(f["ok"], KeyStep::Rotated { old_removed: true });
     }
 
-    /// Credentials to rotate (M3Rotation): rotating a listed key records its new key on the item
-    /// and stops before the old key comes off, so the item stays open; `remove_old_key` then
-    /// closes it. A key no host uses runs both steps without dialling anything.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_listed_key_rotates_then_its_old_key_comes_off_later() {
+    /// A team vault ("Platform") whose admin removed Marco, with key "deploy" that identity
+    /// "ops" signs in with (no host uses it). Returns the dirs, the admin's state, the vault id,
+    /// the removal, the key and its list item.
+    async fn listed_key() -> (
+        Vec<tempfile::TempDir>,
+        Arc<AppState>,
+        String,
+        String,
+        KeySummary,
+        crate::commands::rotation::RotationItemDto,
+    ) {
         use crate::commands::members::my_bundle;
         use crate::commands::vaults::tests::{app, bare, emitter, form, send};
         use hopkeel_core::policy::Role;
 
-        let (_r, url) = bare();
-        let (_da, a) = app().await;
+        let (r, url) = bare();
+        let (da, a) = app().await;
         let t = a
             .create_team_vault(emitter(), "Platform".into(), form(&url))
             .await
             .unwrap();
         let tid = parse_id(&t.id).unwrap();
-        let (_dm, marco) = app().await;
+        let (dm, marco) = app().await;
         let mb = marco.with(|u| my_bundle(u)).unwrap();
         a.add_person_bundle(emitter(), tid, &mb, Role::Member, &[])
             .unwrap();
         let k = a
             .generate_key("deploy".into(), None, None, t.id.clone())
             .unwrap();
+        a.save_identity(IdentityForm {
+            vault_id: Some(t.id.clone()),
+            id: None,
+            label: "ops".into(),
+            username: "ops".into(),
+            auth_type: AuthType::Key,
+            password: None,
+            key_id: Some(k.id.clone()),
+        })
+        .unwrap();
         send(&a, tid).await.unwrap();
         a.remove_person(emitter(), &t.id, &mb.person.to_string())
             .unwrap();
@@ -1915,13 +1968,18 @@ mod tests {
             .find(|i| i.key_id.as_deref() == Some(k.id.as_str()))
             .unwrap()
             .clone();
-        // Nothing to take off before a new key is out.
-        let (_, sink) = recorder();
-        let e = a
-            .remove_old_key(quiet(), &t.id, &removal, &item.secret, sink)
-            .unwrap_err();
-        assert_eq!(e.kind, "Conflict");
+        (vec![r, da, dm], a, t.id, removal, k, item)
+    }
 
+    /// Review round 1, I3: after a passphrase change (the key text gets a new sealed id), Rotate
+    /// now from the list still finds its item by where it sits, switches and links the new key.
+    /// I2: with no host ever using the key there is nothing to take off: Remove old key is
+    /// refused with why, the item offers Mark changed, and that closes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listed_key_rotates_after_a_passphrase_change_and_closes() {
+        let (_dirs, a, vid, removal, k, item) = listed_key().await;
+        a.change_key_passphrase(k.id.clone(), None, Some("pp".into()))
+            .unwrap();
         let (seen, sink) = recorder();
         let run = a
             .rotate_key_for(
@@ -1933,22 +1991,53 @@ mod tests {
             )
             .unwrap();
         finished(&a, &run, &seen).await;
-        let open = a.rotation_lists(&t.id).unwrap();
-        let it = open[0]
+        let it = a.rotation_lists(&vid).unwrap()[0]
             .items
             .iter()
             .find(|i| i.secret == item.secret)
+            .cloned()
             .unwrap();
         assert!(it.replaced && !it.done, "{it:?}");
+        // No host to take the old key off: say so; Mark changed is the way.
+        assert_eq!(it.key_id, None, "{it:?}");
+        let (_, sink) = recorder();
+        let e = a
+            .remove_old_key(quiet(), &vid, &removal, &item.secret, sink)
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        assert!(e.message.contains("Mark it changed"), "{}", e.message);
+        a.mark_rotated(&vid, &removal, &item.secret).unwrap();
+        assert!(a.rotation_lists(&vid).unwrap().is_empty());
+    }
 
-        let (seen, sink) = recorder();
-        let run = a
-            .remove_old_key(quiet(), &t.id, &removal, &item.secret, sink)
+    /// Review round 1, I2: Remove old key never trusts a link it can't check: not the old key
+    /// itself, and not while anything still signs in with the old key.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remove_old_key_refuses_a_link_it_cannot_trust() {
+        let (_dirs, a, vid, removal, k, item) = listed_key().await;
+        let other = a
+            .generate_key("other".into(), None, None, vid.clone())
             .unwrap();
-        finished(&a, &run, &seen).await;
-        assert!(
-            a.rotation_lists(&t.id).unwrap().is_empty(),
-            "the last item is done: the list closed"
+        let (rid, sid, old, other) = (
+            parse_id(&removal).unwrap(),
+            parse_id(&item.secret).unwrap(),
+            parse_id(&k.id).unwrap(),
+            parse_id(&other.id).unwrap(),
         );
+        for to in [old, other] {
+            // An admin may write any mark: here one a forger would.
+            a.with(|u| {
+                u.vaults
+                    .vault_mut(parse_id(&vid)?)?
+                    .mark_key_replaced(rid, sid, to)?;
+                Ok(())
+            })
+            .unwrap();
+            let (_, sink) = recorder();
+            let e = a
+                .remove_old_key(quiet(), &vid, &removal, &item.secret, sink)
+                .unwrap_err();
+            assert_eq!(e.kind, "Conflict", "{to}: {}", e.message);
+        }
     }
 }
