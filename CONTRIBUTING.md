@@ -26,7 +26,8 @@ bindings check, and, when you touch SSH or sync code, the Docker integration tes
 gate output tails into your pull request.
 
 CI runs the same gates on Linux for every pull request. The full Linux, macOS and Windows matrix
-runs on release tags and when started by hand.
+runs only when started by hand (Actions › ci › Run workflow); the maintainer runs it before tagging
+a release.
 
 ## Clean room
 
