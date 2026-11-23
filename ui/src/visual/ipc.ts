@@ -896,7 +896,53 @@ const MARCO_BUNDLE = {
 };
 const INVITE_TEXT =
   "hopkeel://join?v=1&url=git%40git.example.com%3Aplatform%2Fhopkeel-vault.git&admin=SHA256%3A4dQk9Fz2mT7eLw0a&code=K7F4QX92MT";
+// M3Rotation: Marco left; what he could read, all open (the list), at its last step (the dialog), or half done.
+const ROT_DONE = SCENE === "members-rotate-done";
+const rotItem = (secret: string, label: string, kind: string, over: Record<string, unknown> = {}) => ({
+  secret,
+  label,
+  kind,
+  variable: null,
+  key_id: null,
+  hosts: 1,
+  done: false,
+  changed_by: null,
+  changed_by_you: false,
+  changed_at: null,
+  replaced: false,
+  blocked: null,
+  ...over,
+});
+const ROT_DONE_BY_YOU = {
+  done: true,
+  changed_by: "You",
+  changed_by_you: true,
+  changed_at: Math.floor(Date.now() / 1000),
+};
+const ROTATION_LISTS = SCENE.startsWith("members-rotate")
+  ? [
+      {
+        removal: "r1",
+        name: "Marco",
+        device: null,
+        at: Math.floor(new Date(2026, 10, 22, 12).getTime() / 1000),
+        left: ROT_DONE ? 2 : 4,
+        items: [
+          rotItem("s-key", "DigitalOcean-Generic", "SshKey", {
+            key_id: "k-do",
+            hosts: 4,
+            replaced: SCENE === "members-rotate-dialog",
+            ...(ROT_DONE ? ROT_DONE_BY_YOU : {}),
+          }),
+          rotItem("s-db", "prod-db", "Password", ROT_DONE ? ROT_DONE_BY_YOU : {}),
+          rotItem("s-px", "bastion-eu", "ProxyPassword"),
+          rotItem("s-totp", "ARIA-PROD-MI300x1-192GB-ATL1", "OneTimeCode"),
+        ],
+      },
+    ]
+  : [];
 const M_RESULTS: Record<string, unknown> = {
+  rotation_lists: ROTATION_LISTS,
   list_members: {
     members: [
       member("m-priya", "Priya", "admin", 2, FP.priya),

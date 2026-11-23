@@ -133,8 +133,14 @@ else if (scenario === "states") {
   const hop = (hop_index: number, label: string, state: ChainProgressDto["state"]) =>
     s.applyEvent(id, { type: "Progress", data: { hop_index, label, state } });
   hop(0, "bastion-eu", { type: "Up" });
-  const fail = scenario === "connect-fail";
-  hop(1, "db-jump", fail ? { type: "Failed", data: "refused the connection" } : { type: "Authenticating" });
+  // M3Rotation: the quiet sign-in retry that worked (connect-signin), and the one that didn't (connect-signin-failed).
+  const signin = scenario.startsWith("connect-signin");
+  const fail = scenario === "connect-fail" || scenario === "connect-signin-failed";
+  hop(
+    1,
+    "db-jump",
+    fail ? { type: "Failed", data: signin ? "sign-in refused" : "refused the connection" } : { type: "Authenticating" },
+  );
   const lines: [number, string][] = [
     [19, "resolve bastion-eu.example.net → 203.0.113.7"],
     [38, "tcp 203.0.113.7:22 connected"],
@@ -146,7 +152,25 @@ else if (scenario === "states") {
     [147, "auth none · rejected (publickey, password)"],
   ];
   for (const [at_ms, text] of lines) s.applyEvent(id, { type: "Log", data: { at_ms, hop: 0, level: "Info", text } });
-  if (fail) {
+  if (signin) {
+    s.applyEvent(id, { type: "SignIn", data: { type: "Refused", kind: "Password" } });
+    s.applyEvent(id, { type: "SignIn", data: { type: "Retried", vault: "Platform team" } });
+    s.applyEvent(id, {
+      type: "SignIn",
+      data: fail
+        ? {
+            type: "StillRefused",
+            host: "db-jump",
+            kind: "Password",
+            by: "Priya",
+            at: Math.floor(Date.now() / 1000) - 300,
+          }
+        : { type: "Connected" },
+    });
+  }
+  if (signin && fail)
+    s.fail(id, { kind: "AuthFailed", message: "authentication failed for db-jump: server offers: password" });
+  else if (fail) {
     s.applyEvent(id, {
       type: "Log",
       data: { at_ms: 150, hop: 1, level: "Error", text: "db-jump: failed (Ssh): channel open failed: connect refused" },

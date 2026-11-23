@@ -735,3 +735,27 @@
   gap: 6px;
   font-weight: 500;
 }
+
+/* Who can see what (M3Rotation): a tinted panel, no outline. */
+.v-who {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 760px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.v-who h3 {
+  margin: 0;
+  color: var(--text);
+  font: 600 13px var(--font-ui);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.v-who p {
+  margin: 0;
+  color: var(--text-dim);
+}

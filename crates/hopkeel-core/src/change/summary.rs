@@ -308,6 +308,9 @@ fn noun(path: &str) -> Noun {
         "secrets" => ("secret", "secrets", true),
         ".hopkeel" if path.starts_with(".hopkeel/members") => ("member", "members", true),
         ".hopkeel" if path.starts_with(".hopkeel/access") => ("access", "access", false),
+        ".hopkeel" if path.starts_with(".hopkeel/rotate") => {
+            ("credentials to rotate", "credentials to rotate", false)
+        }
         ".hopkeel" => ("vault settings", "vault settings", false),
         _ => ("file", "files", true),
     }

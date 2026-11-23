@@ -130,6 +130,7 @@ it("RotateKeyDialog confirms with the key and host count, then shows each step",
   expect(commands.rotateKey).toHaveBeenCalledWith(
     "k1",
     { label: "ops-2026", key_type: "ed25519", passphrase: null },
+    null,
     expect.anything(),
   );
   send({ host_id: "h1", step: { type: "Queued" } });
@@ -178,6 +179,7 @@ it("a refused rotation keeps the passphrase, so a retry is still encrypted (ui-b
   expect(commands.rotateKey).toHaveBeenLastCalledWith(
     "k1",
     expect.objectContaining({ passphrase: "pw" }),
+    null,
     expect.anything(),
   );
 });

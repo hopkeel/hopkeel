@@ -70,6 +70,8 @@ pub enum SessionEvent {
     },
     /// Save output stopped on its own (a write failed); the text says why.
     SaveStopped(String),
+    /// The quiet retry after a refused saved credential: one line each (never a value).
+    SignIn(super::signin::SignInNote),
 }
 
 /// Why a session's connection ended (never secret).
@@ -801,7 +803,13 @@ impl AppState {
         let term = terminal.as_ref().and_then(|t| t.term.clone());
         let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter.clone()));
         let last = log.for_hop(hops.len().saturating_sub(1));
-        let conn = self.dial(hops, &known, prompter, &on_event, &log).await?;
+        let conn = match &target {
+            Target::Host(h) => {
+                self.dial_host(*h, hops, &known, prompter, &emitter, &on_event, &log)
+                    .await?
+            }
+            Target::Quick(..) => self.dial(hops, &known, prompter, &on_event, &log).await?,
+        };
         let term = term.unwrap_or_else(|| DEFAULT_TERM.into());
         let pty = format!("pty {term} {cols}×{rows}");
         let mut shell = match conn
@@ -854,6 +862,76 @@ impl AppState {
             self.auto_start(emitter.untagged().unwrap_or(emitter), h);
         }
         Ok(id)
+    }
+
+    /// `dial` for vault host `host`, with the quiet retry when a saved credential is refused
+    /// (`signin`): its vault is synced the background way (no credential helper, no prompt) and
+    /// the host resolved again; a changed credential gets one more dial.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "dial's inputs plus the host and the emitter the sync round needs"
+    )]
+    async fn dial_host(
+        self: &Arc<Self>,
+        host: hopkeel_core::model::EntityId,
+        hops: Vec<Hop>,
+        known: &KnownHosts,
+        prompter: Arc<dyn Prompter>,
+        emitter: &Arc<dyn Emitter>,
+        on_event: &Sink<SessionEvent>,
+        log: &ConnLog,
+    ) -> std::result::Result<Arc<Connection>, CoreError> {
+        let Ok((vault, vault_name, label)) = self.with(|u| {
+            let v = u.vaults.of_host(host)?;
+            let label = v.host(host).map(|h| h.label.clone()).unwrap_or_default();
+            Ok((v.id(), v.name().to_owned(), label))
+        }) else {
+            return self.dial(hops, known, prompter, on_event, log).await;
+        };
+        let ids: Vec<(String, Option<hopkeel_core::model::EntityId>)> =
+            hops.iter().map(|h| (h.label.clone(), h.identity)).collect();
+        let note = {
+            let on_event = on_event.clone();
+            move |n| on_event(SessionEvent::SignIn(n))
+        };
+        let round_emitter = emitter.untagged().unwrap_or_else(|| emitter.clone());
+        let route = super::signin::Route {
+            hops,
+            host: &label,
+            vault: &vault_name,
+        };
+        super::signin::dial_with_retry(
+            route,
+            |h| self.dial(h, known, prompter.clone(), on_event, log),
+            || async move {
+                // Any failure (offline, busy, needs sign-in) just means nothing new arrived.
+                let _ = crate::sync_service::round(
+                    self,
+                    round_emitter,
+                    vault,
+                    crate::sync_service::Op::Background,
+                )
+                .await;
+                let (t, l) = (Target::Host(host), log.clone());
+                blocking(self, move |s| s.prepare(&t, &l))
+                    .await
+                    .ok()
+                    .map(|p| p.hops)
+            },
+            |kind, hop| async move {
+                let identity = ids
+                    .iter()
+                    .find(|(l, _)| Some(l) == hop.as_ref())
+                    .and_then(|(_, i)| *i);
+                blocking(self, move |s| Ok(s.credential_blame(host, kind, identity)))
+                    .await
+                    .ok()
+                    .flatten()
+            },
+            &note,
+            i64::from(crate::sync_service::now_secs()),
+        )
+        .await
     }
 
     /// The SSH connection a feature should use: an open tab's, or a host dialled through the pool the way

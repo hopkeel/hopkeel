@@ -8,6 +8,8 @@ import { errText } from "../../../state/hosts";
 import { requestEditor } from "../../../state/ui";
 import { Confirm } from "../../hosts/common";
 import { NoticeRow } from "../NoticeRow";
+import { WhoCanSee } from "../WhoCanSee";
+import { CredentialsToRotate } from "./CredentialsToRotate";
 import { ReencryptCard } from "./ReencryptCard";
 import { RemovePerson } from "./RemovePerson";
 import { rulesText } from "./rules";
@@ -103,6 +105,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         {data && !admin && " Only an admin can change members and access."}
       </p>
       <ReencryptCard vaultId={vault.id} />
+      <CredentialsToRotate vault={vault} />
       {err && (
         <p role="alert" className="err">
           {err}
@@ -190,6 +193,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           </ul>
         </section>
       )}
+      <WhoCanSee />
       {removing && (
         <RemovePerson vault={vault} person={removing} onClose={() => setRemoving(null)} onRemoved={bumpMembers} />
       )}

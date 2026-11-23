@@ -5,6 +5,7 @@
 mod access;
 mod recipients;
 mod refs;
+mod rotation;
 mod write;
 
 use std::collections::BTreeMap;
@@ -13,6 +14,11 @@ pub(crate) use access::{access_toml, rules_toml, same_key_text};
 pub use access::{Device, Grant, Level, Member, Policy, Role};
 pub use recipients::{creator_of, readers_of, rotation_list, RotateItem};
 pub(crate) use recipients::{secret_of, Readers};
+pub(crate) use rotation::{current_secret, items_for, list_of, read_list, read_mark};
+pub use rotation::{
+    rotation_list_path, rotation_mark_path, CredKind, RotationItem, RotationList, RotationMark,
+    ROTATE_DIR,
+};
 pub use write::may_write;
 
 use crate::store::{ChangeId, VaultStore};

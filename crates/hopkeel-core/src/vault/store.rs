@@ -29,7 +29,9 @@ mod probe;
 pub use probe::Probe;
 mod recovery;
 mod reseal;
+mod rotation;
 pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVERY};
+pub use rotation::{RotationItemView, RotationView};
 
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
@@ -1043,6 +1045,15 @@ impl Vault {
         self.guard.read_only
     }
     /// The history store; None only for a read-only vault that has no repo.
+    /// The working-tree file of host, identity or key `id`: vault-relative, `/`-separated.
+    pub fn entity_file(&self, id: EntityId) -> Option<String> {
+        self.hosts
+            .path_of(id)
+            .or_else(|| self.identities.path_of(id))
+            .or_else(|| self.keys.path_of(id))
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+    }
+
     pub fn store(&self) -> Option<&dyn VaultStore> {
         self.repo.as_deref().map(|r| r as &dyn VaultStore)
     }

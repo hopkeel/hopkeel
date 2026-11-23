@@ -249,3 +249,15 @@ test("a drop with no hop to blame is lost with no hop; a close before up is not 
   applyEvent(early, { type: "Closed", data: { reason: "x", hop: 0 } });
   expect(useSessions.getState().sessions[early]?.lost).toBeNull();
 });
+
+test("keeps the quiet sign-in retry's lines per attempt", () => {
+  const id = useSessions.getState().open({ hostId: "h" }, "db");
+  useSessions.getState().applyEvent(id, { type: "SignIn", data: { type: "Refused", kind: "Password" } });
+  useSessions.getState().applyEvent(id, { type: "SignIn", data: { type: "Retried", vault: "Platform" } });
+  expect(useSessions.getState().sessions[id]?.signin).toEqual([
+    { type: "Refused", kind: "Password" },
+    { type: "Retried", vault: "Platform" },
+  ]);
+  useSessions.getState().reconnect(id);
+  expect(useSessions.getState().sessions[id]?.signin).toEqual([]);
+});

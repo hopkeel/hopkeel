@@ -20,6 +20,7 @@ vi.mock("../../../bindings", () => ({
     startNearby: vi.fn(async () => null),
     stopNearby: vi.fn(async () => null),
     listMembers: vi.fn(),
+    rotationLists: vi.fn(async () => []),
     editAccess: vi.fn(async () => ({ secrets: 12 })),
     addPerson: vi.fn(async () => ({ secrets: 3 })),
     removePerson: vi.fn(async () => ({ secrets: 31, rotate: [] })),
@@ -475,4 +476,17 @@ it("invite_waits_nearby_while_open_when_the_setting_is_on", async () => {
   expect(sec).toHaveTextContent("Stops when you close this panel.");
   unmount();
   expect(commands.stopNearby).toHaveBeenCalledWith(session);
+});
+
+it("members_page_says_who_can_see_what", async () => {
+  vi.mocked(commands.listMembers).mockResolvedValue(members(false));
+  render(<Members vault={vault} />);
+  await screen.findByRole("table", { name: "Members" });
+  const who = screen.getByRole("region", { name: "Who can see what" });
+  expect(who).toHaveTextContent(
+    "Anyone with access to this sync address can see host names, addresses, usernames and who is on the team. Passwords, keys and one-time code secrets are encrypted, and only the people you give access can open them.",
+  );
+  expect(who).toHaveTextContent(
+    "If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
+  );
 });

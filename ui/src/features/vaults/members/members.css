@@ -241,3 +241,141 @@
   color: var(--danger);
   font-size: 12px;
 }
+
+/* Credentials to rotate (M3Rotation): a filled section, no outline; the count that drives the action in amber. */
+.m-rot {
+  max-width: 760px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+.m-rot-h {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 6px;
+  font: 600 14px var(--font-ui);
+}
+.m-rot-left {
+  color: var(--warning);
+  font: 500 12px var(--font-ui);
+}
+.m-rot-intro {
+  margin: 0 0 12px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.m-rot-l {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.m-rot-r {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+}
+.m-rot-n {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.m-rot-n b {
+  font-weight: 600;
+}
+.m-rot-n span {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.m-rot-n em {
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-style: normal;
+  opacity: 0.8;
+}
+.m-rot-r[data-done] .m-rot-n b {
+  color: var(--text-dim);
+}
+.m-rot-act {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-text);
+  font: 600 12px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.m-rot-act.quiet {
+  background: transparent;
+  color: var(--text-dim);
+  font-weight: 500;
+}
+.m-rot-act:hover:not(:disabled) {
+  background: var(--hover);
+}
+.m-rot-act:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Rotate now's three steps: a numbered badge, then a tick once done; the step to do now in amber. */
+.m-rsl {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.m-rs {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.m-rs-b {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-text);
+  font: 700 11px var(--font-ui);
+}
+.m-rs[data-state="now"] .m-rs-b {
+  background: color-mix(in srgb, var(--warning) 20%, transparent);
+  color: var(--warning);
+}
+.m-rs[data-state="todo"] .m-rs-b {
+  background: var(--hover);
+  color: var(--text-dim);
+}
+.m-rs-t {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.m-rs-t b {
+  font-weight: 600;
+}
+.m-rs-t span {
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 17px;
+}
+.m-rs[data-state="todo"] .m-rs-t b {
+  color: var(--text-dim);
+}
+.m-rs-note {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}

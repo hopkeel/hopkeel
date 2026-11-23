@@ -283,6 +283,9 @@ pub enum KeyStep {
     NotSwitched(String),
     /// Identities switched, but the old line could not be removed (reason); it still signs in here.
     RemoveFailed(String),
+    /// A rotation from Credentials to rotate: identities switched and shared, the old line left
+    /// in place for now (`remove_old_key` takes it off); the old key still signs in here.
+    Switched,
     /// Could not connect, install or verify (reason). In a rotation nothing was switched.
     Failed(String),
 }
@@ -466,6 +469,7 @@ impl AppState {
 
     /// Rotates key `key_id` to a new key made from `form` on every host using it (module doc);
     /// returns the run id at once.
+    #[cfg(test)]
     pub fn rotate_key(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -473,7 +477,22 @@ impl AppState {
         form: NewKeyForm,
         sink: Sink<KeyEvent>,
     ) -> Result<String> {
+        self.rotate_key_for(emitter, key_id, form, None, sink)
+    }
+
+    /// [`AppState::rotate_key`]; with `removal` (a Credentials to rotate list naming this key),
+    /// the commit also records the new key on that item and the run stops there (`Switched`):
+    /// the old key comes off its hosts later, with `remove_old_key`.
+    pub fn rotate_key_for(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        key_id: String,
+        form: NewKeyForm,
+        removal: Option<String>,
+        sink: Sink<KeyEvent>,
+    ) -> Result<String> {
         let old = parse_id(&key_id)?;
+        let removal = removal.as_deref().map(parse_id).transpose()?;
         let label = form.label.trim().to_owned();
         if label.is_empty() || label.chars().count() > LABEL_MAX {
             return Err(AppError::invalid(format!(
@@ -485,6 +504,11 @@ impl AppState {
             let v = u.vaults.vault(vid)?;
             // Before any server is touched: a rotation ends in a new sealed key (review M5).
             v.check_secrets_writable()?;
+            if removal.is_some() {
+                if let Some(why) = v.may_mark_rotated(k.secret)? {
+                    return Err(AppError::new("Forbidden", why));
+                }
+            }
             let hosts = keys::hosts_using_key(v, old);
             let broken: Vec<String> = hosts
                 .iter()
@@ -500,8 +524,10 @@ impl AppState {
                     ),
                 ));
             }
-            Ok((k.public_key, hosts))
+            Ok(((k.public_key, k.secret), hosts))
         })?;
+        let (old_line, old_secret) = old_line;
+        let removal = removal.map(|r| (r, old_secret));
         let old_line: Arc<str> = keys_install::canonical(&old_line)?.into();
         let (run_id, stop) = self.start_run()?;
         let state = self.clone();
@@ -514,7 +540,7 @@ impl AppState {
         tokio::spawn(async move {
             let _end = end;
             state
-                .rotate(emitter, old, new, old_line, hosts, stop, sink)
+                .rotate(emitter, (old, removal), new, old_line, hosts, stop, sink)
                 .await;
         });
         Ok(run_id)
@@ -527,7 +553,7 @@ impl AppState {
     async fn rotate(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
-        old: EntityId,
+        (old, removal): (EntityId, Option<(EntityId, EntityId)>),
         (label, kind, passphrase): (String, KeyKind, Option<SecretString>),
         old_line: Arc<str>,
         hosts: Vec<EntityId>,
@@ -586,13 +612,18 @@ impl AppState {
             blocking(self, move |s| {
                 s.with(|u| {
                     let vid = u.vaults.owner(old)?;
-                    Ok(keys::rotate_commit(
-                        u.vaults.vault_mut(vid)?,
-                        &u.keys,
-                        old,
-                        &label,
-                        new,
-                        &verified,
+                    let (v, ks) = (u.vaults.vault_mut(vid)?, &u.keys);
+                    let Some((r, secret)) = removal else {
+                        return Ok(keys::rotate_commit(v, ks, old, &label, new, &verified)?);
+                    };
+                    // One change: the switch and the item's link to the new key.
+                    Ok(v.batch(
+                        |k: &SshKey| format!("key: rotate to {}", k.slug),
+                        |v| {
+                            let k = keys::rotate_commit(v, ks, old, &label, new, &verified)?;
+                            v.mark_key_replaced(r, secret, k.id)?;
+                            Ok(k)
+                        },
                     )?)
                 })
             })
@@ -625,9 +656,27 @@ impl AppState {
         }
         #[cfg(test)]
         self.park("after_commit").await;
+        if removal.is_some() {
+            for h in &ids {
+                sink(step(h, KeyStep::Switched));
+            }
+            return;
+        }
+        self.remove_line(emitter, &ids, &stop, &sink, old_line)
+            .await;
+    }
 
-        // Steps 4–5: remove the old line; a failure here never undoes the switch.
-        each_host(&ids, &stop, &sink, KeyStep::RemoveFailed, |h| {
+    /// Steps 4–5 of a rotation: take `old_line` off `ids` (now signing in with the new key); a
+    /// failure here never undoes the switch.
+    async fn remove_line(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        ids: &[String],
+        stop: &watch::Receiver<()>,
+        sink: &Sink<KeyEvent>,
+        old_line: Arc<str>,
+    ) -> Vec<(String, KeyStep)> {
+        each_host(ids, stop, sink, KeyStep::RemoveFailed, |h| {
             let (state, emitter, line, sink) = (
                 self.clone(),
                 emitter.clone(),
@@ -646,7 +695,80 @@ impl AppState {
                 }
             }
         })
-        .await;
+        .await
+    }
+
+    /// The last step of a key rotation from Credentials to rotate: takes the old key's line off
+    /// every host now using the key that replaced it, then marks the item done when every host
+    /// managed. Refused before any server is touched when the item has no new key yet, or this
+    /// person may not change the key. Returns the run id at once.
+    pub fn remove_old_key(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        vault_id: &str,
+        removal: &str,
+        secret: &str,
+        sink: Sink<KeyEvent>,
+    ) -> Result<String> {
+        let (vid, removal, secret) = (parse_id(vault_id)?, parse_id(removal)?, parse_id(secret)?);
+        let (old_line, hosts) = self.with(|u| {
+            let v = u.vaults.vault(vid)?;
+            let item = v
+                .rotation_lists(&u.keys)?
+                .into_iter()
+                .filter(|l| l.removal == removal)
+                .flat_map(|l| l.items)
+                .find(|i| i.item.secret == secret)
+                .ok_or_else(|| AppError::not_found("credential to rotate"))?;
+            let new = item
+                .replaced_by
+                .filter(|_| !item.done)
+                .ok_or_else(|| AppError::new("Conflict", "Add the new key to the hosts first."))?;
+            let old = item
+                .item
+                .owner
+                .as_deref()
+                .and_then(|o| o.strip_prefix("key:"))
+                .and_then(|k| k.parse::<EntityId>().ok())
+                .and_then(|k| v.key(k))
+                .ok_or_else(|| AppError::not_found("key"))?;
+            if let Some(why) = v.may_mark_rotated(secret)? {
+                return Err(AppError::new("Forbidden", why));
+            }
+            let hosts: Vec<String> = keys::hosts_using_key(v, new)
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            Ok((old.public_key.clone(), hosts))
+        })?;
+        let old_line: Arc<str> = keys_install::canonical(&old_line)?.into();
+        let (run_id, stop) = self.start_run()?;
+        let state = self.clone();
+        let end = RunEnd {
+            state: self.clone(),
+            id: run_id.clone(),
+            last: Some((sink.clone(), KeyEvent::Finished)),
+        };
+        tokio::spawn(async move {
+            let _end = end;
+            for h in &hosts {
+                sink(step(h, KeyStep::Queued));
+            }
+            let ends = state
+                .remove_line(emitter, &hosts, &stop, &sink, old_line)
+                .await;
+            if ends
+                .iter()
+                .all(|(_, s)| matches!(s, KeyStep::Rotated { .. }))
+            {
+                // The list shows what is left when it reloads after `Finished`.
+                let _ = blocking(&state, move |s| {
+                    s.with(|u| Ok(u.vaults.vault_mut(vid)?.mark_rotated(removal, secret)?))
+                })
+                .await;
+            }
+        });
+        Ok(run_id)
     }
 
     /// A test holding the rotation at `at` (`before_commit`, `after_commit`): it is told, then
@@ -735,16 +857,45 @@ pub async fn rotate_key(
     state: State<'_, Arc<AppState>>,
     key_id: String,
     new_key: NewKeyForm,
+    removal: Option<String>,
     on_event: Channel<KeyEvent>,
 ) -> Result<String> {
-    state.inner().rotate_key(
+    state.inner().rotate_key_for(
         Arc::new(AppEmitter(app)),
         key_id,
         new_key,
+        removal,
         Arc::new(move |e| {
             let _ = on_event.send(e);
         }),
     )
+}
+
+/// The last step of a key rotation from Credentials to rotate: the old key comes off its hosts
+/// (`remove_old_key` on the state); returns the run id (`cancel_run` stops it).
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_old_key(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    removal: String,
+    secret: String,
+    on_event: Channel<KeyEvent>,
+) -> Result<String> {
+    let s = state.inner().clone();
+    blocking(state.inner(), move |_| {
+        s.remove_old_key(
+            Arc::new(AppEmitter(app)),
+            &vault_id,
+            &removal,
+            &secret,
+            Arc::new(move |e| {
+                let _ = on_event.send(e);
+            }),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1728,5 +1879,76 @@ mod tests {
         let f = finals(&seen);
         assert_eq!(f["boom"], KeyStep::RemoveFailed("internal error".into()));
         assert_eq!(f["ok"], KeyStep::Rotated { old_removed: true });
+    }
+
+    /// Credentials to rotate (M3Rotation): rotating a listed key records its new key on the item
+    /// and stops before the old key comes off, so the item stays open; `remove_old_key` then
+    /// closes it. A key no host uses runs both steps without dialling anything.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listed_key_rotates_then_its_old_key_comes_off_later() {
+        use crate::commands::members::my_bundle;
+        use crate::commands::vaults::tests::{app, bare, emitter, form, send};
+        use hopkeel_core::policy::Role;
+
+        let (_r, url) = bare();
+        let (_da, a) = app().await;
+        let t = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let tid = parse_id(&t.id).unwrap();
+        let (_dm, marco) = app().await;
+        let mb = marco.with(|u| my_bundle(u)).unwrap();
+        a.add_person_bundle(emitter(), tid, &mb, Role::Member, &[])
+            .unwrap();
+        let k = a
+            .generate_key("deploy".into(), None, None, t.id.clone())
+            .unwrap();
+        send(&a, tid).await.unwrap();
+        a.remove_person(emitter(), &t.id, &mb.person.to_string())
+            .unwrap();
+        let lists = a.rotation_lists(&t.id).unwrap();
+        let removal = lists[0].removal.clone();
+        let item = lists[0]
+            .items
+            .iter()
+            .find(|i| i.key_id.as_deref() == Some(k.id.as_str()))
+            .unwrap()
+            .clone();
+        // Nothing to take off before a new key is out.
+        let (_, sink) = recorder();
+        let e = a
+            .remove_old_key(quiet(), &t.id, &removal, &item.secret, sink)
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+
+        let (seen, sink) = recorder();
+        let run = a
+            .rotate_key_for(
+                quiet(),
+                k.id.clone(),
+                rotation("deploy-2"),
+                Some(removal.clone()),
+                sink,
+            )
+            .unwrap();
+        finished(&a, &run, &seen).await;
+        let open = a.rotation_lists(&t.id).unwrap();
+        let it = open[0]
+            .items
+            .iter()
+            .find(|i| i.secret == item.secret)
+            .unwrap();
+        assert!(it.replaced && !it.done, "{it:?}");
+
+        let (seen, sink) = recorder();
+        let run = a
+            .remove_old_key(quiet(), &t.id, &removal, &item.secret, sink)
+            .unwrap();
+        finished(&a, &run, &seen).await;
+        assert!(
+            a.rotation_lists(&t.id).unwrap().is_empty(),
+            "the last item is done: the list closed"
+        );
     }
 }

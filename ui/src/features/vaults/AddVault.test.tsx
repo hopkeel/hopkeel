@@ -208,3 +208,17 @@ it("the flyover subtitle names the mode, then the repository at first sync", asy
   await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
   expect(await screen.findByText("git.example.com:platform/hopkeel-vault")).toBeInTheDocument();
 });
+
+it("setup_says_who_can_see_what", () => {
+  for (const mode of ["clone", "create"] as const) {
+    const r = render(<AddVault mode={mode} onClose={() => {}} />);
+    const who = screen.getByRole("region", { name: "Who can see what" });
+    expect(who).toHaveTextContent(
+      "Anyone with access to this sync address can see host names, addresses, usernames and who is on the team. Passwords, keys and one-time code secrets are encrypted, and only the people you give access can open them.",
+    );
+    expect(who).toHaveTextContent(
+      "If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
+    );
+    r.unmount();
+  }
+});

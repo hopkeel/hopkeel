@@ -5337,6 +5337,84 @@ mod team {
         assert_eq!(secrecy::ExposeSecret::expose_secret(&plain), b"pw");
     }
 
+    /// Owner 2026-11-22: Priya removes Marco; the list of what they could read rides in the
+    /// removal's own change, so Ana's device sees it after a sync; Priya gives the credential a
+    /// new value and Ana's device sees it done (it opens both values to compare), so the list
+    /// closes for them too.
+    pub fn a_removal_lists_credentials_every_member_sees_until_rotated(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        let editor = |who: &Dev| Grant {
+            person: who.ks.person(),
+            area: "prod/".into(),
+            level: Level::Editor,
+        };
+        priya
+            .vault
+            .put_access(&[editor(&marco.dev), editor(&ana)])
+            .unwrap();
+        let readers = [priya.dev.ks.device_recipient()];
+        let sealed = |p: &mut Peer, v: &str| {
+            p.vault
+                .put_secret(SecretString::from(v.to_owned()), &readers)
+                .unwrap()
+                .0
+        };
+        let id = sealed(&mut priya, "pw-1");
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let (mut ana, err) = join(&w, "marco", ana, &rt);
+        assert!(err.is_none(), "{err:?}");
+        let _ = marco.sync();
+
+        priya
+            .vault
+            .remove_person(marco.dev.ks.person(), &|_, _| {})
+            .unwrap();
+        let o = priya.send();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        let o = ana.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        let lists = ana.vault.rotation_lists(&ana.dev.ks).unwrap();
+        assert_eq!(lists.len(), 1, "{lists:?}");
+        assert_eq!(lists[0].name, "marco-laptop");
+        let item = &lists[0].items[0];
+        assert_eq!(
+            (item.item.label.as_str(), item.item.kind, item.done),
+            ("Db", hopkeel_core::policy::CredKind::Env, false)
+        );
+
+        // Priya rotates: a new value for K, the old one dropped.
+        let id2 = sealed(&mut priya, "pw-2");
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id2 },
+            );
+        });
+        priya.vault.delete_secret(id).unwrap();
+        let o = priya.send();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        let o = ana.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(
+            ana.vault.rotation_lists(&ana.dev.ks).unwrap().is_empty(),
+            "done on Ana's device: the list closed"
+        );
+    }
+
     /// Review I1(b): under the rule an admin's automatic re-seal follows only device and recovery
     /// keys a members file changed, never a member's move of who reads a value. Marco (editing
     /// prod/ and staging/) moves Db, holding a sealed variable, to staging/ (Ana reads it) and
@@ -5993,6 +6071,10 @@ scenario!(
 scenario!(
     a_members_new_device_gets_its_keys_from_an_admin,
     a_members_new_device_gets_its_keys_from_an_admin_on_gitea
+);
+scenario!(
+    a_removal_lists_credentials_every_member_sees_until_rotated,
+    a_removal_lists_credentials_every_member_sees_until_rotated_on_gitea
 );
 scenario!(
     first_secret_confirm_names_from_teamview,

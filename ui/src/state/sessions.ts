@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { useHosts } from "./hosts";
 import { setActive } from "./ui";
 import { cleanTitle, isHostEcho } from "../features/terminal/programTitle";
-import type { ChainProgressDto, MismatchDetails, OsInfoDto, SessionEvent } from "../bindings";
+import type { ChainProgressDto, MismatchDetails, OsInfoDto, SessionEvent, SignInNote } from "../bindings";
 
 /** One connection-log line as the core sends it (sanitised, never secret). */
 export type LogEntry = Extract<SessionEvent, { type: "Log" }>["data"];
@@ -61,6 +61,8 @@ export type Session = {
   initialInput?: string;
   /** Save output (P96): the file this session's output is being written to; cleared when the session ends. */
   saving?: string | null;
+  /** This attempt's quiet sign-in retry, one line each (never a value); reconnect() starts again. */
+  signin?: readonly SignInNote[];
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -227,6 +229,7 @@ export const useSessions = create<Store>((set) => ({
         warnings: [],
         log: [],
         logStart: 0,
+        signin: [],
         attempt: x.attempt + 1,
         ...NO_TITLE,
         // The try number stays on screen while the try dials; reconnect.ts clears it for a manual reconnect.
@@ -267,6 +270,8 @@ export const useSessions = create<Store>((set) => ({
             return { warnings: [...x.warnings, ev.data] };
           case "SaveStopped":
             return { saving: null, warnings: [...x.warnings, ev.data] };
+          case "SignIn":
+            return { signin: [...(x.signin ?? []), ev.data] };
           case "OsDetected":
             return { os: ev.data };
           case "Log":

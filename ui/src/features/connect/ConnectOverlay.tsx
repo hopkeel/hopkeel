@@ -8,6 +8,8 @@ import type { Glyph } from "../os/osGlyph";
 import { closePane, usePanes } from "../panes/panes";
 import { ConnectRoute } from "./ConnectRoute";
 import type { RouteNode, RunMode } from "./route";
+import type { SignInNote } from "../../bindings";
+import { CREDENTIAL, sinceText } from "../vaults/members/rotationText";
 
 const SYMBOL = { idle: "·", connecting: "…", auth: "…", up: "✓", failed: "✗" } as const;
 const STEP = { idle: "waiting", connecting: "connecting", auth: "authenticating", up: "connected" } as const;
@@ -105,6 +107,40 @@ function Actions({ id, s, mode, panel }: { id: string; s: Session; mode: RunMode
   }
 }
 
+type StillRefused = Extract<SignInNote, { type: "StillRefused" }>;
+
+/** A line of the quiet sign-in retry (M3Rotation); the final refusal is the overlay's own text instead. */
+function noteText(n: SignInNote): string | null {
+  switch (n.type) {
+    case "Refused":
+      return `Sign-in was refused with the saved ${CREDENTIAL[n.kind]}.`;
+    case "Retried":
+      return `It was changed recently, so Hopkeel got the latest from ${n.vault} and tried again.`;
+    case "Connected":
+      return "Connected.";
+    case "StillRefused":
+      return null;
+  }
+}
+
+/** "Couldn't sign in to db": who changed the credential and when, so the user knows whom to ask (M3Rotation). */
+export function stillText(n: StillRefused, now: number) {
+  return {
+    title: `Couldn't sign in to ${n.host}`,
+    sub: `${n.by} changed the ${CREDENTIAL[n.kind]} ${sinceText(n.at, now)} and you have that change. The server still refuses it.`,
+    note: `Check with ${n.by} that the server was updated.`,
+  };
+}
+
+/** The retry's lines, and its final refusal once this attempt has failed. */
+function signInOf(s: Session) {
+  const notes = s.signin ?? [];
+  const last = notes[notes.length - 1];
+  const still = s.state === "closed" && last?.type === "StillRefused" ? last : null;
+  const lines = still ? [] : notes.map(noteText).filter((t): t is string => t !== null);
+  return { lines, still };
+}
+
 /**
  * The connecting overlay: the drawn route and its text, and the actions of a failed first connect or of a dropped
  * session (lost, reconnecting, gave up), which reuse it over the dimmed terminal output (task R, owner 2026-11-19).
@@ -130,6 +166,10 @@ export function Overlay({
 }) {
   const failed = nodes.find((x) => x.state === "failed");
   const panel = `connlog-${id}`;
+  // When the failure was shown is close enough for "5 minutes ago".
+  const [now] = useState(Date.now);
+  const signin = signInOf(s);
+  const still = signin.still ? stillText(signin.still, now) : null;
   // Reconnecting's Cancel is gone once the try is up (the overlay is only fading out).
   const actions = mode === "reconnecting" ? s.state === "connecting" : s.state === "closed" && (failed || mode);
   return (
@@ -154,12 +194,40 @@ export function Overlay({
           dropped={mode === "lost" || mode === "gaveup" || undefined}
         />
         <div className="co-text">
-          <h2 className="co-title">{text.title}</h2>
-          <p className="co-sub">{text.sub}</p>
+          <h2 className="co-title">{still?.title ?? text.title}</h2>
+          <p className="co-sub">{still?.sub ?? text.sub}</p>
+          {still && <p className="co-sub">{still.note}</p>}
+          {signin.lines.length > 0 && (
+            <ul className="co-signin" aria-live="polite">
+              {signin.lines.map((t) => (
+                <li key={t} data-ok={t === "Connected." || undefined}>
+                  {t}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
         {actions && (
           <div className="co-actions">
-            <Actions id={id} s={s} mode={mode} panel={panel} />
+            {still ? (
+              <>
+                <button
+                  type="button"
+                  className="btn"
+                  aria-expanded={s.logOpen}
+                  aria-controls={panel}
+                  onClick={() => useSessions.getState().setLogOpen(id, !s.logOpen)}
+                >
+                  Connection log
+                </button>
+                <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
+                  <Icon name="refresh" />
+                  Try again
+                </button>
+              </>
+            ) : (
+              <Actions id={id} s={s} mode={mode} panel={panel} />
+            )}
           </div>
         )}
       </div>
