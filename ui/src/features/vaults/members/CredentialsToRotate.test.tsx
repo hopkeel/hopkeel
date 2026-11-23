@@ -170,7 +170,7 @@ it("rotates a key in three steps: added and tested, shared, then the old key off
   expect(items[0]).toHaveTextContent("Added the new key to 2 hosts");
   expect(items[0]).toHaveTextContent("Done");
   expect(items[1]).toHaveTextContent("Shared with the team");
-  expect(items[1]).toHaveTextContent("Waiting in Ready to send until you send it.");
+  expect(items[1]).toHaveTextContent("Waiting in the Sync center until you send it.");
   expect(items[1]).toHaveTextContent("Done");
   expect(items[2]).toHaveTextContent("Now");
   expect(dlg).toHaveTextContent("Open sessions stay connected. SSH only checks the key when connecting.");

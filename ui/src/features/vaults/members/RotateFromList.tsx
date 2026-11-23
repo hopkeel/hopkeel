@@ -69,7 +69,7 @@ export function RotateFromList({
           s1 === "done" ? "done" : "todo",
           2,
           s1 === "done" ? "Shared with the team" : "Share it with the team",
-          "Waiting in Ready to send until you send it. Teammates' apps pick it up in the background.",
+          "Waiting in the Sync center until you send it. Teammates' apps pick it up in the background.",
         )}
         {step(
           s3,
