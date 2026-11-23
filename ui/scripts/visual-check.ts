@@ -231,6 +231,11 @@ const SCENES: [string, number, number, string?][] = [
     "members-replace",
     "members-oneadmin",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  // M3Rotation: Credentials to rotate (open, half done), Rotate now's last step, the quiet sign-in retry that worked
+  // and the one that didn't. The setup copy is in vault-add-clone and vault-create.
+  ...["members-rotate", "members-rotate-done", "members-rotate-dialog", "connect-signin", "connect-signin-failed"].map(
+    (s): [string, number, number] => [s, 1400, 820],
+  ),
   // Task 15b UI (M3Nearby 1–7): the setting; Add device listening, a request received nearby, blocked, wrong code;
   // Pair this device offering and its reverse check; the invite waiting and the approve confirm; Join looking (5) and
   // its "ready" row (2b, drawn on Add device; only a requester learns a device is nearby).

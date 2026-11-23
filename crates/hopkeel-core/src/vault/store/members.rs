@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::reseal::is_admin;
+use super::rotation::Removal;
 use super::{now, Vault};
 use crate::keybundle::{check_name, KeyBundle};
 use crate::model::EntityId;
@@ -178,6 +179,15 @@ impl Vault {
         self.guard.writable()?;
         let (m, gone, after) = self.own_removal(id)?;
         let rotate = rotation_list(&self.policy, &after, &[id], &*self)?;
+        // Recorded only when this person is an admin: peers refuse a member's list.
+        let before = self.policy.clone();
+        let list = self.plan_rotation(&Removal {
+            before: &before,
+            gone: &[id],
+            person: m.id,
+            name: m.name.clone(),
+            device: Some(gone.name.clone()),
+        })?;
         let mut waiting = 0;
         let paths = self.batch(
             |_| format!("device: remove {}", gone.name),
@@ -186,6 +196,9 @@ impl Vault {
                 let (more, w) = v.reseal_what_i_may(progress)?;
                 waiting = w;
                 paths.extend(more);
+                if let Some(l) = &list {
+                    paths.extend(v.put_rotation_list(l)?);
+                }
                 Ok(paths)
             },
         )?;
@@ -554,11 +567,24 @@ impl Vault {
         self.guard.writable()?;
         let r = self.preview_replace_devices(bundle)?;
         let m = r.member.clone();
+        let gone: Vec<EntityId> = r.removed.iter().map(|d| d.id).collect();
+        let names: Vec<&str> = r.removed.iter().map(|d| d.name.as_str()).collect();
+        let before = self.policy.clone();
+        let list = self.plan_rotation(&Removal {
+            before: &before,
+            gone: &gone,
+            person: m.id,
+            name: m.name.clone(),
+            device: Some(names.join(", ")),
+        })?;
         let paths = self.batch(
             |_| format!("member: replace devices of {}", m.name),
             |v| {
                 let mut paths = v.put_members(&m)?;
                 paths.extend(v.reseal_for_policy(progress)?);
+                if let Some(l) = &list {
+                    paths.extend(v.put_rotation_list(l)?);
+                }
                 Ok(paths)
             },
         )?;
@@ -589,11 +615,21 @@ impl Vault {
         after.members.retain(|x| x.id != person);
         after.grants.retain(|g| g.person != person);
         let rotate = rotation_list(&before, &after, &[person], &*self)?;
+        let list = self.plan_rotation(&Removal {
+            before: &before,
+            gone: &[person],
+            person,
+            name: m.name.clone(),
+            device: None,
+        })?;
         let paths = self.batch(
             |_| format!("member: remove {}", m.name),
             |v| {
                 let mut paths = v.remove_member(person)?;
                 paths.extend(v.reseal_for_policy(progress)?);
+                if let Some(l) = &list {
+                    paths.extend(v.put_rotation_list(l)?);
+                }
                 Ok(paths)
             },
         )?;

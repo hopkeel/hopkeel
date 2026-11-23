@@ -194,7 +194,7 @@ export const commands = {
 	 *  Rotates a key on every host using it; returns the run id (`cancel_run` stops it). `new` is
 	 *  reserved in TypeScript, hence `new_key`.
 	 */
-	rotateKey: (keyId: string, newKey: NewKeyForm, onEvent: Channel<KeyEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("rotate_key", { keyId, newKey, onEvent }, options),
+	rotateKey: (keyId: string, newKey: NewKeyForm, removal: string | null, onEvent: Channel<KeyEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("rotate_key", { keyId, newKey, removal, onEvent }, options),
 	extExec: (route: RouteTarget, ext: string, command: string, args: string[], options?: InvokeOptions) => __TAURI_INVOKE<ExecOutput>("ext_exec", { route, ext, command, args }, options),
 	listVaults: (options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto[]>("list_vaults", undefined, options),
 	/**  Clones a team vault and stops before trust: progress arrives as `VAULT_EVENT`. */
@@ -227,6 +227,14 @@ export const commands = {
 	setSendReview: (vaultId: string, ask: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_send_review", { vaultId, ask }, options),
 	setAdminOnlySecrets: (vaultId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_admin_only_secrets", { vaultId, on }, options),
 	adminOnlyProbe: (vaultId: string, probe: AdminOnlyProbe, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("admin_only_probe", { vaultId, probe }, options),
+	rotationLists: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<RotationListDto[]>("rotation_lists", { vaultId }, options),
+	/**  "Mark changed": the credential was changed on the server and saved here. */
+	markRotated: (vaultId: string, removal: string, secret: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_rotated", { vaultId, removal, secret }, options),
+	/**
+	 *  The last step of a key rotation from Credentials to rotate: the old key comes off its hosts
+	 *  (`remove_old_key` on the state); returns the run id (`cancel_run` stops it).
+	 */
+	removeOldKey: (vaultId: string, removal: string, secret: string, onEvent: Channel<KeyEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("remove_old_key", { vaultId, removal, secret, onEvent }, options),
 	/**  Resumes sync; the next round starts within a second. */
 	resumeSync: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("resume_sync", { vaultId }, options),
 	/**
@@ -709,6 +717,9 @@ export type CopyToVaultForm = {
 	readers_digest: string | null,
 };
 
+/**  A saved credential, as the connecting view names it. */
+export type CredentialKind = "Password" | "Key" | "OneTimeCode" | "ProxyPassword";
+
 /**  What the UI opens for the pending link. */
 export type DeepLinkDto = 
 /**
@@ -1163,7 +1174,9 @@ export type KeyBundleDto = {
 };
 
 /**  What an install or rotation run sends: each host's steps, then `Finished` once, last. */
-export type KeyEvent = { type: "Step"; data: HostStep } | { type: "Finished" };
+export type KeyEvent = { type: "Step"; data: HostStep } | 
+/**  The run's own last step failed after the hosts (why); sent before `Finished`. */
+{ type: "Failed"; data: string } | { type: "Finished" };
 
 /**
  *  One host's place in an install or a rotation (module doc). Ends in `Added`, `AlreadyPresent`,
@@ -1190,6 +1203,11 @@ export type KeyStep = { type: "Queued" } | { type: "Connecting" } |
 { type: "NotSwitched"; data: string } | 
 /**  Identities switched, but the old line could not be removed (reason); it still signs in here. */
 { type: "RemoveFailed"; data: string } | 
+/**
+ *  A rotation from Credentials to rotate: identities switched and shared, the old line left
+ *  in place for now (`remove_old_key` takes it off); the old key still signs in here.
+ */
+{ type: "Switched" } | 
 /**  Could not connect, install or verify (reason). In a rotation nothing was switched. */
 { type: "Failed"; data: string };
 
@@ -1696,6 +1714,52 @@ export type RotateItemDto = {
 	kind: string,
 };
 
+/**  What a credential to rotate is. */
+export type RotateKind = "SshKey" | "Password" | "ProxyPassword" | "OneTimeCode" | 
+/**  A sealed variable (`variable` names it). */
+"Variable" | 
+/**  A key's passphrase listed without its key. */
+"Passphrase" | 
+/**  A sealed value nothing uses. */
+"Secret";
+
+/**  One credential to rotate, as this device judges it. */
+export type RotationItemDto = {
+	secret: string,
+	label: string,
+	kind: RotateKind,
+	/**  The variable's name, for a sealed variable. */
+	variable: string | null,
+	/**  The key to rotate, for an SSH key still in the vault. */
+	key_id: string | null,
+	/**  Hosts using it when it was listed. */
+	hosts: number,
+	done: boolean,
+	/**  Who changed or marked it, by name, when known (display only). */
+	changed_by: string | null,
+	changed_by_you: boolean,
+	/**  Unix seconds, when known. */
+	changed_at: number | null,
+	/**  A key whose new key is on its hosts and shared: the old key still has to come off them. */
+	replaced: boolean,
+	/**  Why this person can't change it here (core's words); none when they can. */
+	blocked: string | null,
+};
+
+/**  One removal's list with something left to do. */
+export type RotationListDto = {
+	removal: string,
+	/**  The person who left, or whose device was removed. */
+	name: string,
+	/**  The removed device's name, for a device removal. */
+	device: string | null,
+	/**  Unix seconds. */
+	at: number,
+	/**  Items not done yet: what the "N left" count says. */
+	left: number,
+	items: RotationItemDto[],
+};
+
 /**  Where a feature's SSH route comes from: an open tab's connection, or a host dialled without a tab. */
 export type RouteTarget = 
 /**  A backend session id. */
@@ -1774,7 +1838,9 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
 	name: string | null,
 } } | 
 /**  Save output stopped on its own (a write failed); the text says why. */
-{ type: "SaveStopped"; data: string };
+{ type: "SaveStopped"; data: string } | 
+/**  The quiet retry after a refused saved credential: one line each (never a value). */
+{ type: "SignIn"; data: SignInNote };
 
 export type SftpOpened = {
 	id: string,
@@ -1783,6 +1849,19 @@ export type SftpOpened = {
 	/**  "the accepted host key was not saved: …" */
 	warning: string | null,
 };
+
+/**  One line of the quiet retry in the connecting view (never a value). */
+export type SignInNote = 
+/**  "Sign-in was refused with the saved password." */
+{ type: "Refused"; kind: CredentialKind } | 
+/**  "It was changed recently, so Hopkeel got the latest from <vault> and tried again." */
+{ type: "Retried"; vault: string } | 
+/**  "Connected." */
+{ type: "Connected" } | 
+/**  "<by> changed the <kind> <at> and you have that change. The server still refuses it." */
+{ type: "StillRefused"; host: string; kind: CredentialKind; by: string; 
+/**  Unix seconds. */
+at: number };
 
 export type SnippetDto = {
 	id: string,

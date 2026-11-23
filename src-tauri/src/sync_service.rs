@@ -310,6 +310,12 @@ fn event(
                 }
                 _ => String::new(),
             };
+            if e.detail.is_empty() && !r.revoke_list_errors.is_empty() {
+                e.detail = format!(
+                    "{name}: couldn't list a revoked device's credentials to rotate ({}). Hopkeel tries again next sync.",
+                    r.revoke_list_errors.join("; ")
+                );
+            }
         }
         Err(err) if needs_sign_in(err) => {
             e.action = Some(SyncAction::SignIn);
@@ -544,6 +550,25 @@ mod tests {
             String::new()
         )
         .is_none());
+    }
+
+    /// Tiny round N2: a revoke list that couldn't be written is said, not dropped.
+    #[test]
+    fn a_revoke_list_that_failed_is_said() {
+        let mut r = crate::commands::vaults::Round::of(SyncStateDto::UpToDate);
+        r.revoke_list_errors = vec!["couldn't write the list: disk full".into()];
+        let ev = event(
+            EntityId::new(),
+            "T",
+            SyncStateDto::UpToDate,
+            &Ok(r),
+            String::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            ev.detail,
+            "T: couldn't list a revoked device's credentials to rotate (couldn't write the list: disk full). Hopkeel tries again next sync."
+        );
     }
 
     #[test]

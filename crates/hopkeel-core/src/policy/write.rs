@@ -8,6 +8,9 @@ use super::access::{same_key, Device, Level, Member, Policy, Role};
 use super::refs::{
     folder_areas, host_area, host_refs, identity_refs, key_refs, parse, settings, Index, Node,
 };
+use super::rotation::{
+    mark_of, mark_target, read_list, read_mark, switches_to, taken_over, RotationMark, ROTATE_DIR,
+};
 use super::{Tree, MEMBERS_DIR};
 use crate::model::*;
 use crate::vault::paths::*;
@@ -26,7 +29,9 @@ use crate::Result;
 ///   or folder settings that reach the file, before and after; a file nothing reaches needs any
 ///   editor grant.
 /// - `.hopkeel/members/<x>.toml`: the person in it changing only their devices, signed by one
-///   of their existing devices. Everything else needs admin.
+///   of their existing devices.
+/// - `.hopkeel/rotate/<removal>/<secret>.toml` (a mark on a credential to rotate): see
+///   `mark_ok`. Everything else under `.hopkeel/` needs admin, rotation lists included.
 ///
 /// - With the vault's admin-only rule on ([`Policy::admin_only_secrets`]) in its strict form
 ///   ([`Policy::admin_only_strict`], owner ruling 2026-11-22: admins re-encrypt), for a member:
@@ -180,12 +185,102 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
         ".hopkeel" if path.starts_with(&format!("{MEMBERS_DIR}/")) => {
             own_devices_only(p, signer, signer_device, path, before, after, c.retired)?
         }
+        ".hopkeel" if path.starts_with(&format!("{ROTATE_DIR}/")) => mark_ok(c, path)?,
         _ => false,
     };
     Ok(base
         && new_reach_ok(c, &rule, top, &file, path)?
         && (!dups || ids_ok(c, top, &file, path)?)
         && (!p.admin_only_strict || strict_ok(c, top, &file, path)?))
+}
+
+/// A member's mark on a credential to rotate (review round 1): spelt canonically; never under the
+/// admin-only rule (any version: a member can't give a credential a new value there); naming the
+/// signer; for an item of a list already in `before`; never touching someone else's mark nor
+/// undoing a done one; linking a new key only in the change that switches to it; and only when
+/// the signer could change the credential where it sits now (`mark_target`; gone or unused: an
+/// admin's call).
+fn mark_ok(c: &Ctx<'_>, path: &str) -> Result<bool> {
+    let Some((removal, secret)) = mark_of(path) else {
+        return Ok(false);
+    };
+    if c.p.admin_only_secrets {
+        return Ok(false);
+    }
+    let Some(item) = read_list(c.before, removal)?
+        .and_then(|l| l.items.into_iter().find(|i| i.secret == secret))
+    else {
+        return Ok(false);
+    };
+    let Some(mark) = c.after.read(path)?.and_then(|b| parse::<RotationMark>(&b)) else {
+        return Ok(false);
+    };
+    if mark.by != c.signer.id {
+        return Ok(false);
+    }
+    let old = read_mark(c.before, removal, secret)?;
+    if old
+        .as_ref()
+        .is_some_and(|o| (o.done && !mark.done) || (o.by != c.signer.id && !taken_over(o, &mark)))
+    {
+        return Ok(false);
+    }
+    // A member's pending mark links a new key (a rotation); one that doesn't only blocks others.
+    if !mark.done && mark.new_key.is_none() {
+        return Ok(false);
+    }
+    let linked = old.as_ref().and_then(|o| o.new_key);
+    if mark.new_key != linked {
+        let switched = match mark.new_key {
+            Some(new) => switches_to(c.before, c.after, item.owner.as_deref(), new)?,
+            None => false,
+        };
+        if !switched {
+            return Ok(false);
+        }
+    }
+    let Some(target) = mark_target(c.before, &item, linked)? else {
+        return Ok(false);
+    };
+    let file = format!("{SECRETS_DIR}/{target}.age");
+    let mut value = c.before.read(&file)?.unwrap_or_default();
+    value.push(0);
+    let changed = OneFile {
+        base: c.before,
+        path: &file,
+        bytes: value,
+    };
+    check(
+        &Ctx {
+            after: &changed,
+            ..*c
+        },
+        &file,
+        false,
+    )
+}
+
+/// `base` with `path` holding `bytes`.
+struct OneFile<'a> {
+    base: &'a dyn Tree,
+    path: &'a str,
+    bytes: Vec<u8>,
+}
+
+impl Tree for OneFile<'_> {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        if path == self.path {
+            return Ok(Some(self.bytes.clone()));
+        }
+        self.base.read(path)
+    }
+    fn list(&self) -> Result<Vec<String>> {
+        let mut all = self.base.list()?;
+        if !all.iter().any(|p| p == self.path) {
+            all.push(self.path.to_owned());
+        }
+        Ok(all)
+    }
 }
 
 /// The roles of the sealed values a file names itself (see [`SecretRoles`]).

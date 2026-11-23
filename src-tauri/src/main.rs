@@ -13,8 +13,8 @@ mod storage_seam;
 
 use commands::{
     activity, changes, conflicts, devices, edit, env_clip, ext, hosts, invites, keys, links, local,
-    members, nearby, outbox, prompt, run, run_on_connect, session, sftp, signing, snippets, sync,
-    totp, tunnels, two_step, vault, vaults,
+    members, nearby, outbox, prompt, rotation, run, run_on_connect, session, sftp, signing,
+    snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -145,6 +145,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             outbox::set_send_review,
             outbox::set_admin_only_secrets,
             outbox::admin_only_probe,
+            rotation::rotation_lists,
+            rotation::mark_rotated,
+            keys::remove_old_key,
             sync::resume_sync,
             sync::push_my_version,
             sync::discard_local_changes,

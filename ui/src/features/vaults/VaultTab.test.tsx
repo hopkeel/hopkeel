@@ -6,6 +6,8 @@ import type { VaultOverviewDto, VaultSettingsDto, VaultSummaryDto } from "../../
 vi.mock("../../bindings", () => ({
   commands: {
     vaultOverview: vi.fn(),
+    rotationLists: vi.fn(async () => []),
+    listMembers: vi.fn(async () => ({ members: [], can_edit: false, access_toml: "" })),
     vaultSettings: vi.fn(),
     putVaultSettings: vi.fn(async () => null),
     removeVault: vi.fn(async () => null),
@@ -267,4 +269,23 @@ it("after_recovery_replacing_the_remote_history_needs_a_round_then_a_confirm", a
   const dlg = await screen.findByRole("dialog", { name: "Replace the remote's history with this computer's?" });
   await userEvent.click(within(dlg).getByRole("button", { name: "Replace history" }));
   expect(commands.pushMyVersion).toHaveBeenCalledWith("t1", true);
+});
+
+it("overview_leads_to_credentials_to_rotate_while_any_are_left", async () => {
+  vi.mocked(commands.rotationLists).mockResolvedValue([
+    {
+      removal: "r1",
+      name: "Marco",
+      device: null,
+      at: Date.UTC(2026, 10, 22, 12) / 1000,
+      left: 3,
+      items: [],
+    },
+  ]);
+  useVaultTab.setState({ tab: { id: "t1", section: "overview" } });
+  render(<VaultTab />);
+  const card = await screen.findByRole("region", { name: "Credentials to rotate" });
+  expect(card).toHaveTextContent("Marco left on 22 November. 3 credentials they could read still need changing.");
+  await userEvent.click(within(card).getByRole("button", { name: "Show" }));
+  expect(useVaultTab.getState().tab).toMatchObject({ id: "t1", section: "members" });
 });

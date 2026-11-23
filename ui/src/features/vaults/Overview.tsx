@@ -4,6 +4,8 @@ import { errText, useHosts } from "../../state/hosts";
 import { requestEditor } from "../../state/ui";
 import { Confirm } from "../hosts/common";
 import { openJoin } from "./join/JoinVault";
+import { useRotationLists } from "./members/CredentialsToRotate";
+import { leftText } from "./members/rotationText";
 import { NoticeRow } from "./NoticeRow";
 import { pushMine, runSyncNow } from "./sync";
 import { openVault } from "./store";
@@ -31,6 +33,29 @@ function Card({
       </div>
       {children}
     </section>
+  );
+}
+
+/** While someone's removal leaves credentials to change, a line that leads to them (Members & access). */
+function ToRotate({ s }: Readonly<{ s: VaultSummaryDto }>) {
+  const { lists } = useRotationLists(s);
+  if (!lists?.length) return null;
+  const left = lists.reduce((n, l) => n + l.left, 0);
+  return (
+    <Card
+      title="Credentials to rotate"
+      warn
+      action={
+        <button type="button" className="btn btn-sm" onClick={() => openVault(s.id, "members")}>
+          Show
+        </button>
+      }
+    >
+      <span className="dim small">
+        {lists.map((l) => `${leftText(l)}.`).join(" ")} {left === 1 ? "1 credential" : `${left} credentials`} they could
+        read still {left === 1 ? "needs" : "need"} changing.
+      </span>
+    </Card>
   );
 }
 
@@ -65,6 +90,7 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
           </span>
         </Card>
       )}
+      <ToRotate s={s} />
       {s.admin_only_outdated && s.role === "admin" && <OlderRule s={s} />}
       {s.unverified > 0 && (
         <Card

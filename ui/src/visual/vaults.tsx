@@ -300,6 +300,11 @@ function summary(scene: string): Scene {
  * person, the remove confirm, and Invite… before and after Create invite. */
 function membersScene(scene: string): Scene {
   if (scene === "members-admin" || scene === "members-member") return members();
+  // M3Rotation: Credentials to rotate, open and half done; Rotate now at its last step.
+  if (scene === "members-rotate" || scene === "members-rotate-done")
+    return members((ready) => when(".m-rot", () => settled(ready)));
+  if (scene === "members-rotate-dialog")
+    return members((ready) => when<HTMLButtonElement>(".m-rot-act", (b) => (b.click(), done(".m-rsl", ready)())));
   if (scene === "members-menu")
     return members((ready) => when<HTMLElement>(".m-t button", (b) => (b.click(), done("[role=menu]", ready)()), MORE));
   if (scene === "members-remove")

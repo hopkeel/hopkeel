@@ -108,7 +108,7 @@ export function RotateKeyDialog({ k, onClose }: { k: KeySummary; onClose: () => 
             // Cleared only once the run is accepted: a refused start returns to the form with it intact, so a
             // retry never makes an unencrypted key by accident (ui-b I1).
             void start((ch) =>
-              commands.rotateKey(k.id, { label: label.trim(), key_type: type, passphrase: p }, ch),
+              commands.rotateKey(k.id, { label: label.trim(), key_type: type, passphrase: p }, null, ch),
             ).then((ok) => ok && setPassphrase(""));
             return null;
           }}

@@ -76,6 +76,9 @@ pub struct SyncOutcome {
     pub kept_aside: bool,
     /// The fetch reached the remote (an `Offline` state then means only the push could not).
     pub fetched: bool,
+    /// Why a member's device revoke couldn't get its Credentials to rotate list this round (an
+    /// admin's app retries every round until it does).
+    pub revoke_list_errors: Vec<String>,
 }
 
 impl SyncOutcome {
@@ -96,6 +99,7 @@ impl SyncOutcome {
             recovered: false,
             kept_aside: false,
             fetched: false,
+            revoke_list_errors: vec![],
         }
     }
 }
@@ -354,6 +358,9 @@ fn after_fetch<P: SyncProvider + ?Sized>(
         // pending (`RESEAL_PENDING`) and is retried every round.
         out.resealed
             .extend(reseal_incoming(v, pre.as_ref(), &out.applied, took_theirs));
+        // A member's own-device revoke gets its Credentials to rotate list from an admin's app
+        // (owner ruling 2026-11-23), retried every round until written; never fails the round.
+        out.revoke_list_errors = v.list_pending_revokes().errors;
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
         // A re-encryption replaces the queued changes with one new change: it is sent only when
         // all of them could go (Ready to send, owner R2).

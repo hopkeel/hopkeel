@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::access::{normalise, Policy};
+use super::rotation::CredKind;
 use super::Tree;
 use crate::model::*;
 use crate::vault::paths::{FOLDER_SETTINGS_FILE, HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR};
@@ -191,6 +192,127 @@ impl Index {
             }
         }
         None
+    }
+
+    /// Where `secret` sits: its first namer (as [`Index::label_of`] orders them) as
+    /// `kind:<id>` (`folder:<a/b>`), the role there, and what kind of credential that makes it.
+    pub(super) fn owner_of(&self, secret: EntityId) -> Option<(String, String, CredKind)> {
+        self.namings()
+            .into_iter()
+            .find(|(_, _, s, _)| *s == secret)
+            .map(|(o, r, _, k)| (o, r, k))
+    }
+
+    /// The secret `owner`'s `role` names in this tree (see [`Index::owner_of`]).
+    pub(super) fn secret_at(&self, owner: &str, role: &str) -> Option<EntityId> {
+        self.namings()
+            .into_iter()
+            .find(|(o, r, _, _)| o == owner && r == role)
+            .map(|(_, _, s, _)| s)
+    }
+
+    /// Every (owner, role, secret, kind) this tree names, keys first, then identities, hosts and
+    /// folder settings, each sorted as `label_of` sorts them.
+    fn namings(&self) -> Vec<(String, String, EntityId, CredKind)> {
+        let mut out = vec![];
+        let mut keys: Vec<&SshKey> = self.keys.values().collect();
+        keys.sort_by_key(|k| k.id);
+        for k in keys {
+            let o = format!("key:{}", k.id);
+            out.push((o.clone(), "secret".into(), k.secret, CredKind::SshKey));
+            if let Some(p) = k.passphrase {
+                out.push((o, "passphrase".into(), p, CredKind::Passphrase));
+            }
+        }
+        let mut ids: Vec<&Identity> = self.identities.values().collect();
+        ids.sort_by_key(|i| i.id);
+        for i in ids {
+            let o = format!("identity:{}", i.id);
+            if let AuthMethod::Password { secret } = i.auth {
+                out.push((o.clone(), "password".into(), secret, CredKind::Password));
+            }
+            if let Some(t) = &i.totp {
+                out.push((o, "totp".into(), t.secret, CredKind::Totp));
+            }
+        }
+        let own = |o: String,
+                   totp: Option<&TotpConfig>,
+                   proxy: Option<&Proxy>,
+                   env: &mut dyn Iterator<Item = (&String, &EnvValue)>,
+                   out: &mut Vec<(String, String, EntityId, CredKind)>| {
+            if let Some(t) = totp {
+                out.push((o.clone(), "totp".into(), t.secret, CredKind::Totp));
+            }
+            if let Some(p) = proxy.and_then(|p| p.password) {
+                out.push((o.clone(), "proxy".into(), p, CredKind::ProxyPassword));
+            }
+            for (k, v) in env {
+                if let Some(s) = v.sealed_id() {
+                    out.push((o.clone(), format!("env:{k}"), s, CredKind::Env));
+                }
+            }
+        };
+        for (_, h) in &self.hosts {
+            let o = format!("host:{}", h.id);
+            own(
+                o,
+                h.totp.as_ref(),
+                h.proxy.as_ref(),
+                &mut h.env.iter(),
+                &mut out,
+            );
+        }
+        for (segs, f) in &self.folders {
+            let o = format!("folder:{}", segs.join("/"));
+            let mut env = f.env.iter().flat_map(|e| e.iter());
+            own(o, f.totp.as_ref(), f.proxy.as_ref(), &mut env, &mut out);
+        }
+        out
+    }
+
+    /// Whether any host or folder settings reach `secret` (through identities, keys and jumps).
+    pub(super) fn referenced(&self, secret: EntityId) -> bool {
+        let target = Node::Secret(secret);
+        self.hosts
+            .iter()
+            .any(|(_, h)| self.reach(vec![Node::Host(h.id)]).contains(&target))
+            || self.folders.iter().any(|(_, s)| {
+                self.reach(settings(s.identity, s.jump.as_deref(), s.secret_ids()))
+                    .contains(&target)
+            })
+    }
+
+    /// How many identities sign in with key `key`.
+    pub(super) fn key_users(&self, key: EntityId) -> usize {
+        self.identities
+            .values()
+            .filter(|i| i.auth == AuthMethod::Key { key })
+            .count()
+    }
+
+    /// How many hosts use `secret`: through their own settings, identity, keys and jumps, or
+    /// through the settings of a folder they sit in.
+    // shortcut: counts a folder's settings for every host below it, even one that overrides them; resolve per host if the figure must be exact.
+    pub(super) fn hosts_reaching(&self, secret: EntityId) -> u32 {
+        let target = Node::Secret(secret);
+        let folders: Vec<&Vec<String>> = self
+            .folders
+            .iter()
+            .filter(|(_, s)| {
+                self.reach(settings(s.identity, s.jump.as_deref(), s.secret_ids()))
+                    .contains(&target)
+            })
+            .map(|(f, _)| f)
+            .collect();
+        let n = self
+            .hosts
+            .iter()
+            .filter(|(segs, h)| {
+                self.reach(vec![Node::Host(h.id)]).contains(&target)
+                    || folders.iter().any(|f| segs.starts_with(f))
+            })
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
     }
 
     /// For every referrer that reaches any of `targets`, the areas it sits in (None: admins

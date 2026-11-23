@@ -7,6 +7,7 @@ import { BlockedHint, Flyover, SecCard } from "../hosts/common";
 import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue } from "./SignIn";
 import { openVault, setSetup } from "./store";
 import "./vaults.css";
+import { WhoCanSee } from "./WhoCanSee";
 
 type Mode = "clone" | "create";
 type Failure = { msg: string; notEmpty: boolean };
@@ -257,10 +258,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
         <SecCard title="Sign in to the remote">
           <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
         </SecCard>
-        <p className="v-note dim small">
-          Host names, addresses and folders are stored as plain text on the sync server so changes can be reviewed;
-          passwords, keys and tokens are encrypted to members' devices. Keep the address private.
-        </p>
+        <WhoCanSee />
         {mode === "create" && (
           <p className="v-note dim small">
             You'll be the first admin. Add people from Members &amp; access after it's created.

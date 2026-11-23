@@ -14,6 +14,7 @@ const BARE = new Set([
   "Removing",
   "Added",
   "AlreadyPresent",
+  "Switched",
 ]);
 const WITH_TEXT = new Set(["NotSwitched", "RemoveFailed", "Failed"]);
 
@@ -21,7 +22,11 @@ const WITH_TEXT = new Set(["NotSwitched", "RemoveFailed", "Failed"]);
 export function isKeyEvent(x: unknown): x is KeyEvent {
   if (typeof x !== "object" || x === null) return false;
   const o: Record<string, unknown> = { ...x };
-  return o.type === "Finished" || (o.type === "Step" && isHostStep(o.data));
+  return (
+    o.type === "Finished" ||
+    (o.type === "Failed" && typeof o.data === "string") ||
+    (o.type === "Step" && isHostStep(o.data))
+  );
 }
 
 export function isHostStep(x: unknown): x is HostStep {
@@ -51,6 +56,7 @@ export function isEnded(s: KeyStep): boolean {
     case "Rotated":
     case "NotSwitched":
     case "RemoveFailed":
+    case "Switched":
     case "Failed":
       return true;
   }
@@ -86,6 +92,8 @@ export function stepText(s: KeyStep): string {
       return `Not switched: ${visible(s.data)}`;
     case "RemoveFailed":
       return `Switched; old key not removed: ${visible(s.data)}`;
+    case "Switched":
+      return "Switched · the old key still works here until it's removed";
     case "Failed":
       return visible(s.data);
   }
@@ -138,6 +146,10 @@ export function useKeySteps(onDone?: () => void) {
         onDone?.();
         return;
       }
+      if (e.type === "Failed") {
+        setErr(visible(e.data));
+        return;
+      }
       steps.set(e.data.host_id, e.data.step);
       setRows([...steps].map(([hostId, step]) => ({ hostId, step })));
     };
@@ -169,7 +181,7 @@ export function StepTable({ rows, rotation = false }: { rows: readonly Row[]; ro
   const label = new Map(hosts.map((h) => [h.id, h.label]));
   const ended = rows.filter((r) => isEnded(r.step)).length;
   const failed = rows.filter((r) => isFailed(r.step)).length;
-  const switched = rows.some((r) => r.step.type === "Rotated" || r.step.type === "RemoveFailed");
+  const switched = rows.some((r) => ["Rotated", "RemoveFailed", "Switched"].includes(r.step.type));
   const verdict = rotation && rows.length > 0 && ended === rows.length && !switched ? " · No identity switched" : "";
   return (
     <>

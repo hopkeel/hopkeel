@@ -2204,6 +2204,7 @@ impl AppState {
             recovered: out.recovered,
             kept_aside: out.kept_aside,
             unrelated,
+            revoke_list_errors: out.revoke_list_errors.clone(),
         })
     }
 }
@@ -2433,13 +2434,15 @@ pub(crate) struct Round {
     pub kept_aside: bool,
     /// The remote's history shares nothing with this vault's (see `UNRELATED`).
     pub unrelated: bool,
+    /// Why a member's device revoke still has no Credentials to rotate list (retried every round).
+    pub revoke_list_errors: Vec<String>,
 }
 
 /// Why a vault refuses a remote whose history shares nothing with its own.
 pub const UNRELATED: &str = "the remote holds an unrelated history (another device sent a vault history this one replaced): nothing was applied";
 
 impl Round {
-    fn of(state: SyncStateDto) -> Self {
+    pub(crate) fn of(state: SyncStateDto) -> Self {
         Self {
             state,
             applied: 0,
@@ -2449,6 +2452,7 @@ impl Round {
             recovered: false,
             kept_aside: false,
             unrelated: false,
+            revoke_list_errors: vec![],
         }
     }
 }
@@ -4188,6 +4192,7 @@ pub(crate) mod tests {
             conflicts: vec![],
             pushed: 0,
             fetched: true,
+            revoke_list_errors: vec![],
         };
         assert_eq!(
             setup_state(&out, false).unwrap_err().kind,

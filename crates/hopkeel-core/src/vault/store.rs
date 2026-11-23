@@ -29,7 +29,9 @@ mod probe;
 pub use probe::Probe;
 mod recovery;
 mod reseal;
+mod rotation;
 pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVERY};
+pub use rotation::{RevokeLists, RotationItemView, RotationPlan, RotationView};
 
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
@@ -349,6 +351,11 @@ pub struct Vault {
     kept_aside: bool,
     /// "Ask before sending changes" (see `set_hold_all`).
     hold_all: bool,
+    /// Each rotation list's removal change, once found (`rotation::removal_change`).
+    removals: std::sync::Mutex<HashMap<EntityId, ChangeId>>,
+    /// Member device revokes found in history still to settle, and how far it was scanned
+    /// (`rotation::list_pending_revokes`).
+    revokes: std::sync::Mutex<rotation::RevokeScan>,
     /// This device's trusted head as last known (open, then each sync round): bounds what the
     /// security actions count as waiting, exactly as Ready to send does.
     trusted_head: Option<ChangeId>,
@@ -513,6 +520,8 @@ impl Vault {
             recovered: false,
             kept_aside: false,
             hold_all: false,
+            removals: std::sync::Mutex::default(),
+            revokes: std::sync::Mutex::default(),
             trusted_head: None,
             #[cfg(test)]
             crash_after_reset: false,
@@ -1043,6 +1052,15 @@ impl Vault {
         self.guard.read_only
     }
     /// The history store; None only for a read-only vault that has no repo.
+    /// The working-tree file of host, identity or key `id`: vault-relative, `/`-separated.
+    pub fn entity_file(&self, id: EntityId) -> Option<String> {
+        self.hosts
+            .path_of(id)
+            .or_else(|| self.identities.path_of(id))
+            .or_else(|| self.keys.path_of(id))
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+    }
+
     pub fn store(&self) -> Option<&dyn VaultStore> {
         self.repo.as_deref().map(|r| r as &dyn VaultStore)
     }
@@ -2434,6 +2452,11 @@ fn subject(rel: &Path) -> String {
 fn sha256_hex(b: &[u8]) -> String {
     use sha2::Digest;
     data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(b))
+}
+
+/// A std lock, poisoned or not: what it guards is a cache.
+fn guard_lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn now() -> i64 {

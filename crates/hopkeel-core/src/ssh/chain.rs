@@ -60,6 +60,14 @@ pub fn build_hops(
     Ok(hops)
 }
 
+/// The hosts of `host_id`'s route in hop order (jumps first, `host_id` last), as `build_hops`
+/// lays them out.
+pub fn route_hosts(vault: &Vault, host_id: EntityId) -> Result<Vec<EntityId>> {
+    let mut route = vec![];
+    flatten(vault, host_id, &mut vec![], &mut route)?;
+    Ok(route.into_iter().map(|r| r.host.id).collect())
+}
+
 fn flatten(
     vault: &Vault,
     id: EntityId,
