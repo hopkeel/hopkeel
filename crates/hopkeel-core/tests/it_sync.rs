@@ -1077,12 +1077,24 @@ mod team {
 
     /// `p` writes (or with None removes) several files as one signed change made by hand.
     pub fn signed_files(p: &Peer, files: &[(&str, Option<Vec<u8>>)], summary: &str) {
-        let repo = git2::Repository::open(&p.root).unwrap();
+        signed_files_as(&p.root, p.vault.id(), &p.dev, files, summary);
+    }
+
+    /// `signed_files` in the clone at `root`, signed by `dev` (who may not have a clone).
+    pub fn signed_files_as(
+        root: &Path,
+        vault: EntityId,
+        dev: &Dev,
+        files: &[(&str, Option<Vec<u8>>)],
+        summary: &str,
+    ) {
+        let p = (root, vault, dev);
+        let repo = git2::Repository::open(p.0).unwrap();
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         let mut idx = repo.index().unwrap();
         let mut hashes = vec![];
         for (rel, bytes) in files {
-            let abs = p.root.join(rel);
+            let abs = p.0.join(rel);
             match bytes {
                 Some(b) => {
                     std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
@@ -1104,16 +1116,16 @@ mod team {
         let m = Manifest {
             format: 1,
             kind: Kind::Change,
-            vault: p.vault.id(),
-            person: p.dev.ks.person(),
-            device: p.dev.ks.device(),
+            vault: p.1,
+            person: p.2.ks.person(),
+            device: p.2.ks.device(),
             time: 1,
             summary: summary.into(),
             parents: vec![head.id().to_string()],
             files: hashes,
             endorses: None,
         };
-        let s = Signed::sign(m, &*p.dev.ks).unwrap();
+        let s = Signed::sign(m, &*p.2.ks).unwrap();
         let sig = git2::Signature::now("t", "t@localhost").unwrap();
         repo.commit(
             Some("HEAD"),
@@ -5431,6 +5443,72 @@ mod team {
             hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err(),
             "{o:?}"
         );
+        // Round 2 I-2: the narrowing holds in later rounds. Marco adds a tablet: it gets the
+        // value, Ana still doesn't.
+        let pair = |d: &Dev| hopkeel_core::pairing::PairDevice {
+            id: d.ks.device(),
+            name: d.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: d.ks.age_recipient().to_string(),
+            ssh: d.ks.public_key().to_openssh().unwrap(),
+        };
+        let tablet = dev("marco-tablet");
+        marco
+            .vault
+            .add_own_device(&pair(&tablet), &|_, _| {})
+            .unwrap();
+        assert!(marco.sync().pushed > 0);
+        let _ = priya.sync();
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        let opens = |who: &Dev| {
+            hopkeel_core::crypto::secrets::open(&blob, who.ks.device_identity()).is_ok()
+        };
+        assert!(opens(&tablet));
+        assert!(!opens(&ana), "the tablet round widened Db to Ana");
+        // Ana (who reads staging/ by the policy, but was never sealed to) pairs a device: it
+        // doesn't get Db either.
+        let ana_phone = dev("ana-phone");
+        let mut ana_m = priya
+            .vault
+            .policy()
+            .member(ana.ks.person())
+            .unwrap()
+            .clone();
+        ana_m.devices.push(hopkeel_core::policy::Device {
+            id: ana_phone.ks.device(),
+            name: "ana-phone".into(),
+            age: ana_phone.ks.age_recipient().to_string(),
+            ssh: ana_phone.ks.public_key().to_openssh().unwrap(),
+            added: 2,
+            added_by: Some(ana.ks.device()),
+        });
+        // Signed by Ana's own device, as her pairing would be (made in Marco's clone).
+        let _ = marco.sync();
+        signed_files_as(
+            &marco.root,
+            marco.vault.id(),
+            &ana,
+            &[(
+                &format!(".hopkeel/members/{}.toml", ana_m.slug),
+                Some(ana_m.to_toml().unwrap().into_bytes()),
+            )],
+            "device: add ana-phone",
+        );
+        assert_eq!(
+            marco
+                .remote
+                .push(marco.vault.store().unwrap(), &marco.head(), None)
+                .unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        assert!(
+            hopkeel_core::crypto::secrets::open(&blob, ana_phone.ks.device_identity()).is_err(),
+            "{o:?}"
+        );
+        assert!(hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err());
     }
 
     /// Test gap: under the rule a member's device re-seals nothing when another member's new

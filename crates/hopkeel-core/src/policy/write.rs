@@ -551,7 +551,9 @@ fn own_devices_only(
                     || m.devices
                         .iter()
                         .any(|d| super::canon_age(&d.age) == a.recovery)
-            }));
+            })
+            // Nor one any members file listed before (round 2 I-1): never a removed key.
+            && !retired(&a.recovery)?);
     // An existing device keeps its age key: no change in core ever rewrites it (re-review N1).
     if a.devices.iter().any(|d| {
         b.devices

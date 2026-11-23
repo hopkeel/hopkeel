@@ -61,7 +61,7 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
       {o.not_shared > 0 && (
         <Card title="Not shared with this device yet">
           <span className="dim small">
-            {`${o.not_shared === 1 ? "1 saved password or key isn't" : `${o.not_shared} saved passwords and keys aren't`} shared with ${o.device_name} yet. An admin's Hopkeel shares them automatically the next time it's online.`}
+            {`${o.not_shared === 1 ? "1 saved password or key isn't" : `${o.not_shared} saved passwords and keys aren't`} shared with ${o.device_name} yet. An admin's Hopkeel can share them.`}
           </span>
         </Card>
       )}

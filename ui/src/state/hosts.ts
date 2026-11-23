@@ -31,6 +31,8 @@ type Store = {
   dragging: string[];
   /** The host list has loaded at least once since unlock (tab restore waits for it; lock resets it). */
   loaded: boolean;
+  /** Counts refreshes (after every mutation and sync round): answers about the vault asked before one are stale. */
+  rev: number;
   refresh: () => Promise<void>;
 };
 
@@ -61,6 +63,7 @@ export const useHosts = create<Store>((set) => ({
   error: null,
   dragging: [],
   loaded: false,
+  rev: 0,
   // Call after every mutation.
   // A refresh started later always wins; a failed field keeps its last good value.
   refresh: async () => {
@@ -78,7 +81,7 @@ export const useHosts = create<Store>((set) => ({
     });
     if (results[names.indexOf("hosts")]?.status === "fulfilled") patch.loaded = true;
     // why: each patch[name] is LOADERS[name]'s result, which has the type of Store[name].
-    set({ ...(patch as Partial<Store>), error: errors.size ? [...errors].join("; ") : null });
+    set((s) => ({ ...(patch as Partial<Store>), error: errors.size ? [...errors].join("; ") : null, rev: s.rev + 1 }));
   },
 }));
 
@@ -191,13 +194,15 @@ export function useAdminOnlyProbes(
   probes: readonly AdminOnlyProbe[],
 ): (string | null)[] {
   const held = useSecretBlock(id);
-  const key = held && id ? JSON.stringify(probes) : "";
+  // Asked again after every refresh: a sync or a grant can change the answer (round 2 M-2).
+  const rev = useHosts((s) => s.rev);
+  const key = held && id ? `${rev}|${JSON.stringify(probes)}` : "";
   const [got, setGot] = useState<{ key: string; out: (string | null)[] }>({ key: "", out: [] });
   useEffect(() => {
     if (!key || !id) return;
     let live = true;
     // The key is this hook's own JSON of `probes`.
-    const list = JSON.parse(key) as AdminOnlyProbe[];
+    const list = JSON.parse(key.slice(key.indexOf("|") + 1)) as AdminOnlyProbe[];
     void Promise.all(list.map((p) => commands.adminOnlyProbe(id, p).catch(() => null))).then((out) => {
       if (live) setGot({ key, out });
     });

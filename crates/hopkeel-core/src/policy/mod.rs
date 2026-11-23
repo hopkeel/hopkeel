@@ -68,8 +68,9 @@ pub(crate) fn canon_age(s: &str) -> String {
         .map_or_else(|_| s.to_owned(), |r| r.to_string())
 }
 
-/// Every device age key any members file listed in the history up to `at` (canonical form): a
-/// key once used in the vault is never taken again by a new device (review M4).
+/// Every device age key and recovery key any members file listed in the history up to `at`
+/// (canonical form): a key once used in the vault is never taken again by a new device or as a
+/// recovery (review M4, round 2 I-1).
 // shortcut: reads every change that touched a members file; cache per vault if histories grow long.
 pub fn ages_in_history(
     store: &dyn VaultStore,
@@ -87,6 +88,8 @@ pub fn ages_in_history(
             };
             if let Ok(m) = Member::parse(&bytes) {
                 out.extend(m.devices.iter().map(|d| canon_age(&d.age)));
+                // A recovery key is sealed to as well: it is never taken again either (round 2 I-1).
+                out.insert(canon_age(&m.recovery));
             }
         }
     }

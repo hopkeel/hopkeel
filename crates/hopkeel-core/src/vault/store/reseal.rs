@@ -53,6 +53,17 @@ struct Planned {
     before: BTreeSet<String>,
 }
 
+/// The summary of an admin device's automatic keys-only re-seal under the admin-only rule: the
+/// next pass walks back past it to the change that really wrote the value (round 2 I-2).
+const AUTO_SHARE: &str = "secrets: share with new devices";
+
+/// Whether change `c` is an automatic keys-only re-seal (by its signed summary).
+fn auto_share(repo: &dyn crate::store::VaultStore, c: &ChangeId) -> Result<bool> {
+    Ok(crate::change::extract(&repo.message(c)?)
+        .and_then(std::result::Result::ok)
+        .is_some_and(|s| s.manifest.summary.starts_with(AUTO_SHARE)))
+}
+
 /// Every device and recovery key (canonical) that a members file gained or lost in `applied`.
 fn member_key_changes(
     repo: &dyn crate::store::VaultStore,
@@ -237,15 +248,16 @@ impl Vault {
     /// block the member's self-service change and every later push.
     /// `only_writable` (the automatic pass after incoming device changes): a secret this device
     /// may not write, or can't open, is left out instead of refusing.
-    /// `keys_only`: leave out any secret whose readers' keys move beyond these (review I1: under
-    /// the admin-only rule an admin's automatic pass follows only device and recovery keys).
+    /// `keys_only` (by path): under the admin-only rule an admin's automatic pass moves only these
+    /// device and recovery keys (review I1, N4), and adds one only when its owner already reads the
+    /// value (round 2 I-2); a path not listed moves nothing.
     pub(super) fn reseal_pass(
         &mut self,
         befores: Option<&BTreeMap<String, ChangeId>>,
         written: &[PathBuf],
         progress: &dyn Fn(usize, usize),
         only_writable: bool,
-        keys_only: Option<&BTreeSet<String>>,
+        keys_only: Option<&BTreeMap<String, BTreeSet<String>>>,
     ) -> Result<(Vec<(PathBuf, RotateItem)>, u32)> {
         let Some(signer) = self.signer.clone() else {
             return Ok((vec![], 0));
@@ -256,14 +268,35 @@ impl Vault {
         let mut todo = self.plan(&*signer, befores, written, None)?;
         // Only these keys move (re-review N4): the rest of who reads it stays as sealed, left for an
         // admin's explicit re-seal; a member device it never reaches shows it as not shared yet.
-        if let Some(k) = keys_only {
+        if let Some(by_path) = keys_only {
+            // Whose key each is, as the policy secrets are sealed under lists them.
+            let sealing = self.sealing_policy();
+            let mut owner: BTreeMap<String, EntityId> = BTreeMap::new();
+            for m in &sealing.members {
+                for k in m.devices.iter().map(|d| &d.age).chain([&m.recovery]) {
+                    owner.insert(crate::policy::canon_age(k), m.id);
+                }
+            }
+            let none = BTreeSet::new();
             for p in &mut todo {
+                let k = by_path
+                    .get(&p.rel.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or(&none);
+                let reads: std::collections::BTreeSet<EntityId> = p
+                    .before
+                    .iter()
+                    .filter_map(|n| owner.get(n).copied())
+                    .collect();
                 let to = names(&p.to);
                 let next: BTreeSet<String> = p
                     .before
                     .iter()
                     .filter(|n| !k.contains(*n) || to.contains(*n))
-                    .chain(to.iter().filter(|n| k.contains(*n)))
+                    .chain(
+                        to.iter()
+                            .filter(|n| k.contains(*n))
+                            .filter(|n| owner.get(*n).is_some_and(|o| reads.contains(o))),
+                    )
                     .cloned()
                     .collect();
                 p.to = next
@@ -782,16 +815,30 @@ impl Vault {
                 continue;
             }
             let mut c = head.clone();
+            let mut bytes = bytes;
             while fresh.contains(&c) || rule {
+                let parents = repo.parents(&c)?;
                 let mut next = None;
-                for p in repo.parents(&c)? {
-                    if repo.read_at(&p, &path)? == bytes {
-                        next = Some(p);
+                for p in &parents {
+                    if repo.read_at(p, &path)? == bytes {
+                        next = Some(p.clone());
                         break;
                     }
                 }
                 match next {
                     Some(p) => c = p,
+                    // Under the rule an earlier automatic keys-only re-seal is not where the value
+                    // was written: on to the version it re-sealed.
+                    None if rule && auto_share(repo, &c)? => {
+                        let Some(p) = parents.into_iter().next() else {
+                            break;
+                        };
+                        bytes = repo.read_at(&p, &path)?;
+                        if bytes.is_none() {
+                            break;
+                        }
+                        c = p;
+                    }
                     None => break,
                 }
             }
@@ -799,8 +846,18 @@ impl Vault {
                 befores.insert(path, c);
             }
         }
+        // The member keys that changed since each value was written (round 2 I-2), per path.
         let keys = if rule {
-            Some(member_key_changes(repo, applied)?)
+            let mut since: BTreeMap<ChangeId, BTreeSet<String>> = BTreeMap::new();
+            let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for (path, c) in &befores {
+                if !since.contains_key(c) {
+                    let range = repo.range(Some(c), &head)?;
+                    since.insert(c.clone(), member_key_changes(repo, &range)?);
+                }
+                out.insert(path.clone(), since[c].clone());
+            }
+            Some(out)
         } else {
             None
         };
@@ -818,7 +875,7 @@ impl Vault {
                     crate::change::Kind::Change,
                     &paths,
                     None,
-                    &format!("secrets: reseal ({n})"),
+                    &format!("{AUTO_SHARE} ({n})"),
                 )
                 .map(|_| ());
             self.sealed.clear();

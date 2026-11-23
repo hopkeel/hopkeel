@@ -3042,3 +3042,32 @@ fn own_device_age_key_change_is_refused() {
     let a = w.adv(&mut w.trust.clone(), &c);
     assert!(reason_of(&a, &c).is_some(), "{a:?}");
 }
+
+/// Round 2 I-1: a recovery key can't be planted either. Staging's device and recovery keys are
+/// removed (Staging leaves); Prod then sets their recovery to either, or adds a device carrying
+/// Staging's old recovery key: peers refuse all three.
+#[test]
+fn removed_keys_cant_come_back_as_a_recovery_or_through_one() {
+    let w = W::new();
+    let gone_dev = w.staging.ks.age_recipient().to_string();
+    let gone_rec = w.staging.ks.recovery_recipient().to_string();
+    let removed = w.change(&w.admin, &w.team, &[(&member_path(&w.staging), None)]);
+    let rec_dev = prod_edited(&w, |m| m.recovery = gone_dev.clone());
+    let rec_rec = prod_edited(&w, |m| m.recovery = gone_rec.clone());
+    let phone = person("Prod", "prod-phone");
+    let dev_rec = prod_edited(&w, |m| {
+        m.devices.push(Device {
+            id: phone.ks.device(),
+            name: "phone".into(),
+            age: gone_rec.clone(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+            added: 2,
+            added_by: None,
+        })
+    });
+    for bytes in [rec_dev, rec_rec, dev_rec] {
+        let c = w.change(&w.prod, &removed, &[(&member_path(&w.prod), Some(bytes))]);
+        let a = w.adv(&mut w.trust.clone(), &c);
+        assert!(reason_of(&a, &c).is_some(), "{a:?}");
+    }
+}

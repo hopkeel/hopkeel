@@ -164,7 +164,7 @@ it("overview_says_what_isnt_shared_with_this_device_yet", async () => {
   render(<VaultTab />);
   expect(
     await screen.findByText(
-      "3 saved passwords and keys aren't shared with laptop yet. An admin's Hopkeel shares them automatically the next time it's online.",
+      "3 saved passwords and keys aren't shared with laptop yet. An admin's Hopkeel can share them.",
     ),
   ).toBeInTheDocument();
 });
