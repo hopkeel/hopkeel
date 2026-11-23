@@ -3334,10 +3334,17 @@ pub(crate) mod tests {
     }
 
     fn git_out(dir: &str, args: &[&str]) -> String {
+        // A fixed identity: `commit-tree` needs one, and CI runners have no git config.
         let out = std::process::Command::new("git")
             .arg("--git-dir")
             .arg(dir)
             .args(args)
+            .envs([
+                ("GIT_AUTHOR_NAME", "test"),
+                ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+                ("GIT_COMMITTER_NAME", "test"),
+                ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+            ])
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
