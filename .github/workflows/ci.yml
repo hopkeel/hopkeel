@@ -107,7 +107,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: No internal paths are tracked
         run: |
-          tracked=$(git ls-files -- .claude CLAUDE.md docs/programmes docs/superpowers docs/strategy .superpowers .internal .playwright-mcp)
+          tracked=$(git ls-files -- .claude CLAUDE.md docs/programmes docs/superpowers docs/strategy docs/deferred-work.md .superpowers .internal .playwright-mcp)
           if [ -n "$tracked" ]; then
             echo "::error::Internal paths are tracked; remove them (they belong in hopkeel-internal):"
             echo "$tracked"
