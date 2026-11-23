@@ -5511,6 +5511,115 @@ mod team {
         assert!(hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err());
     }
 
+    /// Round 2 hardening: the walk-back skips only an admin's automatic re-seal. A member's change
+    /// that merely carries that summary (a v1-era re-seal of Db to Ana, which peers took) is still
+    /// where the value was written: Priya's next pass keeps it as sealed, Ana keeps reading it.
+    pub fn a_members_change_with_the_auto_share_summary_is_not_skipped(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        let g = |who: &Dev, area: &str, level: Level| Grant {
+            person: who.ks.person(),
+            area: area.into(),
+            level,
+        };
+        priya
+            .vault
+            .put_access(&[
+                g(&marco.dev, "prod/", Level::Editor),
+                g(&marco.dev, "staging/", Level::Editor),
+                g(&ana, "staging/", Level::Viewer),
+            ])
+            .unwrap();
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &to_me(&priya))
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        signed_change(
+            &priya,
+            ".hopkeel/rules.toml",
+            b"admin_only_secrets = true\n",
+            "vault: rules (v1)",
+        );
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        // Marco moves Db to staging/ and, under v1, re-seals its value to Ana as well, signing
+        // the change with the automatic re-seal's summary.
+        let db = marco.host("Db");
+        let from = marco
+            .vault
+            .hosts()
+            .find(|(_, h)| h.id == db.id)
+            .map(|(f, _)| f.clone())
+            .unwrap();
+        let old_rel = format!("hosts/{}/{}.toml", from.segments().join("/"), db.slug);
+        let bytes = std::fs::read(marco.root.join(&old_rel)).unwrap();
+        let to = [
+            priya.dev.ks.device_recipient(),
+            priya.dev.ks.recovery_recipient(),
+            marco.dev.ks.device_recipient(),
+            marco.dev.ks.recovery_recipient(),
+            ana.ks.device_recipient(),
+            ana.ks.recovery_recipient(),
+        ];
+        let blob =
+            hopkeel_core::crypto::secrets::seal(&secrecy::SecretSlice::from(b"pw".to_vec()), &to)
+                .unwrap();
+        signed_files(
+            &marco,
+            &[
+                (&old_rel, None),
+                (&format!("hosts/staging/{}.toml", db.slug), Some(bytes)),
+                (&format!("secrets/{id}.age"), Some(blob)),
+            ],
+            "secrets: share with new devices (1)",
+        );
+        assert_eq!(
+            marco
+                .remote
+                .push(marco.vault.store().unwrap(), &marco.head(), None)
+                .unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        // Marco then adds a device: Priya's pass shares the value with it and keeps Ana.
+        let phone = dev("marco-phone");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: phone.ks.device(),
+            name: phone.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: phone.ks.age_recipient().to_string(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+        };
+        let _ = marco.sync();
+        marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert!(marco.sync().pushed > 0);
+        let o = priya.sync();
+        assert_eq!(o.resealed.len(), 1, "{o:?}");
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        let opens = |who: &Dev| {
+            hopkeel_core::crypto::secrets::open(&blob, who.ks.device_identity()).is_ok()
+        };
+        assert!(opens(&phone));
+        assert!(
+            opens(&ana),
+            "the member's change was skipped as an automatic re-seal"
+        );
+    }
+
     /// Test gap: under the rule a member's device re-seals nothing when another member's new
     /// device arrives (only an admin's device does).
     pub fn a_member_device_ignores_another_members_new_device(
@@ -5872,6 +5981,10 @@ scenario!(
 scenario!(
     admins_auto_reseal_never_follows_a_members_reader_move,
     admins_auto_reseal_never_follows_a_members_reader_move_on_gitea
+);
+scenario!(
+    a_members_change_with_the_auto_share_summary_is_not_skipped,
+    a_members_change_with_the_auto_share_summary_is_not_skipped_on_gitea
 );
 scenario!(
     a_member_device_ignores_another_members_new_device,

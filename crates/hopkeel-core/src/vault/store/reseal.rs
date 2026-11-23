@@ -57,11 +57,38 @@ struct Planned {
 /// next pass walks back past it to the change that really wrote the value (round 2 I-2).
 const AUTO_SHARE: &str = "secrets: share with new devices";
 
-/// Whether change `c` is an automatic keys-only re-seal (by its signed summary).
+/// Whether change `c` is an automatic keys-only re-seal: its signed summary says so and its signer
+/// is an admin, judged as the verifier judges a signer (the manifest's person and device under the
+/// policy at its parent, that device's key the only one holding it, the signature checked). A
+/// member's change carrying the summary is never skipped.
 fn auto_share(repo: &dyn crate::store::VaultStore, c: &ChangeId) -> Result<bool> {
-    Ok(crate::change::extract(&repo.message(c)?)
-        .and_then(std::result::Result::ok)
-        .is_some_and(|s| s.manifest.summary.starts_with(AUTO_SHARE)))
+    let Some(Ok(s)) = crate::change::extract(&repo.message(c)?) else {
+        return Ok(false);
+    };
+    if !s.manifest.summary.starts_with(AUTO_SHARE) {
+        return Ok(false);
+    }
+    let parents = repo.parents(c)?;
+    let [parent] = parents.as_slice() else {
+        return Ok(false);
+    };
+    let policy = crate::sync::policy_at(repo, parent)?;
+    let Some(member) = policy
+        .member(s.manifest.person)
+        .filter(|m| m.role == Role::Admin)
+    else {
+        return Ok(false);
+    };
+    let Some(device) = member.devices.iter().find(|d| d.id == s.manifest.device) else {
+        return Ok(false);
+    };
+    let Ok(key) = ssh_key::PublicKey::from_openssh(&device.ssh) else {
+        return Ok(false);
+    };
+    let sole = policy
+        .device_by_key(&key)
+        .is_some_and(|(m, d)| (m.id, d.id) == (member.id, device.id));
+    Ok(sole && s.verify_signature(&key).is_ok())
 }
 
 /// Every device and recovery key (canonical) that a members file gained or lost in `applied`.
