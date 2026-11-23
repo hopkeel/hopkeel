@@ -1075,6 +1075,57 @@ mod team {
         .unwrap();
     }
 
+    /// `p` writes (or with None removes) several files as one signed change made by hand.
+    pub fn signed_files(p: &Peer, files: &[(&str, Option<Vec<u8>>)], summary: &str) {
+        let repo = git2::Repository::open(&p.root).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let mut idx = repo.index().unwrap();
+        let mut hashes = vec![];
+        for (rel, bytes) in files {
+            let abs = p.root.join(rel);
+            match bytes {
+                Some(b) => {
+                    std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+                    std::fs::write(&abs, b).unwrap();
+                    idx.add_path(Path::new(rel)).unwrap();
+                }
+                None => {
+                    std::fs::remove_file(&abs).unwrap();
+                    idx.remove_path(Path::new(rel)).unwrap();
+                }
+            }
+            hashes.push(FileHash {
+                path: (*rel).into(),
+                sha256: bytes.as_deref().map(hex),
+            });
+        }
+        idx.write().unwrap();
+        let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+        let m = Manifest {
+            format: 1,
+            kind: Kind::Change,
+            vault: p.vault.id(),
+            person: p.dev.ks.person(),
+            device: p.dev.ks.device(),
+            time: 1,
+            summary: summary.into(),
+            parents: vec![head.id().to_string()],
+            files: hashes,
+            endorses: None,
+        };
+        let s = Signed::sign(m, &*p.dev.ks).unwrap();
+        let sig = git2::Signature::now("t", "t@localhost").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            &embed(summary, &s),
+            &tree,
+            &[&head],
+        )
+        .unwrap();
+    }
+
     fn hex(b: &[u8]) -> String {
         Sha256::digest(b)
             .iter()
@@ -5274,6 +5325,133 @@ mod team {
         assert_eq!(secrecy::ExposeSecret::expose_secret(&plain), b"pw");
     }
 
+    /// Review I1(b): under the rule an admin's automatic re-seal follows only device and recovery
+    /// keys a members file changed, never a member's move of who reads a value. Marco (editing
+    /// prod/ and staging/) moves Db, holding a sealed variable, to staging/ (Ana reads it) and
+    /// renames his own device in the same change; under a v1 rule peers take it, but Priya's
+    /// device seals nothing to Ana.
+    pub fn admins_auto_reseal_never_follows_a_members_reader_move(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        let g = |who: &Dev, area: &str, level: Level| Grant {
+            person: who.ks.person(),
+            area: area.into(),
+            level,
+        };
+        priya
+            .vault
+            .put_access(&[
+                g(&marco.dev, "prod/", Level::Editor),
+                g(&marco.dev, "staging/", Level::Editor),
+                g(&ana, "staging/", Level::Viewer),
+            ])
+            .unwrap();
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &to_me(&priya))
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        signed_change(
+            &priya,
+            ".hopkeel/rules.toml",
+            b"admin_only_secrets = true\n",
+            "vault: rules (v1)",
+        );
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        let db = marco.host("Db");
+        let from = marco
+            .vault
+            .hosts()
+            .find(|(_, h)| h.id == db.id)
+            .map(|(f, _)| f.clone())
+            .unwrap();
+        let old_rel = format!("hosts/{}/{}.toml", from.segments().join("/"), db.slug);
+        let bytes = std::fs::read(marco.root.join(&old_rel)).unwrap();
+        let mut me = marco
+            .vault
+            .policy()
+            .member(marco.dev.ks.person())
+            .unwrap()
+            .clone();
+        me.devices[0].name = "marco-renamed".into();
+        let me_rel = format!(".hopkeel/members/{}.toml", me.slug);
+        signed_files(
+            &marco,
+            &[
+                (&old_rel, None),
+                (&format!("hosts/staging/{}.toml", db.slug), Some(bytes)),
+                (&me_rel, Some(me.to_toml().unwrap().into_bytes())),
+            ],
+            "move db, rename device",
+        );
+        // Sent as is (Marco's own app would refuse to re-seal it).
+        assert_eq!(
+            marco
+                .remote
+                .push(marco.vault.store().unwrap(), &marco.head(), None)
+                .unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(o.resealed.is_empty(), "{o:?}");
+        let blob = std::fs::read(priya.root.join(format!("secrets/{id}.age"))).unwrap();
+        assert!(hopkeel_core::crypto::secrets::open(&blob, ana.ks.device_identity()).is_err());
+    }
+
+    /// Test gap: under the rule a member's device re-seals nothing when another member's new
+    /// device arrives (only an admin's device does).
+    pub fn a_member_device_ignores_another_members_new_device(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.vault.put_admin_only_secrets(true).unwrap();
+        let readers = [
+            priya.dev.ks.device_recipient(),
+            marco.dev.ks.device_recipient(),
+        ];
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &readers)
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        // Priya adds a second device of her own; Marco's round applies it.
+        let tablet = dev("priya-tablet");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: tablet.ks.device(),
+            name: tablet.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: tablet.ks.age_recipient().to_string(),
+            ssh: tablet.ks.public_key().to_openssh().unwrap(),
+        };
+        let _ = priya.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert!(priya.send().pushed > 0);
+        let o = marco.sync();
+        assert!(o.resealed.is_empty(), "{o:?}");
+        assert_eq!(o.pushed, 0, "{o:?}");
+    }
+
     /// The first-secret confirm names who the secret is sealed for, as the team's verified
     /// policy names them: the admins, plus a host folder's readers ("you" is left out).
     pub fn first_secret_confirm_names_from_teamview(w: Where, rt: tokio::runtime::Handle) {
@@ -5591,6 +5769,14 @@ scenario!(
 scenario!(
     a_members_value_change_is_refused_by_a_peer,
     a_members_value_change_is_refused_by_a_peer_on_gitea
+);
+scenario!(
+    admins_auto_reseal_never_follows_a_members_reader_move,
+    admins_auto_reseal_never_follows_a_members_reader_move_on_gitea
+);
+scenario!(
+    a_member_device_ignores_another_members_new_device,
+    a_member_device_ignores_another_members_new_device_on_gitea
 );
 scenario!(
     a_members_new_device_gets_its_keys_from_an_admin,

@@ -2430,6 +2430,9 @@ fn a_revoked_device_cannot_change_the_recovery() {
 // ---- Admin-only rule covers every credential (owner 2026-11-22) ----
 
 const RULES: &str = ".hopkeel/rules.toml";
+/// The admin-only rule as R2 wrote it (v1: only adding is admins only) and as strict (v2).
+const RULES_V1: &[u8] = b"admin_only_secrets = true\n";
+const RULES_V2: &[u8] = b"admin_only_secrets = true\nversion = 2\n";
 
 /// `value` sealed to each person's device.
 fn sealed(value: &str, to: &[&Person]) -> Vec<u8> {
@@ -2444,7 +2447,7 @@ fn with_secret(w: &W, rule: bool) -> (ChangeId, String) {
     let path = format!("secrets/{}.age", EntityId::new());
     let mut changes = vec![(path.as_str(), Some(sealed("pw", &[&w.admin, &w.prod])))];
     if rule {
-        changes.push((RULES, Some(b"admin_only_secrets = true\n".to_vec())));
+        changes.push((RULES, Some(RULES_V2.to_vec())));
     }
     let c = w.change(&w.admin, &w.team, &changes);
     (c, path)
@@ -2527,7 +2530,7 @@ fn verifier_refuses_member_dropping_or_repointing_a_sealed_reference() {
         &w.admin,
         &w.team,
         &[
-            (RULES, Some(b"admin_only_secrets = true\n".to_vec())),
+            (RULES, Some(RULES_V2.to_vec())),
             (&p1, Some(sealed("pw", &[&w.admin, &w.prod]))),
             (&p2, Some(sealed("other", &[&w.admin, &w.prod]))),
             (WEB, Some(with_sealed_var(&web, Some(s1)))),
@@ -2556,4 +2559,462 @@ fn verifier_refuses_member_dropping_or_repointing_a_sealed_reference() {
     );
     let a = w.adv(&mut w.trust.clone(), &moved);
     assert_eq!(a.verified, vec![base, kept, moved], "{a:?}");
+}
+
+// ---- Admin-only review round ----
+
+/// Prod edits prod/ and staging/; staging reads (edits) staging/ only.
+fn prod_edits_both(w: &W, at: &ChangeId) -> ChangeId {
+    w.change(
+        &w.admin,
+        at,
+        &[(
+            ACCESS,
+            Some(access(&[
+                (&w.prod, "prod/"),
+                (&w.prod, "staging/"),
+                (&w.staging, "staging/"),
+            ])),
+        )],
+    )
+}
+
+fn toml_of<T: serde::Serialize>(t: &T) -> Vec<u8> {
+    toml::to_string(t).unwrap().into_bytes()
+}
+
+fn parse_host(b: &[u8]) -> Host {
+    toml::from_str(std::str::from_utf8(b).unwrap()).unwrap()
+}
+
+fn identity(id: EntityId, auth: AuthMethod, totp: Option<EntityId>) -> Identity {
+    Identity {
+        id,
+        slug: String::new(),
+        label: "db".into(),
+        username: "root".into(),
+        auth,
+        totp: totp.map(|secret| {
+            toml::from_str::<TotpConfig>(&format!(
+                "secret = \"{secret}\"\ndigits = 6\nperiod = 30\nalgorithm = \"sha1\""
+            ))
+            .unwrap()
+        }),
+    }
+}
+
+/// I3: a v1 rule (as R2 wrote it) keeps its add-only meaning when history is judged, so a
+/// member's value change made under it walks clean; once an admin writes v2, strict applies from
+/// that change on.
+#[test]
+fn v1_rule_keeps_add_only_meaning_and_v2_applies_from_its_change() {
+    let w = W::new();
+    let path = format!("secrets/{}.age", EntityId::new());
+    let base = w.change(
+        &w.admin,
+        &w.team,
+        &[
+            (RULES, Some(RULES_V1.to_vec())),
+            (&path, Some(sealed("pw", &[&w.admin, &w.prod]))),
+        ],
+    );
+    let changed = w.change(
+        &w.prod,
+        &base,
+        &[(&path, Some(sealed("other", &[&w.admin, &w.prod])))],
+    );
+    let up = w.change(&w.admin, &changed, &[(RULES, Some(RULES_V2.to_vec()))]);
+    let again = w.change(
+        &w.prod,
+        &up,
+        &[(&path, Some(sealed("third", &[&w.admin, &w.prod])))],
+    );
+    let a = w.adv(&mut w.trust.clone(), &again);
+    assert_eq!(a.verified, vec![base, changed, up], "{a:?}");
+    assert_eq!(reason_of(&a, &again), Some(outside("Prod", &path)), "{a:?}");
+}
+
+/// I1: under v2 a member may not change who reads a sealed value: moving a host holding one to a
+/// folder with other readers, swapping folder settings, or pointing a host at an identity whose
+/// password others would then read.
+#[test]
+fn verifier_refuses_member_moving_who_reads_a_secret() {
+    let w = W::new();
+    let s = EntityId::new();
+    let sp = format!("secrets/{s}.age");
+    let both = prod_edits_both(&w, &w.team);
+    let web = w.read(&w.team, WEB).unwrap();
+    let base = w.change(
+        &w.admin,
+        &both,
+        &[
+            (RULES, Some(RULES_V2.to_vec())),
+            (&sp, Some(sealed("pw", &[&w.admin, &w.prod]))),
+            (WEB, Some(with_sealed_var(&web, Some(s)))),
+        ],
+    );
+    let moved = w.change(
+        &w.prod,
+        &base,
+        &[(WEB, None), ("hosts/staging/web.toml", w.read(&base, WEB))],
+    );
+    let a = w.adv(&mut w.trust.clone(), &moved);
+    assert!(
+        reason_of(&a, &moved).is_some(),
+        "the move widens who reads it: {a:?}"
+    );
+
+    // Folder settings holding it, swapped with a staging folder's.
+    let prod_set = "hosts/prod/_folder.toml";
+    let stg_set = "hosts/staging/_folder.toml";
+    let fs = FolderSettings {
+        env: Some(BTreeMap::from([(
+            "K".to_string(),
+            EnvValue::Sealed { sealed: s },
+        )])),
+        ..FolderSettings::default()
+    };
+    let plain = toml_of(&FolderSettings::default());
+    let set = w.change(
+        &w.admin,
+        &base,
+        &[
+            (WEB, Some(web.clone())),
+            (prod_set, Some(toml_of(&fs))),
+            (stg_set, Some(plain.clone())),
+        ],
+    );
+    let swapped = w.change(
+        &w.prod,
+        &set,
+        &[(prod_set, Some(plain)), (stg_set, Some(toml_of(&fs)))],
+    );
+    let a = w.adv(&mut w.trust.clone(), &swapped);
+    assert!(
+        reason_of(&a, &swapped).is_some(),
+        "the swap widens who reads it: {a:?}"
+    );
+
+    // An identity with a password, used by WEB; APP (staging) starts using it.
+    let i = EntityId::new();
+    let ident = w.change(
+        &w.admin,
+        &base,
+        &[
+            (
+                "identities/db.toml",
+                Some(toml_of(&identity(
+                    i,
+                    AuthMethod::Password { secret: s },
+                    None,
+                ))),
+            ),
+            (
+                WEB,
+                Some({
+                    let mut h = parse_host(&web);
+                    h.identity = Some(i);
+                    toml_of(&h)
+                }),
+            ),
+        ],
+    );
+    let app = w.read(&ident, APP).unwrap();
+    let mut h = parse_host(&app);
+    h.identity = Some(i);
+    let pointed = w.change(&w.prod, &ident, &[(APP, Some(toml_of(&h)))]);
+    let a = w.adv(&mut w.trust.clone(), &pointed);
+    assert!(
+        reason_of(&a, &pointed).is_some(),
+        "APP's readers now read the password: {a:?}"
+    );
+}
+
+/// I2: an id another file carries can't hide a dropped or re-pointed sealed value.
+#[test]
+fn verifier_refuses_sealed_refs_hidden_by_a_shared_id() {
+    let w = W::new();
+    let s = EntityId::new();
+    let sp = format!("secrets/{s}.age");
+    let both = prod_edits_both(&w, &w.team);
+    let i = EntityId::new();
+    let web = w.read(&w.team, WEB).unwrap();
+    let mut wh = parse_host(&web);
+    wh.identity = Some(i);
+    let base = w.change(
+        &w.admin,
+        &both,
+        &[
+            (RULES, Some(RULES_V2.to_vec())),
+            (&sp, Some(sealed("pw", &[&w.admin, &w.prod, &w.staging]))),
+            (
+                "identities/db.toml",
+                Some(toml_of(&identity(
+                    i,
+                    AuthMethod::Password { secret: s },
+                    None,
+                ))),
+            ),
+            (WEB, Some(toml_of(&wh))),
+        ],
+    );
+    // A: a host carrying the identity's id names the password; the identity drops it.
+    let mut twin = parse_host(&host("twin", "twin.example.com", None));
+    twin.id = i;
+    twin.env.insert("K".into(), EnvValue::Sealed { sealed: s });
+    let a_change = w.change(
+        &w.prod,
+        &base,
+        &[
+            ("hosts/staging/twin.toml", Some(toml_of(&twin))),
+            (
+                "identities/db.toml",
+                Some(toml_of(&identity(i, AuthMethod::Agent, None))),
+            ),
+        ],
+    );
+    let a = w.adv(&mut w.trust.clone(), &a_change);
+    assert!(reason_of(&a, &a_change).is_some(), "scenario A: {a:?}");
+    // B: a second host file with WEB's id names the value; WEB drops it.
+    let mut web_s = wh.clone();
+    web_s.env.insert("K".into(), EnvValue::Sealed { sealed: s });
+    let with_var = w.change(&w.admin, &base, &[(WEB, Some(toml_of(&web_s)))]);
+    let dup = web_s.clone();
+    let b_change = w.change(
+        &w.prod,
+        &with_var,
+        &[
+            ("hosts/prod/aaa.toml", Some(toml_of(&dup))),
+            (WEB, Some(toml_of(&wh))),
+        ],
+    );
+    let a = w.adv(&mut w.trust.clone(), &b_change);
+    assert!(reason_of(&a, &b_change).is_some(), "scenario B: {a:?}");
+}
+
+/// M1: a sealed value moved to another role in the same entity (password to one-time-code key,
+/// private key to passphrase, proxy password to a variable) is a change too.
+#[test]
+fn verifier_refuses_member_role_swaps() {
+    let w = W::new();
+    let (s1, s2) = (EntityId::new(), EntityId::new());
+    let i = EntityId::new();
+    let web = w.read(&w.team, WEB).unwrap();
+    let mut wh = parse_host(&web);
+    wh.identity = Some(i);
+    wh.proxy = Some(Proxy {
+        kind: ProxyKind::Socks5,
+        host: "px".into(),
+        port: 1080,
+        username: Some("u".into()),
+        password: Some(s2),
+    });
+    let base = w.change(
+        &w.admin,
+        &w.team,
+        &[
+            (RULES, Some(RULES_V2.to_vec())),
+            (
+                &format!("secrets/{s1}.age"),
+                Some(sealed("a", &[&w.admin, &w.prod])),
+            ),
+            (
+                &format!("secrets/{s2}.age"),
+                Some(sealed("b", &[&w.admin, &w.prod])),
+            ),
+            (
+                "identities/db.toml",
+                Some(toml_of(&identity(
+                    i,
+                    AuthMethod::Password { secret: s1 },
+                    None,
+                ))),
+            ),
+            (WEB, Some(toml_of(&wh))),
+        ],
+    );
+    // Identity: the password becomes the one-time-code key.
+    let id_swap = w.change(
+        &w.prod,
+        &base,
+        &[(
+            "identities/db.toml",
+            Some(toml_of(&identity(i, AuthMethod::Agent, Some(s1)))),
+        )],
+    );
+    // Host: the proxy password becomes a sealed variable.
+    let mut hs = wh.clone();
+    hs.proxy.as_mut().unwrap().password = None;
+    hs.env.insert("K".into(), EnvValue::Sealed { sealed: s2 });
+    let host_swap = w.change(&w.prod, &base, &[(WEB, Some(toml_of(&hs)))]);
+    // Host: the proxy password also named by a variable (the same id twice).
+    let mut twice = wh.clone();
+    twice
+        .env
+        .insert("K".into(), EnvValue::Sealed { sealed: s2 });
+    let host_twice = w.change(&w.prod, &base, &[(WEB, Some(toml_of(&twice)))]);
+    for c in [&id_swap, &host_swap, &host_twice] {
+        let a = w.adv(&mut w.trust.clone(), c);
+        assert!(reason_of(&a, c).is_some(), "{a:?}");
+    }
+}
+
+/// Test gap: identities, keys and folder settings under the rule: a member drops a key's
+/// passphrase, an identity's password, a folder's sealed variable.
+#[test]
+fn verifier_refuses_member_drops_in_identities_keys_and_folder_settings() {
+    let w = W::new();
+    let (s1, s2, s3) = (EntityId::new(), EntityId::new(), EntityId::new());
+    let (i, k) = (EntityId::new(), EntityId::new());
+    let key = SshKey {
+        id: k,
+        slug: String::new(),
+        label: "deploy".into(),
+        key_type: "ssh-ed25519".into(),
+        public_key:
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDOkeyDOkeyDOkeyDOkeyDOkeyDOkeyDOkeyDOkey me"
+                .into(),
+        comment: "me".into(),
+        created: "2026-11-22".into(),
+        secret: s1,
+        passphrase: Some(s2),
+        encrypted: true,
+    };
+    let web = w.read(&w.team, WEB).unwrap();
+    let mut wh = parse_host(&web);
+    wh.identity = Some(i);
+    let fs = FolderSettings {
+        env: Some(BTreeMap::from([(
+            "K".to_string(),
+            EnvValue::Sealed { sealed: s3 },
+        )])),
+        ..FolderSettings::default()
+    };
+    let base = w.change(
+        &w.admin,
+        &w.team,
+        &[
+            (RULES, Some(RULES_V2.to_vec())),
+            (
+                &format!("secrets/{s1}.age"),
+                Some(sealed("a", &[&w.admin, &w.prod])),
+            ),
+            (
+                &format!("secrets/{s2}.age"),
+                Some(sealed("b", &[&w.admin, &w.prod])),
+            ),
+            (
+                &format!("secrets/{s3}.age"),
+                Some(sealed("c", &[&w.admin, &w.prod])),
+            ),
+            ("keys/deploy.toml", Some(toml_of(&key))),
+            (
+                "identities/db.toml",
+                Some(toml_of(&identity(i, AuthMethod::Key { key: k }, None))),
+            ),
+            (WEB, Some(toml_of(&wh))),
+            ("hosts/prod/_folder.toml", Some(toml_of(&fs))),
+        ],
+    );
+    let no_pass = SshKey {
+        passphrase: None,
+        encrypted: false,
+        ..key.clone()
+    };
+    let swapped_key = SshKey {
+        secret: s2,
+        passphrase: Some(s1),
+        ..key.clone()
+    };
+    let c1 = w.change(
+        &w.prod,
+        &base,
+        &[("keys/deploy.toml", Some(toml_of(&no_pass)))],
+    );
+    let c2 = w.change(
+        &w.prod,
+        &base,
+        &[("keys/deploy.toml", Some(toml_of(&swapped_key)))],
+    );
+    let c3 = w.change(
+        &w.prod,
+        &base,
+        &[(
+            "hosts/prod/_folder.toml",
+            Some(toml_of(&FolderSettings::default())),
+        )],
+    );
+    for c in [&c1, &c2, &c3] {
+        let a = w.adv(&mut w.trust.clone(), c);
+        assert!(reason_of(&a, c).is_some(), "{a:?}");
+    }
+}
+
+/// Test gap: the rule turned on while a member's change touching a secret is unsent: merged in,
+/// the member's side is judged under the rule the other side brings.
+#[test]
+fn rule_turned_on_meanwhile_refuses_the_members_unsent_secret_change() {
+    let w = W::new();
+    let path = format!("secrets/{}.age", EntityId::new());
+    let base = w.change(
+        &w.admin,
+        &w.team,
+        &[(&path, Some(sealed("pw", &[&w.admin, &w.prod])))],
+    );
+    let theirs = w.change(
+        &w.prod,
+        &base,
+        &[(&path, Some(sealed("other", &[&w.admin, &w.prod])))],
+    );
+    let rule = w.change(&w.admin, &base, &[(RULES, Some(RULES_V2.to_vec()))]);
+    let m = w.merge(&w.admin, &rule, &theirs, &[(&path, w.read(&theirs, &path))]);
+    let a = w.adv(&mut w.trust.clone(), &m);
+    assert_ne!(a.new_head.as_ref(), Some(&m), "{a:?}");
+    assert!(!a.verified.contains(&m), "{a:?}");
+}
+
+/// M4: a device age key must not be anyone else's device or recovery key, nor a key removed
+/// earlier in history.
+#[test]
+fn own_device_age_key_must_be_unique_and_never_a_removed_one() {
+    let w = W::new();
+    let path = member_path(&w.prod);
+    let add = |at: &ChangeId, age: String| {
+        let phone = person("Prod", "prod-phone");
+        let bytes = prod_edited(&w, |m| {
+            m.devices.push(Device {
+                id: phone.ks.device(),
+                name: "phone".into(),
+                age,
+                ssh: phone.ks.public_key().to_openssh().unwrap(),
+                added: 2,
+                added_by: None,
+            })
+        });
+        w.change(&w.prod, at, &[(&path, Some(bytes))])
+    };
+    // Staging's device key, and the admin's recovery key.
+    let c1 = add(&w.team, w.staging.ks.age_recipient().to_string());
+    let c2 = add(&w.team, w.admin.ks.recovery_recipient().to_string());
+    for c in [&c1, &c2] {
+        let a = w.adv(&mut w.trust.clone(), c);
+        assert!(reason_of(&a, c).is_some(), "{a:?}");
+    }
+    // A key an admin removed from staging earlier in history.
+    let gone = w.staging.ks.age_recipient().to_string();
+    let mut sm: Member =
+        toml::from_str(std::str::from_utf8(&member_toml(&w.staging, Role::Member)).unwrap())
+            .unwrap();
+    sm.devices.clear();
+    let removed = w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            &member_path(&w.staging),
+            Some(sm.to_toml().unwrap().into_bytes()),
+        )],
+    );
+    let c3 = add(&removed, gone);
+    let a = w.adv(&mut w.trust.clone(), &c3);
+    assert!(reason_of(&a, &c3).is_some(), "{a:?}");
 }

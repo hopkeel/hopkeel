@@ -49,9 +49,7 @@ pub struct HostSummary {
     /// How many waiting changes touch it (the route card's "1 unverified change waiting").
     pub unverified_waiting: u32,
     /// The host holds a sealed value of its own (one-time-code key, proxy password, sealed
-    /// variable): deleting it removes one, which the admin-only rule keeps from members. Always
-    /// sent; optional in the bindings only so lists built without it (tests) stay valid.
-    #[specta(optional)]
+    /// variable): deleting it removes one, which the admin-only rule keeps from members.
     pub holds_secrets: bool,
 }
 

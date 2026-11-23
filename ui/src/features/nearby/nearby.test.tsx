@@ -74,6 +74,8 @@ const team: VaultSummaryDto = {
   ready_to_send: 0,
   admin_only_secrets: false,
   helper_sign_in: false,
+  secret_folders: [],
+  admin_only_outdated: false,
 };
 
 /** The backend says `change` as `session`'s. */

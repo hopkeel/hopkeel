@@ -180,6 +180,11 @@ export function useSecretBlock(id: string | null | undefined): string | null {
   return useHosts((s) => secretBlock(s.vaults, id));
 }
 
+/** A host whose own credentials, or its identity's (a key or password), are sealed: moving it, or reaching it from
+ * another host, changes who reads them (conservative: the UI doesn't know the readers). */
+export const carriesSecrets = (h: Pick<HostSummary, "holds_secrets" | "auth">) =>
+  h.holds_secrets || h.auth === "key" || h.auth === "password";
+
 /** Why deleting `hosts` is held back: one holds a key or password that deleting it would remove. */
 export function deleteBlock(vaults: readonly VaultSummaryDto[], hosts: readonly HostSummary[]): string | null {
   for (const h of hosts) {

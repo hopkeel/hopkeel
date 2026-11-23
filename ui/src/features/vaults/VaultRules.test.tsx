@@ -53,6 +53,8 @@ const vault = (over: Partial<VaultSummaryDto> = {}) =>
     ready_to_send: 0,
     admin_only_secrets: false,
     helper_sign_in: false,
+    secret_folders: [],
+    admin_only_outdated: false,
     ...over,
   }) satisfies VaultSummaryDto;
 
@@ -79,6 +81,16 @@ it("colour_and_sending_rules_admin_view", async () => {
   const admin = screen.getByRole("switch", { name: "Only admins can add, change or remove keys and passwords" });
   expect(admin).toBeEnabled();
   await userEvent.click(admin);
+  expect(commands.setAdminOnlySecrets).toHaveBeenCalledWith("t1", true);
+});
+
+it("admin_sees_an_update_for_a_v1_rule_and_one_click_writes_the_strict_form", async () => {
+  vi.mocked(commands.vaultSettings).mockResolvedValue(settings());
+  render(<VaultSettings vault={vault({ admin_only_secrets: true, admin_only_outdated: true })} />);
+  const up = await screen.findByRole("button", {
+    name: "Update this rule to cover changing and removing credentials too",
+  });
+  await userEvent.click(up);
   expect(commands.setAdminOnlySecrets).toHaveBeenCalledWith("t1", true);
 });
 

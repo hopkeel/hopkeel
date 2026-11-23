@@ -69,6 +69,8 @@ const vault: VaultSummaryDto = {
   ready_to_send: 0,
   admin_only_secrets: false,
   helper_sign_in: false,
+  secret_folders: [],
+  admin_only_outdated: false,
 };
 const row = (over: Partial<MemberRowDto>): MemberRowDto => ({
   id: "p",

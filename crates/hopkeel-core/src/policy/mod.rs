@@ -67,3 +67,28 @@ pub(crate) fn canon_age(s: &str) -> String {
         .parse::<age::x25519::Recipient>()
         .map_or_else(|_| s.to_owned(), |r| r.to_string())
 }
+
+/// Every device age key any members file listed in the history up to `at` (canonical form): a
+/// key once used in the vault is never taken again by a new device (review M4).
+// shortcut: reads every change that touched a members file; cache per vault if histories grow long.
+pub fn ages_in_history(
+    store: &dyn VaultStore,
+    at: &ChangeId,
+) -> Result<std::collections::HashSet<String>> {
+    let mut out = std::collections::HashSet::new();
+    for c in store.range(None, at)? {
+        let parent = store.parents(&c)?.into_iter().next();
+        for path in store.changed_paths(parent.as_ref(), &c)? {
+            if !path.starts_with(&format!("{MEMBERS_DIR}/")) {
+                continue;
+            }
+            let Some(bytes) = store.read_at(&c, &path)? else {
+                continue;
+            };
+            if let Ok(m) = Member::parse(&bytes) {
+                out.extend(m.devices.iter().map(|d| canon_age(&d.age)));
+            }
+        }
+    }
+    Ok(out)
+}

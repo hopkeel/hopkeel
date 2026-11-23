@@ -2728,6 +2728,171 @@ fn member_pairs_a_device_without_resealing_under_the_rule() {
     assert_verifies(&v, &t.priya.ks);
 }
 
+// ---- Admin-only review round ----
+
+/// `admin_only_team` plus, by Priya: a key "deploy" with a passphrase, used by identity "ops"
+/// (on Gw), and prod/'s settings with a sealed variable. Returns Marco's vault, Gw, the key.
+fn admin_only_team_more(t: &mut Team) -> (Vault, Host, SshKey) {
+    let to = [
+        t.priya.ks.device_recipient(),
+        t.priya.ks.recovery_recipient(),
+    ];
+    let (mut v, gw) = admin_only_team(t, false);
+    drop(v);
+    let key =
+        t.v.batch(
+            |_| "more".into(),
+            |v| {
+                let (ks, _) = v.put_secret(SecretString::from("PRIVATE"), &to)?;
+                let (kp, _) = v.put_secret(SecretString::from("pass"), &to)?;
+                let (env, _) = v.put_secret(SecretString::from("tok"), &to)?;
+                let key = SshKey {
+                    id: EntityId::new(),
+                    slug: String::new(),
+                    label: "deploy".into(),
+                    key_type: "ssh-ed25519".into(),
+                    public_key: format!("{DO_PUB} me@laptop"),
+                    comment: "me@laptop".into(),
+                    created: "2026-11-22".into(),
+                    secret: ks,
+                    passphrase: Some(kp),
+                    encrypted: true,
+                };
+                let i = Identity {
+                    totp: None,
+                    id: EntityId::new(),
+                    slug: String::new(),
+                    label: "ops".into(),
+                    username: "root".into(),
+                    auth: AuthMethod::Key { key: key.id },
+                };
+                let mut g = gw.clone();
+                g.identity = Some(i.id);
+                v.put_key(key.clone())?;
+                v.put_identity(i)?;
+                v.put_host(&folder(&["prod"]), g)?;
+                v.put_folder_settings(
+                    &folder(&["prod"]),
+                    FolderSettings {
+                        env: Some(BTreeMap::from([(
+                            "TOK".to_string(),
+                            EnvValue::Sealed { sealed: env },
+                        )])),
+                        ..Default::default()
+                    },
+                )?;
+                Ok(key)
+            },
+        )
+        .unwrap();
+    let trusted = head(&t.v);
+    v = Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted))
+        .unwrap()
+        .0;
+    let gw = v.hosts().find(|(_, h)| h.id == gw.id).unwrap().1.clone();
+    (v, gw, key)
+}
+
+/// Test gaps and M1 in core: a member deletes a key, drops its passphrase, swaps its secret and
+/// passphrase, drops prod/'s sealed variable, or moves Gw's proxy password into a variable.
+#[test]
+fn member_key_folder_settings_and_role_swaps_refused_in_core() {
+    let mut t = team();
+    let (mut v, gw, key) = admin_only_team_more(&mut t);
+    let (before, files) = (head(&v), tree(t.d.path()));
+    let mut swapped_host = gw.clone();
+    let pw = swapped_host
+        .proxy
+        .as_mut()
+        .unwrap()
+        .password
+        .take()
+        .unwrap();
+    swapped_host
+        .env
+        .insert("K".into(), EnvValue::Sealed { sealed: pw });
+    let errs = [
+        v.delete_key(key.id).unwrap_err(),
+        v.put_key(SshKey {
+            passphrase: None,
+            encrypted: false,
+            ..key.clone()
+        })
+        .unwrap_err(),
+        v.put_key(SshKey {
+            secret: key.passphrase.unwrap(),
+            passphrase: Some(key.secret),
+            ..key.clone()
+        })
+        .unwrap_err(),
+        v.put_folder_settings(&folder(&["prod"]), FolderSettings::default())
+            .unwrap_err(),
+        v.put_host(&folder(&["prod"]), swapped_host).unwrap_err(),
+    ];
+    for e in &errs {
+        assert!(admin_only_words(e), "{e:?}");
+    }
+    assert_eq!((head(&v), tree(t.d.path())), (before, files));
+}
+
+/// M4 in core: a member's own new device may not reuse another person's age key (device or
+/// recovery) or one removed from the vault earlier.
+#[test]
+fn own_device_age_key_must_be_unique_in_core() {
+    let mut t = team();
+    // An earlier device of Ana's, later revoked by an admin.
+    let old = dev("ana-old");
+    let mut ana = member_of(&t.ana.ks, Role::Member);
+    ana.devices
+        .push(member_of(&old.ks, Role::Member).devices.remove(0));
+    t.v.put_members(&ana).unwrap();
+    ana.devices.pop();
+    t.v.put_members(&ana).unwrap();
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (mut v, _) =
+        Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted)).unwrap();
+    for age in [
+        t.ana.ks.age_recipient().to_string(),
+        t.priya.ks.recovery_recipient().to_string(),
+        old.ks.age_recipient().to_string(),
+    ] {
+        let phone = dev("marco-phone");
+        let mut pd = pair_dev(&phone);
+        pd.age = age;
+        let e = v.add_own_device(&pd, &|_, _| {}).unwrap_err();
+        assert!(matches!(e, hopkeel_core::CoreError::Conflict(_)), "{e:?}");
+    }
+    assert_eq!(head(&v), trusted);
+}
+
+/// M6: an ssh_config import that would add a key is all or nothing under the rule: refused
+/// with nothing left behind (the plain host before it isn't kept either).
+#[test]
+fn member_import_adding_a_key_leaves_nothing_behind() {
+    let mut t = team();
+    let (mut v, _) = admin_only_team(&mut t, false);
+    let (before, files) = (head(&v), tree(t.d.path()));
+    let d = TempDir::new().unwrap();
+    let key = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/sshd/keys/id_ed25519"
+    );
+    let cfg = d.path().join("config");
+    std::fs::write(
+        &cfg,
+        format!(
+            "Host plain\n  HostName plain.example.com\nHost keyed\n  HostName k.example.com\n  IdentityFile {key}\n"
+        ),
+    )
+    .unwrap();
+    let e =
+        hopkeel_core::import::ssh_config::import_ssh_config(&cfg, &mut v, &t.marco.ks).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    assert_eq!((head(&v), tree(t.d.path())), (before, files));
+    assert!(!v.hosts().any(|(_, h)| h.label == "plain"));
+}
+
 #[test]
 fn move_into_team_never_skips_reseal_for_folder_readers() {
     let mut t = team();

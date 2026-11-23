@@ -13,6 +13,8 @@ export type FolderActions = {
   onDelete: (path: string[], vault?: string) => void;
   /** Why the folder can't be deleted (the admin-only rule: it holds a key or password), null when it can. */
   deleteBlock?: (path: string[], vault?: string) => string | null;
+  /** Why the folder can't be renamed or moved (it would re-seal what it holds), null when it can. */
+  moveBlock?: (path: string[], vault?: string) => string | null;
 };
 
 /**
@@ -26,7 +28,16 @@ export function treeItems(path: string[], act: FolderActions, clip?: HostClipboa
   return [
     { id: "new", label: "New folder…", onClick: () => act.onNewFolder(path, vault) },
     ...(folder
-      ? [{ id: "rename", label: "Rename", kbd: "F2", keys: "F2", onClick: () => act.onRename(path, vault) }]
+      ? [
+          {
+            id: "rename",
+            label: "Rename",
+            kbd: "F2",
+            keys: "F2",
+            disabled: act.moveBlock?.(path, vault) ?? undefined,
+            onClick: () => act.onRename(path, vault),
+          },
+        ]
       : []),
     ...(clip
       ? clipItems({

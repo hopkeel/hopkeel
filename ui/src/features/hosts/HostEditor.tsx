@@ -2,7 +2,7 @@ import { copyText } from "../../app/clipboard";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, personalVaultId, useHosts, useSecretBlock } from "../../state/hosts";
+import { carriesSecrets, errText, mutate, personalVaultId, useHosts, useSecretBlock } from "../../state/hosts";
 import { hasNewSecrets, useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { reloadFailed, reloadLanded } from "../../state/ui";
 import {
@@ -128,6 +128,12 @@ export function HostEditor({
   useEditorDirty(dirty ? f.label.trim() || "the new host" : null);
   const first = useFirstSecret();
   const secretWhy = useSecretBlock(f?.vault_id);
+  const moveWhyId = useId();
+  const carries = useHosts((s) => {
+    const h = s.hosts.find((x) => x.id === hostId);
+    return !!h && carriesSecrets(h);
+  });
+  const moveWhy = carries ? secretWhy : null;
 
   if (!f)
     return (
@@ -257,6 +263,9 @@ export function HostEditor({
             Folder
             <input
               value={folderText}
+              // Moving a host whose credentials are sealed would re-seal them (the admin-only rule).
+              disabled={!!moveWhy}
+              aria-describedby={moveWhy ? moveWhyId : undefined}
               placeholder="prod/replicas"
               onChange={(e) => setFolderText(e.target.value)}
               onBlur={() => {
@@ -268,6 +277,7 @@ export function HostEditor({
               }}
             />
           </label>
+          <BlockedHint id={moveWhyId} reason={moveWhy} />
           <label>
             Tags
             <input
@@ -297,6 +307,7 @@ export function HostEditor({
           <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
             <IdentitySelect
               vaultId={f.vault_id}
+              secretWhy={secretWhy}
               label="Identity for this host"
               inherited={inhIdRow}
               value={identityChoice(f)}
@@ -311,6 +322,7 @@ export function HostEditor({
           value={f.jump}
           inherited={inhJump}
           exclude={f.id}
+          secretWhy={secretWhy}
           dest={{ label: f.label || "new host", address: `${f.hostname || "address"}:${f.port ?? 22}` }}
           onChange={(jump) => set({ jump })}
         >

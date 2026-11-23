@@ -762,9 +762,17 @@ impl Vault {
                     .flatten(),
             )
         };
+        let history = std::cell::OnceCell::new();
+        let retired = |age: &str| -> Result<bool> {
+            if history.get().is_none() {
+                let _ = history.set(crate::policy::ages_in_history(repo, &head)?);
+            }
+            Ok(history.get().is_some_and(|h| h.contains(age)))
+        };
         for path in changed {
-            if !crate::policy::may_write(&policy, member, device, path, &before, &after, &creator)?
-            {
+            if !crate::policy::may_write(
+                &policy, member, device, path, &before, &after, &creator, &retired,
+            )? {
                 return Ok(Some(path.clone()));
             }
         }
@@ -1390,9 +1398,9 @@ impl Vault {
     }
 
     /// Run `f` with commits deferred, then make one commit of everything it changed, with
-    /// the message `message(&result)` returns. If `f` errors nothing is committed; files it
-    /// already wrote stay in the working tree, uncommitted (not rolled back), like
-    /// `reseal_all`. A nested call joins the outer batch.
+    /// the message `message(&result)` returns. If `f` errors nothing is committed and every file
+    /// it recorded is put back as HEAD has it (an import refused part way leaves nothing behind,
+    /// review M6). A nested call joins the outer batch.
     pub fn batch<T>(
         &mut self,
         message: impl FnOnce(&T) -> String,
@@ -1413,7 +1421,7 @@ impl Vault {
         let out = match res {
             Ok(o) => o,
             Err(e) => {
-                self.sealed.clear();
+                self.undo(&paths);
                 return Err(e);
             }
         };
@@ -1677,13 +1685,23 @@ impl Vault {
         Ok(SecretString::from(s.to_owned()))
     }
 
-    /// [`Vault::may_change_secrets`] for a write that stops naming some of the sealed values `old`
-    /// named (the rest of the file, `new`, kept them or not): dropping one removes it.
-    fn may_drop_secrets(&self, old: Option<Vec<EntityId>>, new: &[EntityId]) -> Result<()> {
-        if old.unwrap_or_default().iter().any(|s| !new.contains(s)) {
+    /// [`Vault::may_change_secrets`] for a write of an entity that named the sealed values `old`
+    /// (None: new) and will name `new`: anything dropped, re-pointed, moved to another role or
+    /// named twice changes a credential (review M1).
+    fn may_drop_secrets(&self, old: Option<SecretRoles>, new: SecretRoles) -> Result<()> {
+        let mut ids: Vec<EntityId> = new.iter().map(|(_, s)| *s).collect();
+        ids.sort();
+        ids.dedup();
+        if old.unwrap_or_default() != new || ids.len() != new.len() {
             self.may_change_secrets()?;
         }
         Ok(())
+    }
+
+    /// Refused (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) when this device's person may not add, change
+    /// or remove a sealed value here: checked before work that would end in one (a key rotation).
+    pub fn check_secrets_writable(&self) -> Result<()> {
+        self.may_change_secrets()
     }
 
     /// Re-seal every `secrets/*.age` to `recipients` as one mutation and one commit.
@@ -1803,7 +1821,7 @@ impl Vault {
         check_identity_choice(h.identity, h.no_identity)?;
         check_proxy_choice(&h.proxy, h.no_proxy)?;
         none_wins(&mut h.startup_snippet, h.no_startup_snippet);
-        self.may_drop_secrets(self.host(h.id).map(Host::secret_ids), &h.secret_ids())?;
+        self.may_drop_secrets(self.host(h.id).map(Host::secret_roles), h.secret_roles())?;
         let old = self.hosts.path_of(h.id);
         let p = self.hosts.put(&self.guard, folder, h)?;
         self.committed("host", old, p)
@@ -2084,7 +2102,7 @@ impl Vault {
         Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(self.host(id).map(Host::secret_ids), &[])?;
+        self.may_drop_secrets(self.host(id).map(Host::secret_roles), vec![])?;
         let p = self.hosts.delete(&self.guard, id)?;
         self.commit("host", "delete", p, None)
     }
@@ -2262,8 +2280,8 @@ impl Vault {
         none_wins(&mut s.startup_snippet, s.no_startup_snippet);
         self.guard.writable()?;
         self.may_drop_secrets(
-            self.folders.get(f).map(FolderSettings::secret_ids),
-            &s.secret_ids(),
+            self.folders.get(f).map(FolderSettings::secret_roles),
+            s.secret_roles(),
         )?;
         let rel = folder_settings_file(f);
         if !self.folders.contains_key(f) && self.guard.occupied(&rel) {
@@ -2281,26 +2299,26 @@ impl Vault {
     }
     pub fn put_identity(&mut self, e: Identity) -> Result<Vec<PathBuf>> {
         self.may_drop_secrets(
-            self.identity(e.id).map(Identity::secret_ids),
-            &e.secret_ids(),
+            self.identity(e.id).map(Identity::secret_roles),
+            e.secret_roles(),
         )?;
         let old = self.identities.path_of(e.id);
         let p = self.identities.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("identity", old, p)
     }
     pub fn delete_identity(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(self.identity(id).map(Identity::secret_ids), &[])?;
+        self.may_drop_secrets(self.identity(id).map(Identity::secret_roles), vec![])?;
         let p = self.identities.delete(&self.guard, id)?;
         self.commit("identity", "delete", p, None)
     }
     pub fn put_key(&mut self, e: SshKey) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(self.key(e.id).map(SshKey::secret_ids), &e.secret_ids())?;
+        self.may_drop_secrets(self.key(e.id).map(SshKey::secret_roles), e.secret_roles())?;
         let old = self.keys.path_of(e.id);
         let p = self.keys.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("key", old, p)
     }
     pub fn delete_key(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(self.key(id).map(SshKey::secret_ids), &[])?;
+        self.may_drop_secrets(self.key(id).map(SshKey::secret_roles), vec![])?;
         let p = self.keys.delete(&self.guard, id)?;
         self.commit("key", "delete", p, None)
     }

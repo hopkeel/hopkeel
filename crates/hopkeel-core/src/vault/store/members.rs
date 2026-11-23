@@ -108,6 +108,24 @@ impl Vault {
                 "that device is already in this vault".into(),
             ));
         }
+        // Its age key: no one's now (device or recovery), never listed in history (review M4).
+        let age = crate::policy::canon_age(&d.age);
+        let held = self.policy.members.iter().any(|o| {
+            crate::policy::canon_age(&o.recovery) == age
+                || o.devices
+                    .iter()
+                    .any(|x| crate::policy::canon_age(&x.age) == age)
+        });
+        let listed = match self.repo.as_deref().map(|r| (r, r.head())) {
+            Some((r, Ok(Some(h)))) => crate::policy::ages_in_history(r, &h)?.contains(&age),
+            Some((_, Err(e))) => return Err(e),
+            _ => false,
+        };
+        if held || listed {
+            return Err(CoreError::Conflict(
+                "that device's key is already used in this vault".into(),
+            ));
+        }
         m.devices.push(Device {
             id: d.id,
             name: d.name.clone(),

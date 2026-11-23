@@ -3,6 +3,7 @@ import { useShallow } from "zustand/shallow";
 import { commands, type HostSummary, type ViewForm } from "../../bindings";
 import {
   bulk,
+  carriesSecrets,
   createVaultId,
   deleteBlock,
   inVault,
@@ -353,7 +354,13 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       hosts.filter((h) => inVault(h, v, teams) && within(h.folder, folder)),
     ) ??
     // A folder (or one inside it) whose own settings hold one.
-    (vaults.find((x) => x.id === v)?.secret_folders?.some((p) => within(p, folder)) ? secretBlock(vaults, v) : null);
+    (vaults.find((x) => x.id === v)?.secret_folders.some((p) => within(p, folder)) ? secretBlock(vaults, v) : null);
+  // A folder holding a host with credentials (or settings that hold one) moves or renames only with a re-seal.
+  const folderMoveBlock = (folder: string[], v?: string) =>
+    hosts.some((h) => inVault(h, v, teams) && within(h.folder, folder) && carriesSecrets(h)) ||
+    vaults.find((x) => x.id === v)?.secret_folders.some((p) => within(p, folder))
+      ? secretBlock(vaults, v)
+      : null;
   const folderActs: Omit<FolderActions, "onRename"> = {
     onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
     onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
@@ -361,6 +368,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       if (!folderBlock(folder, v)) setDlg({ k: "delfolder", path: folder, vault: v });
     },
     deleteBlock: folderBlock,
+    moveBlock: folderMoveBlock,
   };
   // The open folder's subfolders head the list (folders first, as a file manager), while no filter narrows it.
   const subs: SubFolders | undefined =

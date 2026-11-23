@@ -933,6 +933,8 @@ it("a member's Delete… on a host or folder holding a key or password is greyed
     joining: null,
     ready_to_send: 0,
     helper_sign_in: false,
+    secret_folders: [],
+    admin_only_outdated: false,
   };
   vi.mocked(commands.listVaults).mockResolvedValue([
     { ...summary, id: "v1", name: "personal", role: "owner", admin_only_secrets: false },
@@ -969,6 +971,13 @@ it("a member's Delete… on a host or folder holding a key or password is greyed
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   await press(tree("prod"), "{Delete}");
   expect(screen.queryByRole("dialog")).toBeNull();
+  // Moving it would re-seal: the row doesn't drag, and the folder holding it can't be renamed.
+  expect(db).not.toHaveAttribute("draggable", "true");
+  fireEvent.contextMenu(tree("prod"));
+  const ren = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Rename" });
+  expect(ren).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   // A folder whose own settings hold one: greyed too.
   fireEvent.contextMenu(tree("staging"));
   expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" })).toHaveAttribute(

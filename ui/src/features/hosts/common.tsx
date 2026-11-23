@@ -439,6 +439,7 @@ export function IdentitySelect({
   label,
   inherited,
   vaultId,
+  secretWhy = null,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -446,19 +447,32 @@ export function IdentitySelect({
   inherited: Inherited<string>;
   /** The vault of the host or folder being edited: only its identities are offered. */
   vaultId?: string | null;
+  /** The admin-only rule: an identity holding a key or password can't be newly chosen (its readers would change). */
+  secretWhy?: string | null;
 }) {
   const sameVault = useSameVault(vaultId);
   const identities = useHosts((s) => s.identities).filter(sameVault);
+  const whyId = useId();
+  const held = (i: { id: string; auth_type: string }) =>
+    !!secretWhy && i.id !== value && (i.auth_type === "key" || i.auth_type === "password");
   return (
-    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">{inherited ? `Inherit: ${inherited.value} (from ${inherited.from})` : "Inherit: none"}</option>
-      <option value={NO_IDENTITY}>None — username only</option>
-      {identities.map((i) => (
-        <option key={i.id} value={i.id}>
-          {i.label} ({i.username})
-        </option>
-      ))}
-    </select>
+    <>
+      <select
+        aria-label={label}
+        value={value}
+        aria-describedby={secretWhy ? whyId : undefined}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <option value="">{inherited ? `Inherit: ${inherited.value} (from ${inherited.from})` : "Inherit: none"}</option>
+        <option value={NO_IDENTITY}>None — username only</option>
+        {identities.map((i) => (
+          <option key={i.id} value={i.id} disabled={held(i)}>
+            {i.label} ({i.username})
+          </option>
+        ))}
+      </select>
+      {identities.some(held) && <BlockedHint id={whyId} reason={secretWhy} />}
+    </>
   );
 }
 

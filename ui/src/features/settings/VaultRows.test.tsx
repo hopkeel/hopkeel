@@ -12,10 +12,14 @@ it("an added device waits for an admin in a vault where only admins change keys 
   const { unmount } = render(<VaultRows rows={[row]} added />);
   expect(
     screen.getByText(
-      "Waiting for an admin's Hopkeel to share this vault's keys with this device. It happens the next time an admin's app syncs.",
+      "Waiting for an admin to share this vault's saved passwords and keys with this device. It happens automatically the next time an admin's Hopkeel is online and sends its changes.",
     ),
   ).toBeInTheDocument();
   unmount();
+  // A removal or recovery change under the rule: only an admin re-encrypts.
+  const second = render(<VaultRows rows={[row]} />);
+  expect(screen.getByText("Done · 2 secrets wait for an admin to re-encrypt")).toBeInTheDocument();
+  second.unmount();
   // Rule off: the editors may re-encrypt too.
   useHosts.setState({
     vaults: [{ id: "t1", name: "ARIA Team Vault", role: "member", admin_only_secrets: false }] as never,

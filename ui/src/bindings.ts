@@ -1029,10 +1029,9 @@ export type HostSummary = {
 	unverified_waiting: number,
 	/**
 	 *  The host holds a sealed value of its own (one-time-code key, proxy password, sealed
-	 *  variable): deleting it removes one, which the admin-only rule keeps from members. Always
-	 *  sent; optional in the bindings only so lists built without it (tests) stay valid.
+	 *  variable): deleting it removes one, which the admin-only rule keeps from members.
 	 */
-	holds_secrets?: boolean,
+	holds_secrets: boolean,
 };
 
 /**
@@ -2128,9 +2127,14 @@ export type VaultSummaryDto = {
 	admin_only_secrets: boolean,
 	/**
 	 *  Folders whose own settings hold a sealed value: under the admin-only rule a member can't
-	 *  delete them. Optional in the bindings only so summaries built without it (tests) stay valid.
+	 *  delete them.
 	 */
-	secret_folders?: string[][],
+	secret_folders: string[][],
+	/**
+	 *  The rule is on in its v1 form (R2's add-only meaning): admins are offered the update to
+	 *  the strict form.
+	 */
+	admin_only_outdated: boolean,
 	/**
 	 *  Syncs over https through the system git credential helper, which background rounds can't
 	 *  use: "Sign in to sync" until a token is added.

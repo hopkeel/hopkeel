@@ -5,7 +5,7 @@ import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
-import { deleteBlock, useHosts } from "../../state/hosts";
+import { carriesSecrets, deleteBlock, secretBlock, useHosts } from "../../state/hosts";
 import { browseFiles } from "../files/register";
 import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
@@ -245,7 +245,8 @@ export function HostTable(p: Props) {
     tabIndex: i === stop ? 0 : -1,
     "data-cut": p.clip?.isCut({ host: h.id }) || undefined,
     "aria-description": p.clip?.isCut({ host: h.id }) ? CUT_DESC : undefined,
-    draggable: true,
+    // Moving a host whose credentials are sealed would re-seal them: not for a member under the admin-only rule.
+    draggable: !(carriesSecrets(h) && secretBlock(vaults, h.vault_id)),
     onClick: (e: MouseEvent) => onClick(e, i),
     onDoubleClick: (e: MouseEvent) => {
       if (!(e.target instanceof Element && e.target.closest("input, button"))) p.onOpen(h.id);

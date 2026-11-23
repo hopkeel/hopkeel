@@ -49,13 +49,13 @@ function PasteKey({
   onSaved,
   onCancel,
   whyId,
-}: {
+}: Readonly<{
   target: TotpTarget;
   onSaved: () => void;
   onCancel?: () => void;
   /** The admin-only rule's hint: set, the key can't be pasted. */
   whyId?: string;
-}) {
+}>) {
   const [input, setInput] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const first = useFirstSecret();

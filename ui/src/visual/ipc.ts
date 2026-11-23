@@ -63,6 +63,7 @@ const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "host
   startup_snippet: null,
   unverified_change: null,
   unverified_waiting: 0,
+  holds_secrets: false,
   username: null,
   identity: null,
   auth: null,
@@ -205,6 +206,7 @@ const TOTP_RESULTS: Record<string, unknown> = {
     startup_snippet: null,
     unverified_change: null,
     unverified_waiting: 0,
+    holds_secrets: false,
     tags: ["postgres", "eu-west", "prod"],
     terminal: null,
   },
@@ -509,6 +511,7 @@ const M2_RESULTS: Record<string, unknown> = {
     startup_snippet: null,
     unverified_change: null,
     unverified_waiting: 0,
+    holds_secrets: false,
     terminal: null,
   },
   list_tunnels: TUNNELS.map((t) => ({
@@ -651,6 +654,8 @@ const TEAM = {
   ready_to_send: SCENE === "owner-r2-ready" ? 2 : SCENE === "owner-r3-d1" || SCENE === "owner-r3-d2" ? 1 : 0,
   admin_only_secrets: R2_RULE,
   helper_sign_in: SCENE === "owner-r2-helper",
+  secret_folders: [],
+  admin_only_outdated: false,
   ...(SCENE === "recovered-team" ? RECOVERED_TEAM : {}),
 };
 const FIRST_USE = {
@@ -782,6 +787,8 @@ const V_RESULTS: Record<string, unknown> = {
       ready_to_send: 0,
       admin_only_secrets: false,
       helper_sign_in: false,
+      secret_folders: [],
+      admin_only_outdated: false,
     },
     TEAM,
   ],
@@ -1156,6 +1163,7 @@ mockIPC(
         startup_snippet: null,
         unverified_change: null,
         unverified_waiting: 0,
+        holds_secrets: false,
         terminal: null,
       };
     }

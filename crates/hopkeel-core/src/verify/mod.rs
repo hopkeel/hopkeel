@@ -97,6 +97,8 @@ pub(crate) struct Judge<'a> {
     creators: RefCell<HashMap<(usize, ChangeId, EntityId), Option<EntityId>>>,
     /// (a, b) → the policy if a were merged with b.
     merged: RefCell<HashMap<(ChangeId, ChangeId), Rc<Policy>>>,
+    /// Change → every device age key a members file listed up to it (review M4).
+    ages: RefCell<HashMap<ChangeId, Rc<std::collections::HashSet<String>>>>,
 }
 
 pub(crate) fn sha256_hex(b: &[u8]) -> String {
@@ -169,6 +171,7 @@ impl<'a> Judge<'a> {
             held: RefCell::default(),
             creators: RefCell::default(),
             merged: RefCell::default(),
+            ages: RefCell::default(),
         }
     }
 
@@ -228,6 +231,23 @@ impl<'a> Judge<'a> {
         c
     }
 
+    /// Whether a members file listed device age key `age` in the history up to `before`.
+    fn retired(&self, before: Option<&ChangeId>, age: &str) -> Result<bool> {
+        let Some(at) = before else {
+            return Ok(false);
+        };
+        let cached = self.ages.borrow().get(at).cloned();
+        let set = match cached {
+            Some(s) => s,
+            None => {
+                let s = Rc::new(crate::policy::ages_in_history(self.store, at)?);
+                self.ages.borrow_mut().insert(at.clone(), s.clone());
+                s
+            }
+        };
+        Ok(set.contains(age))
+    }
+
     /// May the signer, as `p` lists them, write every one of `paths` from `before` to `after`?
     fn writes(
         &self,
@@ -250,8 +270,9 @@ impl<'a> Judge<'a> {
             at: Some(after),
         };
         let creator = |secret: EntityId| Ok(self.creator(p, before, secret));
+        let retired = |age: &str| self.retired(before, age);
         for path in paths {
-            if !may_write(p, member, device, path, &b, &a, &creator)? {
+            if !may_write(p, member, device, path, &b, &a, &creator, &retired)? {
                 let admin = p.member(member.id).is_some_and(|m| m.role == Role::Admin);
                 return Ok(Err(if is_policy_path(path) && !admin {
                     Reason::PolicyByNonAdmin

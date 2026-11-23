@@ -483,6 +483,8 @@ impl AppState {
         let (old_line, hosts) = self.with(|u| {
             let (vid, k) = key(u, old)?;
             let v = u.vaults.vault(vid)?;
+            // Before any server is touched: a rotation ends in a new sealed key (review M5).
+            v.check_secrets_writable()?;
             let hosts = keys::hosts_using_key(v, old);
             let broken: Vec<String> = hosts
                 .iter()

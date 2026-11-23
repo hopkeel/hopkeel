@@ -1,7 +1,7 @@
 import { useId, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { IconButton } from "../../app/icons";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
-import { useHosts, useSameVault } from "../../state/hosts";
+import { carriesSecrets, useHosts, useSameVault } from "../../state/hosts";
 import { type Inherited, hostName } from "./common";
 import "../rail/rail.css";
 
@@ -25,6 +25,7 @@ export function RouteSection({
   dest,
   onChange,
   children,
+  secretWhy = null,
 }: Readonly<{
   /** This level's own hops; null inherits. */
   value: string[] | null;
@@ -36,6 +37,8 @@ export function RouteSection({
   onChange: (v: string[] | null) => void;
   /** More route settings under the steps (the proxy row). */
   children?: ReactNode;
+  /** The admin-only rule: a jump host whose credentials are sealed can't be added (their readers would change). */
+  secretWhy?: string | null;
 }>) {
   const headId = useId();
   const sameVault = useSameVault(vaultId);
@@ -160,7 +163,12 @@ export function RouteSection({
           {addable.length ? (
             <ItemMenu
               m={menu}
-              items={addable.map((h) => ({ id: h.id, label: h.label, onClick: () => set([...hops, h.id]) }))}
+              items={addable.map((h) => ({
+                id: h.id,
+                label: h.label,
+                disabled: secretWhy && carriesSecrets(h) ? secretWhy : undefined,
+                onClick: () => set([...hops, h.id]),
+              }))}
               label="Add jump host"
               trigger="Add jump host"
               triggerClass="btn btn-sm"

@@ -165,9 +165,11 @@ pub struct VaultSummaryDto {
     /// here).
     pub admin_only_secrets: bool,
     /// Folders whose own settings hold a sealed value: under the admin-only rule a member can't
-    /// delete them. Optional in the bindings only so summaries built without it (tests) stay valid.
-    #[specta(optional)]
+    /// delete them.
     pub secret_folders: Vec<Vec<String>>,
+    /// The rule is on in its v1 form (R2's add-only meaning): admins are offered the update to
+    /// the strict form.
+    pub admin_only_outdated: bool,
     /// Syncs over https through the system git credential helper, which background rounds can't
     /// use: "Sign in to sync" until a token is added.
     pub helper_sign_in: bool,
@@ -572,6 +574,9 @@ fn summary(
         // Filled in by `list_vaults`, outside the state lock (`outbox::Counts`).
         ready_to_send: 0,
         admin_only_secrets: !personal && v.policy().admin_only_secrets,
+        admin_only_outdated: !personal
+            && v.policy().admin_only_secrets
+            && !v.policy().admin_only_strict,
         secret_folders: v
             .folders_holding_secrets()
             .map(|f| f.segments().to_vec())

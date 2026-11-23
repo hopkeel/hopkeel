@@ -27,8 +27,11 @@ export function EnvRowView({
   error,
   act,
   held,
-}: Readonly<{ row: EnvRow; n: number; error: string | null; act: Act; held?: { id: string } }>) {
+}: Readonly<{ row: EnvRow; n: number; error: string | null; act: Act; held?: { id: string; reason: string } }>) {
   const errId = useId();
+  const sealId = useId();
+  // A new value that sealed itself (its name looks secret): saving it would add one, so the reason shows here.
+  const selfSealed = !!held && r.sealed && !r.keep;
   // The admin-only rule (`held`: its hint's id): no sealed value set, replaced, unsealed or removed.
   const locked = held && r.keep ? held.id : undefined;
   const why = held ? held.id : undefined;
@@ -62,7 +65,7 @@ export function EnvRowView({
             autoComplete={r.sealed ? "new-password" : "off"}
             value={r.value ?? ""}
             disabled={!!locked && r.sealed}
-            aria-describedby={locked && r.sealed ? locked : undefined}
+            aria-describedby={locked && r.sealed ? locked : selfSealed ? sealId : undefined}
             onChange={(e) =>
               act.patch(r.id, { value: e.target.value === "" && r.keep && r.sealed ? null : e.target.value })
             }
@@ -92,6 +95,7 @@ export function EnvRowView({
         </span>
       </div>
       <RowError id={errId} text={error} />
+      <RowError id={sealId} text={selfSealed ? (held?.reason ?? null) : null} />
     </>
   );
 }

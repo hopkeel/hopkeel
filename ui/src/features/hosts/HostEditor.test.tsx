@@ -351,9 +351,38 @@ it("a member's secret fields are greyed with the reason when only admins change 
   });
   expect(screen.getByLabelText("Value of PGPASSWORD, sealed")).toBeEnabled();
   expect(screen.getByRole("button", { name: "Remove PGPASSWORD" })).toBeEnabled();
+  // It sealed itself: the reason shows on the row (saving refuses it).
+  expect(screen.getByLabelText("Value of PGPASSWORD, sealed")).toHaveAccessibleDescription(
+    "Only admins can add, change or remove keys and passwords in this vault.",
+  );
   // An admin is not held back.
   useHosts.setState({
     vaults: [{ id: "t1", name: "ARIA Team Vault", role: "admin", read_only: false, admin_only_secrets: true }] as never,
   });
   await vi.waitFor(() => expect(screen.getByLabelText("Proxy password")).toBeEnabled());
+});
+
+it("a member can't move a host holding secrets or point it at an identity with a key, under the rule", async () => {
+  const base = await commands.getHost("h1");
+  vi.mocked(commands.getHost).mockResolvedValueOnce({ ...base, vault_id: "t1" });
+  await open([
+    { id: "h1", label: "db-5", vault_id: "t1", holds_secrets: true, auth: null },
+    { id: "j1", label: "bastion", vault_id: "t1", holds_secrets: true, auth: null, hostname: "b", port: 22 },
+  ] as never);
+  useHosts.setState({
+    vaults: [
+      { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true },
+    ] as never,
+    identities: [
+      { id: "i1", label: "ops", username: "ops", auth_type: "key", vault_id: "t1" },
+      { id: "i3", label: "lab", username: "lab", auth_type: "agent", vault_id: "t1" },
+    ],
+  });
+  const folder = await screen.findByLabelText("Folder");
+  await vi.waitFor(() => expect(folder).toBeDisabled());
+  expect(folder).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
+  const pick = within(screen.getByRole("combobox", { name: "Identity for this host" }));
+  expect(pick.getByRole("option", { name: "ops (ops)" })).toBeDisabled();
+  expect(pick.getByRole("option", { name: "lab (lab)" })).toBeEnabled();
+  useHosts.setState({ vaults: [] });
 });

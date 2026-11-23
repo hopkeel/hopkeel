@@ -119,21 +119,6 @@ impl Index {
 
     /// Whether this tree holds the host, identity or key `n` (secrets and `known_hosts` are not
     /// indexed: false).
-    /// The sealed values the host, identity or key `id` names, sorted (empty when it is absent).
-    pub(super) fn sealed_of(&self, id: EntityId) -> Vec<EntityId> {
-        let mut out = self
-            .hosts
-            .iter()
-            .find(|(_, h)| h.id == id)
-            .map(|(_, h)| h.secret_ids())
-            .or_else(|| self.identities.get(&id).map(Identity::secret_ids))
-            .or_else(|| self.keys.get(&id).map(SshKey::secret_ids))
-            .unwrap_or_default();
-        out.sort();
-        out.dedup();
-        out
-    }
-
     pub(super) fn has(&self, n: &Node) -> bool {
         match n {
             Node::Host(id) => self.hosts.iter().any(|(_, h)| h.id == *id),

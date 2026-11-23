@@ -129,7 +129,7 @@ export function EnvSection({
             n={i + 1}
             error={rowError(r, rows)}
             act={actions}
-            held={secretWhy ? { id: whyId } : undefined}
+            held={secretWhy ? { id: whyId, reason: secretWhy } : undefined}
           />
         ))}
       </div>
