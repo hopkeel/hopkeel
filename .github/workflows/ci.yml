@@ -75,6 +75,8 @@ jobs:
   # manager) and matches it against Perplexity's maintained catalogs of compromised releases. The binary is pinned
   # by version and SHA-256; the catalogs are data and come from the project's main branch so new campaigns count.
   # Cargo.lock is not in its coverage: cargo-deny and cargo-audit above cover the Rust side.
+  # Ordinary known vulnerabilities in the UI packages come from `bun audit` (npm advisory database): blocking for the
+  # packages the app ships, a warning for dev tooling until the Vite/Vitest major upgrade lands.
   exposure:
     runs-on: ubuntu-latest
     env:
@@ -84,6 +86,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Known vulnerabilities in shipped UI packages
+        working-directory: ui
+        run: bun audit --prod
+      - name: Known vulnerabilities in UI dev tooling (warning only)
+        working-directory: ui
+        run: |
+          if ! bun audit > "$RUNNER_TEMP/audit-dev.txt" 2>&1; then
+            cat "$RUNNER_TEMP/audit-dev.txt"
+            echo "::warning::UI dev tooling has known vulnerabilities ($(tail -n 4 "$RUNNER_TEMP/audit-dev.txt" | grep -m1 -o '[0-9]* vulnerabilities.*' || echo 'see log'))."
+          fi
       - name: Install Bumblebee (pinned)
         run: |
           tgz="bumblebee_${BUMBLEBEE_VERSION}_linux_amd64.tar.gz"
