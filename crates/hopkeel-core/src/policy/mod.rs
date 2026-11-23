@@ -16,8 +16,8 @@ pub use recipients::{creator_of, readers_of, rotation_list, RotateItem};
 pub(crate) use recipients::{secret_of, Readers};
 pub(crate) use rotation::{current_secret, items_for, list_of, mark_target, read_list, read_mark};
 pub use rotation::{
-    rotation_list_path, rotation_mark_path, CredKind, RotationItem, RotationList, RotationMark,
-    ROTATE_DIR,
+    rotation_list_path, rotation_mark_path, taken_over, CredKind, RotationItem, RotationList,
+    RotationMark, MARK_TAKEOVER_SECS, ROTATE_DIR,
 };
 pub use write::may_write;
 

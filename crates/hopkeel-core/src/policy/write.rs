@@ -9,7 +9,7 @@ use super::refs::{
     folder_areas, host_area, host_refs, identity_refs, key_refs, parse, settings, Index, Node,
 };
 use super::rotation::{
-    mark_of, mark_target, read_list, read_mark, switches_to, RotationMark, ROTATE_DIR,
+    mark_of, mark_target, read_list, read_mark, switches_to, taken_over, RotationMark, ROTATE_DIR,
 };
 use super::{Tree, MEMBERS_DIR};
 use crate::model::*;
@@ -221,8 +221,12 @@ fn mark_ok(c: &Ctx<'_>, path: &str) -> Result<bool> {
     let old = read_mark(c.before, removal, secret)?;
     if old
         .as_ref()
-        .is_some_and(|o| o.by != c.signer.id || (o.done && !mark.done))
+        .is_some_and(|o| (o.done && !mark.done) || (o.by != c.signer.id && !taken_over(o, &mark)))
     {
+        return Ok(false);
+    }
+    // A member's pending mark links a new key (a rotation); one that doesn't only blocks others.
+    if !mark.done && mark.new_key.is_none() {
         return Ok(false);
     }
     let linked = old.as_ref().and_then(|o| o.new_key);

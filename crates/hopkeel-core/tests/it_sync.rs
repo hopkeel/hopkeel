@@ -5444,6 +5444,151 @@ mod team {
             .is_empty());
     }
 
+    /// Marco pairs `name` (Priya's app shares the keys with it unless the admin-only rule makes
+    /// it wait), then revokes it; both sent. Returns the sealed variable's id.
+    fn marco_revokes(
+        priya: &mut Peer,
+        marco: &mut Peer,
+        name: &str,
+        id: EntityId,
+        share: bool,
+    ) -> EntityId {
+        let d = dev(name);
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: d.ks.device(),
+            name: d.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: d.ks.age_recipient().to_string(),
+            ssh: d.ks.public_key().to_openssh().unwrap(),
+        };
+        marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert_eq!(marco.send().state, SyncState::UpToDate);
+        if share {
+            let _ = priya.send();
+            let _ = marco.sync();
+        }
+        marco
+            .vault
+            .remove_own_device(d.ks.device(), &|_, _| {})
+            .unwrap();
+        assert_eq!(marco.send().state, SyncState::UpToDate);
+        id
+    }
+
+    /// Priya and Marco with a sealed variable on Db that Marco reads.
+    fn with_db_secret(w: &Where, rt: &tokio::runtime::Handle) -> (Peer, Peer, EntityId) {
+        let (mut priya, mut marco) = team(w, rt);
+        let readers = [priya.dev.ks.device_recipient()];
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw".to_owned()), &readers)
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        (priya, marco, id)
+    }
+
+    fn list_files(p: &Peer) -> usize {
+        std::fs::read_dir(p.root.join(".hopkeel/rotate"))
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .filter(|e| e.path().is_file())
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Something in the way of the list's folder, so writing it fails this round.
+    fn block_lists(p: &Peer, on: bool) {
+        let at = p.root.join(".hopkeel/rotate");
+        if on {
+            std::fs::write(&at, b"in the way").unwrap();
+        } else {
+            std::fs::remove_file(&at).unwrap();
+        }
+    }
+
+    /// Tiny round N2: the list is derived from history every admin round, so a round that fails
+    /// to write it (reported, not dropped) is followed by one that does. Also: with "Ask before
+    /// sending" on, the list still goes out at once (security changes never wait).
+    pub fn a_revoke_list_that_failed_is_written_next_round(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco, id) = with_db_secret(&w, &rt);
+        marco_revokes(&mut priya, &mut marco, "marco-phone", id, true);
+        block_lists(&priya, true);
+        let o = priya.sync();
+        assert!(!o.revoke_list_errors.is_empty(), "{o:?}");
+        block_lists(&priya, false);
+        assert_eq!(list_files(&priya), 0);
+        priya.vault.set_hold_all(true);
+        let o = priya.sync();
+        assert!(o.revoke_list_errors.is_empty(), "{o:?}");
+        assert_eq!(list_files(&priya), 1);
+        assert!(o.pushed > 0, "never waits in Ready to send: {o:?}");
+        let o = marco.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert_eq!(marco.vault.rotation_lists(&marco.dev.ks).unwrap().len(), 1);
+    }
+
+    /// Tiny round N3: two admins write the same list before either sends; both send, the
+    /// identical adds merge cleanly, one list stays.
+    pub fn two_admins_write_one_revoke_list_at_once(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco, id) = with_db_secret(&w, &rt);
+        let ana = dev("ana-laptop");
+        let mut a = member_of(&ana.ks, &priya.dev.ks);
+        a.role = Role::Admin;
+        priya.vault.put_members(&a).unwrap();
+        assert_eq!(priya.send().state, SyncState::UpToDate);
+        let (mut ana, err) = join(&w, "priya", ana, &rt);
+        assert!(err.is_none(), "{err:?}");
+        block_lists(&ana, true);
+        let _ = ana.sync();
+        block_lists(&ana, false);
+        marco_revokes(&mut priya, &mut marco, "marco-phone", id, true);
+        // Both take the revoke in without writing (blocked), then both write locally.
+        for p in [&mut priya, &mut ana] {
+            block_lists(p, true);
+            let o = p.sync();
+            assert!(!o.revoke_list_errors.is_empty(), "{o:?}");
+            block_lists(p, false);
+            let r = p.vault.list_pending_revokes();
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            assert_eq!(r.written.len(), 1);
+        }
+        let o = priya.send();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        let o = ana.send();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.conflicts.is_empty() && o.unverified.is_empty(), "{o:?}");
+        assert_eq!(list_files(&ana), 1);
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert_eq!(list_files(&priya), 1);
+        assert_eq!(priya.vault.rotation_lists(&priya.dev.ks).unwrap().len(), 1);
+    }
+
+    /// Tiny round N4: a device that never had a sealed value sealed to it (added and revoked
+    /// under the admin-only rule before any admin shared keys with it) gets no list.
+    pub fn a_device_that_never_held_a_key_gets_no_list(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco, id) = with_db_secret(&w, &rt);
+        priya.vault.put_admin_only_secrets(true).unwrap();
+        assert_eq!(priya.send().state, SyncState::UpToDate);
+        let _ = marco.sync();
+        marco_revokes(&mut priya, &mut marco, "marco-tablet", id, false);
+        let o = priya.sync();
+        assert!(o.revoke_list_errors.is_empty(), "{o:?}");
+        assert_eq!(list_files(&priya), 0);
+        // A device that did get keys still does.
+        marco_revokes(&mut priya, &mut marco, "marco-phone", id, true);
+        let _ = priya.sync();
+        assert_eq!(list_files(&priya), 1);
+    }
+
     /// Owner 2026-11-22: Priya removes Marco; the list of what they could read rides in the
     /// removal's own change, so Ana's device sees it after a sync; Priya gives the credential a
     /// new value and Ana's device sees it done (it opens both values to compare), so the list
@@ -6178,6 +6323,18 @@ scenario!(
 scenario!(
     a_members_new_device_gets_its_keys_from_an_admin,
     a_members_new_device_gets_its_keys_from_an_admin_on_gitea
+);
+scenario!(
+    a_revoke_list_that_failed_is_written_next_round,
+    a_revoke_list_that_failed_is_written_next_round_on_gitea
+);
+scenario!(
+    two_admins_write_one_revoke_list_at_once,
+    two_admins_write_one_revoke_list_at_once_on_gitea
+);
+scenario!(
+    a_device_that_never_held_a_key_gets_no_list,
+    a_device_that_never_held_a_key_gets_no_list_on_gitea
 );
 scenario!(
     an_admin_lists_a_members_own_device_revoke,

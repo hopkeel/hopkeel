@@ -13,7 +13,8 @@ use crate::model::EntityId;
 use crate::policy::MEMBERS_DIR;
 use crate::policy::{
     current_secret, items_for, list_of, mark_target, read_list, read_mark, rotation_list_path,
-    rotation_mark_path, CredKind, Policy, RotationItem, RotationList, RotationMark, Tree,
+    rotation_mark_path, taken_over, CredKind, Policy, RotationItem, RotationList, RotationMark,
+    Tree,
 };
 use crate::store::ChangeId;
 use crate::vault::paths::{FOLDER_SETTINGS_FILE, HOSTS_DIR, IDENTITIES_DIR, SECRETS_DIR};
@@ -123,6 +124,21 @@ impl RotationPlan {
     }
 }
 
+/// What [`Vault::list_pending_revokes`] did: the lists written (one change), and why any
+/// revoke still has none.
+#[derive(Debug, Default)]
+pub struct RevokeLists {
+    pub written: Vec<PathBuf>,
+    pub errors: Vec<String>,
+}
+
+/// How far history was scanned for member device revokes, and those not settled yet.
+#[derive(Debug, Default)]
+pub(super) struct RevokeScan {
+    upto: Option<ChangeId>,
+    found: Vec<ChangeId>,
+}
+
 /// What a removal records: the policy before it, who or what went, and the name it shows.
 pub(super) struct Removal<'a> {
     pub(super) before: &'a Policy,
@@ -176,84 +192,60 @@ impl Vault {
     }
 
     /// Owner ruling 2026-11-23: a member's revoke of their own device can't carry its list (peers
-    /// refuse a member's list), so an admin's app writes it when it takes the revoke in. Among
-    /// `changes` (trusted, just applied), each one signed by a non-admin member that removes some
-    /// of that member's own devices while they stay a member is such a revoke. Its list is what
-    /// each removed device could read at the revoke's parent, under the policy there; it is
-    /// written at `.hopkeel/rotate/<device id>.toml` with bytes that depend on the revoke alone,
-    /// so it is written once (a list already there is left alone) and two admins writing it at
-    /// once write the same file. Nothing for a device that could read nothing. Not an admin here:
-    /// nothing. Returns the paths written, as one change.
-    pub(crate) fn list_device_revokes(&mut self, changes: &[ChangeId]) -> Result<Vec<PathBuf>> {
+    /// refuse a member's list), so every round of an admin's app writes the lists still missing,
+    /// derived from trusted history each time (tiny round, N2): a round that failed, a discarded
+    /// local change or an admin who took the revoke in earlier all get it written later.
+    ///
+    /// A revoke is a change with one parent, signed by a non-admin member, that removes some of
+    /// that member's own devices while they stay a member (members may change only their own
+    /// devices, so nothing else qualifies). Each removed device that ever had a sealed value
+    /// sealed to it (N4) gets the list of what it could read at the revoke's parent, under the
+    /// policy there, at `.hopkeel/rotate/<device id>.toml`. Its bytes depend on the revoke
+    /// alone, so it is written once (a list already there is left alone) and two admins writing
+    /// it at once write the same file. Each revoke is judged on its own: one that can't be read
+    /// is reported in `errors` and retried next round. Not an admin here: nothing.
+    pub fn list_pending_revokes(&mut self) -> RevokeLists {
+        let mut out = RevokeLists::default();
         let admin = self.team
             && self
                 .signer
                 .as_ref()
                 .is_some_and(|s| is_admin(self.trusted.as_ref().unwrap_or(&self.policy), &**s));
-        if !admin || changes.is_empty() {
-            return Ok(vec![]);
+        if !admin {
+            return out;
         }
-        let Some(repo) = self.repo.as_deref() else {
-            return Ok(vec![]);
+        let revokes = match self.revoke_candidates() {
+            Ok(r) => r,
+            Err(e) => {
+                out.errors
+                    .push(format!("couldn't read the vault's history: {e}"));
+                return out;
+            }
         };
         let mut todo: Vec<(EntityId, RotationList)> = vec![];
-        for c in changes {
-            let parents = repo.parents(c)?;
-            let [p] = parents.as_slice() else {
-                continue;
-            };
-            let touched = repo
-                .changed_paths(Some(p), c)?
-                .iter()
-                .any(|f| f.starts_with(&format!("{MEMBERS_DIR}/")));
-            if !touched {
-                continue;
-            }
-            let Some(Ok(signed)) = extract(&repo.message(c)?) else {
-                continue;
-            };
-            let person = signed.manifest.person;
-            let (before, after) = (
-                crate::sync::policy_at(repo, p)?,
-                crate::sync::policy_at(repo, c)?,
-            );
-            let (Some(was), Some(now)) = (before.member(person), after.member(person)) else {
-                continue;
-            };
-            if was.role == crate::policy::Role::Admin {
-                continue;
-            }
-            let at = repo.time(c)?;
-            for d in was
-                .devices
-                .iter()
-                .filter(|d| !now.devices.iter().any(|n| n.id == d.id))
-            {
-                if Tree::read(self, &rotation_list_path(d.id))?.is_some()
-                    || todo.iter().any(|(id, _)| *id == d.id)
-                {
-                    continue;
+        let mut resolved = vec![];
+        for c in &revokes {
+            match self.revoke_lists(c) {
+                Ok((lists, done)) => {
+                    for l in lists {
+                        if !todo.iter().any(|(id, _)| *id == l.0) {
+                            todo.push(l);
+                        }
+                    }
+                    if done {
+                        resolved.push(c.clone());
+                    }
                 }
-                let items = items_for(&before, &[d.id], &(repo, p))?;
-                if items.is_empty() {
-                    continue;
-                }
-                todo.push((
-                    d.id,
-                    RotationList {
-                        at,
-                        person,
-                        name: was.name.clone(),
-                        device: Some(d.name.clone()),
-                        items,
-                    },
-                ));
+                Err(e) => out.errors.push(format!("change {}: {e}", c.0)),
             }
         }
+        super::guard_lock(&self.revokes)
+            .found
+            .retain(|c| !resolved.contains(c));
         if todo.is_empty() {
-            return Ok(vec![]);
+            return out;
         }
-        self.batch(
+        match self.batch(
             |_| "rotate: list a revoked device".to_owned(),
             |v| {
                 let mut paths = vec![];
@@ -262,7 +254,164 @@ impl Vault {
                 }
                 Ok(paths)
             },
-        )
+        ) {
+            Ok(p) => out.written = p,
+            Err(e) => out.errors.push(format!("couldn't write the list: {e}")),
+        }
+        out
+    }
+
+    /// The revokes in trusted history not yet known to be settled: history is scanned once per
+    /// process, then only what is new since (`revokes` cache; a rewritten history starts over).
+    fn revoke_candidates(&self) -> Result<Vec<ChangeId>> {
+        let Some(repo) = self.repo.as_deref() else {
+            return Ok(vec![]);
+        };
+        let Some(head) = repo.head()? else {
+            return Ok(vec![]);
+        };
+        let mut scan = super::guard_lock(&self.revokes);
+        let from = match &scan.upto {
+            Some(u) if repo.is_ancestor(u, &head).unwrap_or(false) => Some(u.clone()),
+            _ => {
+                scan.found.clear();
+                None
+            }
+        };
+        for c in repo.range(from.as_ref(), &head)? {
+            if self.revoke_of(&c)?.is_some() {
+                scan.found.push(c);
+            }
+        }
+        scan.upto = Some(head);
+        Ok(scan.found.clone())
+    }
+
+    /// For a revoke `c`: its parent, the member, the policy at the parent, and the devices it
+    /// removed. None for any other change.
+    #[expect(clippy::type_complexity, reason = "the revoke's parts, read once")]
+    fn revoke_of(
+        &self,
+        c: &ChangeId,
+    ) -> Result<
+        Option<(
+            ChangeId,
+            crate::policy::Member,
+            Policy,
+            Vec<crate::policy::Device>,
+        )>,
+    > {
+        let Some(repo) = self.repo.as_deref() else {
+            return Ok(None);
+        };
+        let parents = repo.parents(c)?;
+        let [p] = parents.as_slice() else {
+            return Ok(None);
+        };
+        let touched = repo
+            .changed_paths(Some(p), c)?
+            .iter()
+            .any(|f| f.starts_with(&format!("{MEMBERS_DIR}/")));
+        if !touched {
+            return Ok(None);
+        }
+        let Some(Ok(signed)) = extract(&repo.message(c)?) else {
+            return Ok(None);
+        };
+        let person = signed.manifest.person;
+        let (before, after) = (
+            crate::sync::policy_at(repo, p)?,
+            crate::sync::policy_at(repo, c)?,
+        );
+        let (Some(was), Some(now)) = (before.member(person), after.member(person)) else {
+            return Ok(None);
+        };
+        if was.role == crate::policy::Role::Admin {
+            return Ok(None);
+        }
+        let gone: Vec<crate::policy::Device> = was
+            .devices
+            .iter()
+            .filter(|d| !now.devices.iter().any(|n| n.id == d.id))
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return Ok(None);
+        }
+        let was = was.clone();
+        Ok(Some((p.clone(), was, before, gone)))
+    }
+
+    /// The lists revoke `c` still needs, and whether it is settled (every removed device has its
+    /// list, never held a sealed value, or could read nothing).
+    fn revoke_lists(&self, c: &ChangeId) -> Result<(Vec<(EntityId, RotationList)>, bool)> {
+        let (Some(repo), Some((p, was, before, gone))) = (self.repo.as_deref(), self.revoke_of(c)?)
+        else {
+            return Ok((vec![], true));
+        };
+        let at = repo.time(c)?;
+        let mut todo = vec![];
+        for d in gone {
+            if Tree::read(self, &rotation_list_path(d.id))?.is_some()
+                || !self.ever_held_a_key(&d, &p)?
+            {
+                continue;
+            }
+            let items = items_for(&before, &[d.id], &(repo, &p))?;
+            if items.is_empty() {
+                continue;
+            }
+            todo.push((
+                d.id,
+                RotationList {
+                    at,
+                    person: was.id,
+                    name: was.name.clone(),
+                    device: Some(d.name.clone()),
+                    items,
+                },
+            ));
+        }
+        let done = todo.is_empty();
+        Ok((todo, done))
+    }
+
+    /// Whether any sealed value could have been sealed to device `d` before `p` (tiny round,
+    /// N4): some `secrets/` file changed in the change that added it or in any change after it,
+    /// up to `p`. A device added and revoked with nothing sealed in between never held a key.
+    // shortcut: counts any sealed file changed in that window, not only ones sealed to `d` (age files don't name their recipients); errs towards listing.
+    fn ever_held_a_key(&self, d: &crate::policy::Device, p: &ChangeId) -> Result<bool> {
+        let Some(repo) = self.repo.as_deref() else {
+            return Ok(true);
+        };
+        let mut listed = false;
+        for c in repo.range(None, p)? {
+            let parents = repo.parents(&c)?;
+            let changed = repo.changed_paths(parents.first(), &c)?;
+            if !listed {
+                if !changed
+                    .iter()
+                    .any(|f| f.starts_with(&format!("{MEMBERS_DIR}/")))
+                {
+                    continue;
+                }
+                let has = crate::sync::policy_at(repo, &c)?
+                    .members
+                    .iter()
+                    .any(|m| m.devices.iter().any(|x| x.id == d.id));
+                if !has {
+                    continue;
+                }
+                listed = true;
+            }
+            if changed
+                .iter()
+                .any(|f| f.starts_with(&format!("{SECRETS_DIR}/")))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Every removal's list that still has an item left, oldest first, each item judged on this
@@ -437,6 +586,25 @@ impl Vault {
         if admin {
             return Ok(None);
         }
+        // Someone else's mark: theirs until it is done (never changed again by a member), or
+        // until it has been pending a week (tiny round, N1), as peers judge it.
+        if let (Some(m), Some(s)) = (read_mark(self, removal, secret)?, &self.signer) {
+            let mine = RotationMark {
+                by: s.person(),
+                at: now(),
+                new_key: m.new_key,
+                done: true,
+            };
+            if m.by != s.person() && !taken_over(&m, &mine) {
+                let who = self
+                    .policy
+                    .member(m.by)
+                    .map_or_else(|| "Someone".to_owned(), |x| x.name.clone());
+                return Ok(Some(format!(
+                    "{who} is rotating this. Only they or an admin can change it for now."
+                )));
+            }
+        }
         // As peers judge it: the tree the mark's change would sit on.
         let head = match self.repo.as_deref() {
             Some(r) => r.head()?.map(|h| (r, h)),
@@ -534,16 +702,7 @@ impl Vault {
         if let Some(why) = self.may_mark_rotated(removal, secret)? {
             return Err(CoreError::Forbidden(why));
         }
-        // Peers refuse a member's change to someone else's mark (review round 1, I2).
-        let admin = self
-            .signer
-            .as_ref()
-            .is_some_and(|s| is_admin(self.trusted.as_ref().unwrap_or(&self.policy), &**s));
-        if !admin && read_mark(self, removal, secret)?.is_some_and(|m| m.by != by) {
-            return Err(CoreError::Forbidden(
-                "Someone else is rotating this: only they or an admin can change its mark.".into(),
-            ));
-        }
+
         let mark = RotationMark {
             by,
             at: now(),

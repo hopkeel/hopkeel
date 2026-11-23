@@ -733,3 +733,72 @@ fn a_mark_path_must_be_canonical() {
         |_| {}
     ));
 }
+
+// ---- Tiny round ----
+
+/// N1: another member's pending mark blocks a member (greyed with why, refused by peers) until
+/// it is a week old; then any member who may change the credential may take it over. A
+/// member's pending mark with no new key (a squat that rotates nothing) is refused.
+#[test]
+fn a_pending_mark_blocks_others_for_a_week_then_may_be_taken_over() {
+    let mut t = team();
+    let bob = dev("bob");
+    t.v.put_members(&member_of(&bob.ks, Role::Member)).unwrap();
+    t.v.put_access(&[
+        grant(&t.marco.ks, "prod/", Level::Viewer),
+        grant(&t.ana.ks, "prod/", Level::Editor),
+        grant(&bob.ks, "prod/", Level::Editor),
+    ])
+    .unwrap();
+    let removal = remove_marco(&mut t);
+    // Ana rotates the key and chooses Later: her pending mark links the new key.
+    let mut a = ana(&t);
+    let hosts = keys::hosts_using_key(&a, t.key.id);
+    let ks = t.ana.ks.clone();
+    let new = keys::generate(keys::KeyKind::Ed25519, "deploy-2", None).unwrap();
+    let item = a.rotation_item_for_key(removal, t.key.id).unwrap().unwrap();
+    let k = a
+        .batch(
+            |_: &SshKey| "rotate".into(),
+            |v| {
+                let k = keys::rotate_commit(v, &ks, t.key.id, "deploy-2", new, &hosts)?;
+                v.mark_key_replaced(removal, item.secret, k.id)?;
+                Ok(k)
+            },
+        )
+        .unwrap();
+    let pending = a
+        .rotation_item(removal, item.secret)
+        .unwrap()
+        .unwrap()
+        .1
+        .unwrap();
+    drop(a);
+    // Bob's button is greyed with why.
+    let trusted = head(&t.v);
+    let (b, _) = Vault::open_clone(t.d.path(), Some(bob.ks.clone()), Some(&trusted)).unwrap();
+    let why = b.may_mark_rotated(removal, item.secret).unwrap();
+    assert!(why.as_deref().is_some_and(|w| w.contains("ana")), "{why:?}");
+    // Peers: refused within the week, taken over after it.
+    let path = rotation_mark_path(removal, item.secret);
+    let bobs = |at: i64| {
+        format!(
+            "by = \"{}\"\nat = {at}\nnew_key = \"{}\"\ndone = true\n",
+            bob.ks.person(),
+            k.id
+        )
+        .into_bytes()
+    };
+    let accepts =
+        |at: i64| peer_accepts_all(&b, &bob.ks, &[(path.clone(), Some(bobs(at)))], |_| {});
+    assert!(!accepts(pending.at + 3600));
+    assert!(accepts(pending.at + 8 * 24 * 3600));
+    // A member's pending mark that links no new key does nothing but block: refused.
+    let squat = rotation_mark_path(removal, t.password);
+    assert!(!peer_accepts_all(
+        &b,
+        &bob.ks,
+        &[(squat, Some(mark_bytes(bob.ks.person(), false, None)))],
+        |_| {}
+    ));
+}

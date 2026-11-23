@@ -31,7 +31,7 @@ mod recovery;
 mod reseal;
 mod rotation;
 pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVERY};
-pub use rotation::{RotationItemView, RotationPlan, RotationView};
+pub use rotation::{RevokeLists, RotationItemView, RotationPlan, RotationView};
 
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
@@ -353,6 +353,9 @@ pub struct Vault {
     hold_all: bool,
     /// Each rotation list's removal change, once found (`rotation::removal_change`).
     removals: std::sync::Mutex<HashMap<EntityId, ChangeId>>,
+    /// Member device revokes found in history still to settle, and how far it was scanned
+    /// (`rotation::list_pending_revokes`).
+    revokes: std::sync::Mutex<rotation::RevokeScan>,
     /// This device's trusted head as last known (open, then each sync round): bounds what the
     /// security actions count as waiting, exactly as Ready to send does.
     trusted_head: Option<ChangeId>,
@@ -518,6 +521,7 @@ impl Vault {
             kept_aside: false,
             hold_all: false,
             removals: std::sync::Mutex::default(),
+            revokes: std::sync::Mutex::default(),
             trusted_head: None,
             #[cfg(test)]
             crash_after_reset: false,

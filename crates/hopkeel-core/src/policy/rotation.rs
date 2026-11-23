@@ -85,6 +85,18 @@ pub struct RotationMark {
     pub done: bool,
 }
 
+/// How long someone else's pending mark holds an item before any member who may change the
+/// credential may take it over (tiny round, N1).
+pub const MARK_TAKEOVER_SECS: i64 = 7 * 24 * 3600;
+
+/// Whether `new` may replace someone else's mark `old`: `old` is pending and at least
+/// [`MARK_TAKEOVER_SECS`] older than `new` (each `at` is its writer's clock, as every time in a
+/// vault is; a member allowed to take over could change the credential anyway).
+#[must_use]
+pub fn taken_over(old: &RotationMark, new: &RotationMark) -> bool {
+    !old.done && new.at.saturating_sub(old.at) >= MARK_TAKEOVER_SECS
+}
+
 /// `.hopkeel/rotate/<removal>.toml`.
 #[must_use]
 pub fn rotation_list_path(removal: EntityId) -> String {
