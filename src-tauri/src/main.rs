@@ -156,7 +156,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             members::list_members,
             changes::list_changes,
             changes::change_diff,
-            changes::accept_change,
             changes::accept_up_to,
             changes::endorse_change,
             changes::keep_ignoring,

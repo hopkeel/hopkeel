@@ -1006,6 +1006,34 @@ fn accept_up_to_a_signed_child_trusts_it_and_its_unverified_parent() {
     assert!(fresh.accepted.is_empty());
 }
 
+/// Sync center tiny round: accepting up to a change never reaches a side branch it doesn't build
+/// on; Accept all takes every waiting change, both branches.
+#[test]
+fn accept_up_to_leaves_a_side_branch_and_accept_all_takes_it() {
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "u")))],
+        "host: edit (no manifest)",
+    );
+    let side = w.raw(
+        &[&w.team],
+        &[(APP, Some(edited_app(&w, &w.team, "side")))],
+        "host: edit (no manifest)",
+    );
+    let tip = w.raw(&[&u, &side], &[], "merge (no manifest)");
+    let mut t = w.trust.clone();
+    let took = accept_up_to(&w.store, &mut t, &tip, &u).unwrap();
+    assert_eq!(took, vec![u.clone()]);
+    assert!(!t.accepted.contains(&side), "{:?}", t.accepted);
+    let mut all = w.trust.clone();
+    let took = accept_all(&w.store, &mut all, &tip).unwrap();
+    for c in [&u, &side, &tip] {
+        assert!(took.contains(c), "{took:?}");
+    }
+    assert_eq!(w.adv(&mut all, &tip).new_head.as_ref(), Some(&tip));
+}
+
 /// Sync center round 1 (I2): one change at a time is accepted only in order, whichever UI asks.
 #[test]
 fn accepting_one_change_before_its_unverified_parent_is_refused() {

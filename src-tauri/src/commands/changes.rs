@@ -166,23 +166,27 @@ impl Ignored {
     }
 }
 
-/// How many of `o`'s waiting changes Keep ignoring hides: those hidden at the current fetch and
-/// not accepted since. A newer fetch shows them all again.
+/// How many of `o`'s waiting changes Keep ignoring hides: those hidden at the current fetch that
+/// still wait for review. A change can stop waiting without being accepted (a signed child trusted
+/// once its parent is), so the ids are checked against what waits now. A newer fetch shows them
+/// all again. Judged only when something is hidden.
 pub(super) fn ignored_waiting(dir: &Path, o: &crate::state::OpenVault) -> u32 {
     let ig = Ignored::load(dir, o.vault.id());
-    let tip = o
-        .vault
-        .store()
-        .and_then(|st| st.get_ref(INCOMING).ok().flatten());
-    if ig.tip.as_deref() != tip.as_ref().map(|t| t.0.as_str()) {
+    let (Some(trust), Some(st)) = (o.trust.as_ref(), o.vault.store()) else {
+        return 0;
+    };
+    let tip = st.get_ref(INCOMING).ok().flatten();
+    if ig.ids.is_empty() || ig.tip.as_deref() != tip.as_ref().map(|t| t.0.as_str()) {
         return 0;
     }
-    let accepted = |id: &String| {
-        o.trust
-            .as_ref()
-            .is_some_and(|t| t.accepted.contains(&ChangeId(id.clone())))
+    let Ok(pending) = review::pending(&o.vault, trust) else {
+        return 0;
     };
-    u32::try_from(ig.ids.iter().filter(|id| !accepted(id)).count()).unwrap_or(u32::MAX)
+    let hidden = pending
+        .iter()
+        .filter(|(c, _)| ig.ids.contains(&c.0))
+        .count();
+    u32::try_from(hidden).unwrap_or(u32::MAX)
 }
 
 /// A change id from the webview: opaque here, its shape checked by core and its existence by the
@@ -692,9 +696,16 @@ impl AppState {
                 .trust
                 .as_mut()
                 .ok_or_else(|| AppError::invalid("this vault has no remote"))?;
+            let before = trust.accepted.clone();
             let out = f(&mut o.vault, trust, &keys, &conflicts);
-            // Saved even when `f` failed after moving the trusted head.
-            o.keep_trust(&self.paths.trust)?;
+            // Saved even when `f` failed after moving the trusted head. An acceptance that can't be
+            // saved is undone here too: it would vanish at restart, and the person is told it failed.
+            if let Err(e) = o.keep_trust(&self.paths.trust) {
+                if let Some(t) = o.trust.as_mut() {
+                    t.accepted = before;
+                }
+                return Err(e);
+            }
             out
         })
     }
@@ -817,7 +828,10 @@ impl AppState {
     }
 
     /// Accept for me only: device-local, never committed. Then a round from the new trusted head;
-    /// offline first, a round that can't reach the server applies it from the last fetch.
+    /// offline first, a round that can't reach the server applies it from the last fetch. Refused
+    /// while an earlier change waits. Tests only since the Sync center: the app accepts through
+    /// [`Self::accept_up_to_flow`] (no single-accept command any more).
+    #[cfg(test)]
     pub async fn accept_change_flow(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -854,10 +868,10 @@ impl AppState {
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         vault_id: &str,
-        change: &str,
+        change: Option<&str>,
     ) -> Result<u32> {
         let id = parse_id(vault_id)?;
-        let c = change_id(change)?;
+        let c = change.map(change_id).transpose()?;
         let n = blocking(self, move |s| {
             s.review_act(id, |v, trust, keys, _| {
                 {
@@ -866,12 +880,19 @@ impl AppState {
                     if cx.blocked {
                         return Err(AppError::new("Forbidden", BLOCKED));
                     }
-                    if !matches!(cx.kind_of(&c)?, ChangeKind::Unverified) || !cx.actionable(&c)? {
-                        return Err(AppError::invalid("that change isn't waiting for review"));
+                    if let Some(c) = &c {
+                        if !matches!(cx.kind_of(c)?, ChangeKind::Unverified) || !cx.actionable(c)? {
+                            return Err(AppError::invalid("that change isn't waiting for review"));
+                        }
                     }
                 }
                 let (st, tip) = incoming(v)?;
-                let ids = verify::accept_up_to(st, trust, &tip, &c).map_err(said)?;
+                // None: Accept all, every waiting change on every branch, as core sees the fetch.
+                let ids = match &c {
+                    Some(c) => verify::accept_up_to(st, trust, &tip, c),
+                    None => verify::accept_all(st, trust, &tip),
+                }
+                .map_err(said)?;
                 Ok(u32::try_from(ids.len()).unwrap_or(u32::MAX))
             })
         })
@@ -1018,32 +1039,19 @@ fn said(e: CoreError) -> AppError {
     }
 }
 
-/// Accept up to here (Sync center): the change and every earlier one still waiting, in order.
+/// Accept up to here (Sync center): the change and every earlier one still waiting, in order;
+/// no change: Accept all.
 #[tauri::command]
 #[specta::specta]
 pub async fn accept_up_to(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     vault_id: String,
-    change_id: String,
+    change_id: Option<String>,
 ) -> Result<u32> {
     state
         .inner()
-        .accept_up_to_flow(Arc::new(AppEmitter(app)), &vault_id, &change_id)
-        .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn accept_change(
-    app: AppHandle,
-    state: State<'_, Arc<AppState>>,
-    vault_id: String,
-    change_id: String,
-) -> Result<()> {
-    state
-        .inner()
-        .accept_change_flow(Arc::new(AppEmitter(app)), &vault_id, &change_id)
+        .accept_up_to_flow(Arc::new(AppEmitter(app)), &vault_id, change_id.as_deref())
         .await
 }
 
@@ -1129,6 +1137,54 @@ mod tests {
             SyncStateDto::UpToDate
         );
         (r, d, s, v.id, url)
+    }
+
+    /// Sync center tiny round (N1): an ignored change that stops waiting without being accepted
+    /// (a signed child trusted once its parent is accepted) never hides one that still waits.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ignored_change_trusted_through_its_parent_hides_nothing_still_waiting() {
+        let (_r, _d, s, vid, url) = setup().await;
+        let id = parse_id(&vid).unwrap();
+        // Cara, an admin, joins.
+        let (_dc, cara) = app().await;
+        let b = cara
+            .with(|u| crate::commands::members::my_bundle(u))
+            .unwrap();
+        s.add_person_bundle(emitter(), id, &b, hopkeel_core::policy::Role::Admin, &[])
+            .unwrap();
+        assert_eq!(sync(&s, &vid).await, SyncStateDto::UpToDate);
+        cara.add_team_vault(emitter(), form(&url)).await.unwrap();
+        cara.trust_first_use(vid.clone()).unwrap();
+        // P: from an unknown device. C: Cara's signed change on top of P. X: unsigned, on C.
+        let p = outside(&url, "db.example.com", "p.example.com");
+        let _ = sync(&cara, &vid).await;
+        cara.accept_change_flow(emitter(), &vid, &p).await.unwrap();
+        cara.save_host(host(&vid, "web")).unwrap();
+        let _ = sync(&cara, &vid).await;
+        let c = git(Path::new(&url), &["rev-parse", "main"]);
+        assert_ne!(c, p, "Cara's change went out");
+        let x = outside(&url, "p.example.com", "x.example.com");
+        assert_eq!(
+            sync(&s, &vid).await,
+            SyncStateDto::WaitingForReview { unverified: 3 }
+        );
+        s.keep_ignoring(&vid, &c).unwrap();
+        s.accept_change_flow(emitter(), &vid, &p).await.unwrap();
+        let l = s.list_changes(&vid, true).unwrap();
+        let waiting: Vec<_> = l
+            .changes
+            .iter()
+            .filter(|ch| ch.kind == ChangeKind::Unverified)
+            .map(|ch| ch.id.clone())
+            .collect();
+        assert_eq!(waiting, [x], "only X still waits");
+        let v = s
+            .list_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.id == vid)
+            .unwrap();
+        assert_eq!((v.unverified, v.ignored), (1, 0), "X still counts");
     }
 
     async fn sync(s: &Arc<AppState>, vid: &str) -> SyncStateDto {
@@ -1551,6 +1607,28 @@ mod tests {
         );
     }
 
+    /// Sync center tiny round (N3): when the trust file can't be saved, the accept is undone in
+    /// memory too, so "Nothing was accepted" stays true. (N2) Accept all takes every waiting change.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unsaved_accept_is_undone_and_accept_all_takes_every_waiting_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_r, _d, s, vid, url) = setup().await;
+        let _u1 = outside(&url, "db.example.com", "one.example.com");
+        let _u2 = outside(&url, "one.example.com", "two.example.com");
+        let _ = sync(&s, &vid).await;
+        let dir = s.paths.trust.clone();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let e = s.accept_up_to_flow(emitter(), &vid, None).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(e.is_err(), "the save failed");
+        let l = s.list_changes(&vid, false).unwrap();
+        assert!(l.accepted.is_empty(), "undone: {:?}", l.accepted);
+        assert_eq!(l.waiting, 2);
+        assert_eq!(s.accept_up_to_flow(emitter(), &vid, None).await.unwrap(), 2);
+        assert_eq!(s.list_changes(&vid, false).unwrap().waiting, 0);
+    }
+
     /// Sync center round 1 (I1, I2): accepting up to a change takes the earlier ones with it in
     /// one step; accepting one change alone is refused while an earlier one still waits.
     #[tokio::test(flavor = "multi_thread")]
@@ -1565,7 +1643,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.message, "Accept the earlier changes first.");
         assert!(s.list_changes(&vid, false).unwrap().accepted.is_empty());
-        let n = s.accept_up_to_flow(emitter(), &vid, &u2).await.unwrap();
+        let n = s
+            .accept_up_to_flow(emitter(), &vid, Some(&u2))
+            .await
+            .unwrap();
         assert_eq!(n, 2);
         let l = s.list_changes(&vid, false).unwrap();
         assert!(
@@ -1579,7 +1660,10 @@ mod tests {
         want.sort();
         assert_eq!(got, want);
         // Nothing waits any more: a second accept up to it is refused.
-        assert!(s.accept_up_to_flow(emitter(), &vid, &u2).await.is_err());
+        assert!(s
+            .accept_up_to_flow(emitter(), &vid, Some(&u2))
+            .await
+            .is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

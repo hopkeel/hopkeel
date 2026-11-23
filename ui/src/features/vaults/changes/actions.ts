@@ -55,12 +55,13 @@ export async function act(vaultId: string, c: ChangeDto, a: Act): Promise<boolea
 }
 
 /** "Accept up to here" (Sync center): core accepts `c` and every earlier change still waiting, in order, in one step
- * (a change its parent's acceptance made trusted never stops it). The vault stays busy meanwhile. */
-export async function acceptUpTo(vaultId: string, c: ChangeDto): Promise<boolean> {
+ * (a change its parent's acceptance made trusted never stops it); null: Accept all, every waiting change as core sees
+ * the fetch. The vault stays busy meanwhile. */
+export async function acceptUpTo(vaultId: string, c: ChangeDto | null): Promise<boolean> {
   if (useChangesRev.getState().busy) return false;
-  useChangesRev.setState({ busy: c.id, vault: vaultId, err: null, status: null });
+  useChangesRev.setState({ busy: c?.id ?? "all", vault: vaultId, err: null, status: null });
   try {
-    const n = await commands.acceptUpTo(vaultId, c.id);
+    const n = await commands.acceptUpTo(vaultId, c?.id ?? null);
     useChangesRev.setState({
       status: `${n} ${n === 1 ? "change" : "changes"} accepted for you only. Nothing new is signed or sent.`,
     });

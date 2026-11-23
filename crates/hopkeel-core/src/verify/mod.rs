@@ -21,8 +21,8 @@ use crate::vault::paths::{
 use crate::Result;
 
 pub use trust::{
-    accept, accept_one, accept_up_to, advance, endorse_refusal, first_use, Advance, FirstUse,
-    SignedBy, TeamView, TrustState,
+    accept, accept_all, accept_one, accept_up_to, advance, endorse_refusal, first_use, Advance,
+    FirstUse, SignedBy, TeamView, TrustState,
 };
 
 /// Why a change is not verified. Carries names and paths, never file contents.

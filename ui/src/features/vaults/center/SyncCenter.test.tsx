@@ -14,7 +14,6 @@ vi.mock("../../../bindings", () => ({
     listChanges: vi.fn(),
     sendChanges: vi.fn(async () => ({ type: "UpToDate" })),
     discardWaiting: vi.fn(async () => null),
-    acceptChange: vi.fn(async () => null),
     acceptUpTo: vi.fn(async () => 3),
     changeDiff: vi.fn(async () => ({
       change: { id: "x", short: "aaaaaaa" },
@@ -243,13 +242,12 @@ it("accept_up_to_here_accepts_the_chain_in_one_step", async () => {
   await userEvent.click(third);
   expect(commands.acceptUpTo).toHaveBeenCalledTimes(1);
   expect(commands.acceptUpTo).toHaveBeenCalledWith("t1", C);
-  expect(commands.acceptChange).not.toHaveBeenCalled();
   expect(
     await screen.findByText("3 changes accepted for you only. Nothing new is signed or sent."),
   ).toBeInTheDocument();
-  // Accept all accepts up to the newest row.
+  // Accept all takes every waiting change as core sees the fetch, every branch (tiny round N2).
   await userEvent.click(screen.getByRole("button", { name: "Accept all 3 changes" }));
-  await waitFor(() => expect(commands.acceptUpTo).toHaveBeenLastCalledWith("t1", C));
+  await waitFor(() => expect(commands.acceptUpTo).toHaveBeenLastCalledWith("t1", null));
   // A refusal is said, and nothing was taken.
   vi.mocked(commands.acceptUpTo).mockRejectedValueOnce({
     kind: "Forbidden",
@@ -342,8 +340,13 @@ it("a_personal_vault_without_a_server_lives_on_this_computer", async () => {
 });
 
 it("the_lead_line_says_nothing_leaves_only_when_every_vault_asks_first", () => {
-  show([personal, vault({ ask_before_sending: true })], "all");
+  const { unmount } = show([personal, vault({ ask_before_sending: true })], "all");
   expect(screen.getByText(/Nothing leaves this device until you send it\./)).toBeInTheDocument();
+  unmount();
+  // A personal vault with a server sends on its own: the line can't claim nothing leaves (tiny round N5).
+  const synced = { ...personal, remote: "git@git.example.com:me/vault.git", state: { type: "UpToDate" as const } };
+  show([synced, vault({ ask_before_sending: true })], "all");
+  expect(screen.getByText(/Changes go out on their own\./)).toBeInTheDocument();
 });
 
 it("an_offline_send_never_claims_it_was_sent", async () => {

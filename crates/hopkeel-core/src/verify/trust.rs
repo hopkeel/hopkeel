@@ -177,6 +177,24 @@ pub fn accept_up_to(
     Ok(ids)
 }
 
+/// Accept all (Sync center): every change waiting for review against `tip`, every branch, in one
+/// step. Returns them, oldest first; `NotFound` when nothing waits.
+pub fn accept_all(
+    store: &dyn VaultStore,
+    trust: &mut TrustState,
+    tip: &ChangeId,
+) -> Result<Vec<ChangeId>> {
+    let a = advance(store, &mut trust.clone(), tip)?;
+    if a.rewritten || a.unverified.is_empty() {
+        return Err(CoreError::NotFound("nothing is waiting for review".into()));
+    }
+    let ids: Vec<ChangeId> = a.unverified.into_iter().map(|(c, _)| c).collect();
+    for c in &ids {
+        accept(trust, c);
+    }
+    Ok(ids)
+}
+
 /// Accept `target` alone, refused while a change it builds on still waits for review.
 pub fn accept_one(
     store: &dyn VaultStore,

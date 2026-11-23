@@ -118,7 +118,6 @@ export function CameIn({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const k = rows.findIndex((c) => cantAccept(c) !== null);
   const stopWhy = k >= 0 ? `Change ${k + 1} can't be accepted: ${cantAccept(rows[k] as ChangeDto)}` : null;
   const stopAt = (i: number) => (k >= 0 && i >= k ? `${why}-stop` : null);
-  const newest = rows[rows.length - 1];
   return (
     <section className="sc-sec" aria-labelledby={`${why}-h`}>
       <div className="sc-sech">
@@ -131,7 +130,7 @@ export function CameIn({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
               aria-label={`Accept all ${changes(rows.length)}`}
               aria-describedby={stopAt(rows.length - 1) ?? undefined}
               disabled={busy || stopAt(rows.length - 1) !== null}
-              onClick={() => newest && void acceptUpTo(vault.id, newest)}
+              onClick={() => void acceptUpTo(vault.id, null)}
             >
               Accept all
             </button>

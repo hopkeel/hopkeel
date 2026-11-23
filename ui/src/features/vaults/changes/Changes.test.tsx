@@ -7,7 +7,7 @@ vi.mock("../../../bindings", () => ({
   commands: {
     listChanges: vi.fn(),
     changeDiff: vi.fn(),
-    acceptChange: vi.fn(async () => null),
+    acceptUpTo: vi.fn(async () => 1),
     endorseChange: vi.fn(async () => "eeeeeee"),
     keepIgnoring: vi.fn(async () => null),
     syncNow: vi.fn(async () => ({ type: "UpToDate" })),
@@ -112,7 +112,7 @@ it("changes_cards_actions_order_and_viewer_variant", async () => {
   expect(screen.getByText(/1 newer change waits for review/)).toBeInTheDocument();
   await userEvent.click(within(card).getByRole("button", { name: "Review in Sync center" }));
   expect(useSyncCenter.getState().view).toBe("t1");
-  expect(commands.acceptChange).not.toHaveBeenCalled();
+  expect(commands.acceptUpTo).not.toHaveBeenCalled();
   unmount();
 
   // Marco, a viewer of prod/: Endorse greyed with the reason as text (P88); review still works.

@@ -155,7 +155,6 @@
     "allow-conflict-detail",
     "allow-resolve-conflict",
     "allow-change-diff",
-    "allow-accept-change",
     "allow-accept-up-to",
     "allow-endorse-change",
     "allow-keep-ignoring",

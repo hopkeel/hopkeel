@@ -49,9 +49,10 @@ export function AllVaults({ heading }: Readonly<{ heading: Ref<HTMLHeadingElemen
   const interval = useSyncSettings((s) => s.interval_min);
   const now = useNow();
   const syncable = vaults.filter(canSync);
-  // True only when every team vault asks before sending (owner call, round 1): otherwise most changes go out alone.
-  const teams = vaults.filter((v) => v.role !== "owner");
-  const holdAll = teams.length > 0 && teams.every((v) => v.ask_before_sending);
+  // True only when every vault with a server asks before sending (owner call, round 1; a personal vault never asks):
+  // otherwise most changes go out on their own.
+  const synced = vaults.filter((v) => v.remote);
+  const holdAll = synced.length > 0 && synced.every((v) => v.ask_before_sending);
   return (
     <>
       <h1 ref={heading} tabIndex={-1}>

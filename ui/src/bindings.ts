@@ -250,9 +250,11 @@ export const commands = {
 	listMembers: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<MembersDto>("list_members", { vaultId }, options),
 	listChanges: (vaultId: string, showIgnored: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ChangesDto>("list_changes", { vaultId, showIgnored }, options),
 	changeDiff: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ChangeDiffDto>("change_diff", { vaultId, changeId }, options),
-	acceptChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("accept_change", { vaultId, changeId }, options),
-	/**  Accept up to here (Sync center): the change and every earlier one still waiting, in order. */
-	acceptUpTo: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("accept_up_to", { vaultId, changeId }, options),
+	/**
+	 *  Accept up to here (Sync center): the change and every earlier one still waiting, in order;
+	 *  no change: Accept all.
+	 */
+	acceptUpTo: (vaultId: string, changeId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("accept_up_to", { vaultId, changeId }, options),
 	/**  Returns the endorse change's short id, for display (ids stay opaque to the webview). */
 	endorseChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("endorse_change", { vaultId, changeId }, options),
 	keepIgnoring: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("keep_ignoring", { vaultId, changeId }, options),
