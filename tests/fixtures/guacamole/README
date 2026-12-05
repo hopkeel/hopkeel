@@ -16,6 +16,7 @@ localhost). Tests trust ../gitea/ca/ca.pem explicitly; nothing turns verificatio
 Users
   ana     ana-it-password     9441, then a TOTP code (key GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ, SHA-1, 6, 30 s)
   ben     ben-it-password     9441, password only (TOTP off for him)
+  cara    cara-it-password    9441, no TOTP key yet: the server offers enrolment
   lee     lee-it-password     9441, through OpenLDAP (TOTP off)
   olivia  olivia-it-password  9442, Keycloak OpenID
   sam     sam-it-password     9443, Keycloak SAML

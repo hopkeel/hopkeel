@@ -116,10 +116,13 @@ fn each_server_says_what_it_expects() {
         ]
     );
 
-    let SignIn::Redirect { field, url } = server(OPENID).sign_in(&[]).unwrap() else {
+    let SignIn::Redirect { field, sso } = server(OPENID).sign_in(&[]).unwrap() else {
         panic!("the OpenID server should redirect")
     };
     assert_eq!(field, "id_token");
+    assert_eq!(sso.idp_host, "localhost");
+    assert_eq!(sso.return_to.as_deref(), Some(OPENID));
+    let url = sso.url;
     assert!(
         url.starts_with("https://localhost:9444/realms/hopkeel/protocol/openid-connect/auth?"),
         "{url}"
@@ -131,10 +134,12 @@ fn each_server_says_what_it_expects() {
     );
     assert!(url.contains("nonce="), "{url}");
 
-    let SignIn::Redirect { field, url } = server(SAML).sign_in(&[]).unwrap() else {
+    let SignIn::Redirect { field, sso } = server(SAML).sign_in(&[]).unwrap() else {
         panic!("the SAML server should redirect")
     };
     assert_eq!(field, "state");
+    assert_eq!(sso.return_to, None);
+    let url = sso.url;
     assert!(
         url.starts_with("https://localhost:9444/realms/hopkeel/protocol/saml?SAMLRequest="),
         "{url}"
@@ -212,6 +217,29 @@ fn password_then_totp_code_signs_in() {
     };
     assert_eq!(session.username, "ana");
     assert!(!g.connections(&session).unwrap().is_empty());
+}
+
+#[test]
+fn a_user_without_a_totp_key_is_offered_enrolment() {
+    if !enabled() {
+        return;
+    }
+    use secrecy::ExposeSecret;
+    let (u, p) = (s("cara"), s("cara-it-password"));
+    let SignIn::Needs(fields) = server(PASSWORD)
+        .sign_in(&[("username", &u), ("password", &p)])
+        .unwrap()
+    else {
+        panic!("cara should be asked to enrol")
+    };
+    assert_eq!(fields[0].name, "guac-totp");
+    let FieldKind::Enrol(en) = &fields[0].kind else {
+        panic!("expected Enrol, got {:?}", fields[0].kind)
+    };
+    assert!(TotpSecret::from_base32(en.secret().expose_secret()).is_ok());
+    assert!(en.key_uri().expose_secret().starts_with("otpauth://totp/"));
+    assert!(en.qr_code().expose_secret().starts_with("data:image/png"));
+    assert_eq!((en.digits, en.period), (6, 30));
 }
 
 #[test]
@@ -389,12 +417,12 @@ fn openid_id_token_from_keycloak_is_exchanged_for_a_session() {
         return;
     }
     let g = server(OPENID);
-    let SignIn::Redirect { url, .. } = g.sign_in(&[]).unwrap() else {
+    let SignIn::Redirect { sso, .. } = g.sign_in(&[]).unwrap() else {
         panic!("the OpenID server should redirect")
     };
     // What the G2 sign-in window will do: follow the IdP's form until it sends the browser back
     // to the server root with the id_token in the fragment.
-    let (status, location, _) = Browser::new().idp_sign_in(&url, "olivia");
+    let (status, location, _) = Browser::new().idp_sign_in(&sso.url, "olivia");
     assert_eq!(status, 302);
     let (root, fragment) = location.split_once('#').unwrap();
     assert_eq!(root, g.url());
@@ -420,12 +448,12 @@ fn saml_sign_in_ends_with_a_state_that_is_exchanged_once() {
         return;
     }
     let g = server(SAML);
-    let SignIn::Redirect { field, url } = g.sign_in(&[]).unwrap() else {
+    let SignIn::Redirect { field, sso } = g.sign_in(&[]).unwrap() else {
         panic!("the SAML server should redirect")
     };
     assert_eq!(field, "state");
     let mut b = Browser::new();
-    let (status, _, page) = b.idp_sign_in(&url, "sam");
+    let (status, _, page) = b.idp_sign_in(&sso.url, "sam");
     // Keycloak answers with a self-posting form to the server's assertion consumer.
     assert_eq!(status, 200, "{page}");
     let acs = attr_after(&page, "<form", "action");

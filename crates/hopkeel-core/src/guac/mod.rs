@@ -14,6 +14,7 @@ mod wire;
 use std::time::Duration;
 
 use secrecy::{ExposeSecret, SecretString};
+use zeroize::Zeroizing;
 
 use crate::{CoreError, Result};
 
@@ -23,6 +24,8 @@ const TOKEN_HEADER: &str = "Guacamole-Token";
 const FORM: &str = "application/x-www-form-urlencoded";
 /// Replaces the shared agent's git user agent, which this server has no use for.
 const USER_AGENT: &str = "hopkeel";
+/// The largest `/api/tokens` answer read (a real one is well under 1 KiB).
+const TOKEN_REPLY_CAP: usize = 64 * 1024;
 
 /// A Guacamole server: its base URL (always ending in `/`) and an HTTPS agent for it.
 pub struct Server {
@@ -70,12 +73,85 @@ pub enum FieldKind {
     Password,
     /// A one-time code from an authenticator app (Guacamole's TOTP extension).
     Code,
-    /// Single sign-on: open `url` at the identity provider; the answer comes back to the server.
-    Redirect {
-        /// The identity provider's sign-in URL, as the server built it.
-        url: String,
-    },
+    /// A one-time code from a key the user hasn't set up yet: show the [`Enrolment`] (QR code
+    /// or key) so they can add it to their app, then ask for a code from it.
+    Enrol(Enrolment),
+    /// Single sign-on at an identity provider; the answer comes back to the server.
+    Redirect(SsoRedirect),
 }
+
+/// A checked single sign-on address (M3b-R9): absolute `https:`, with a host and no user name
+/// or password; for OpenID, coming back to the server's own origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoRedirect {
+    /// The identity provider's sign-in URL, as the server built it (nonce or request inside).
+    pub url: String,
+    /// The identity provider's host, to show the person signing in where they are.
+    pub idp_host: String,
+    /// OpenID: the `redirect_uri` the identity provider sends the `id_token` back to. `None`
+    /// for SAML, which comes back through the server's own callback to [`Server::url`].
+    pub return_to: Option<String>,
+}
+
+/// TOTP enrolment details, offered while the user's key is unconfirmed. The key, its
+/// `otpauth:` URI and the QR code of it are secret; `Debug` shows none of them.
+#[derive(Clone)]
+pub struct Enrolment {
+    secret: SecretString,
+    key_uri: SecretString,
+    qr_code: SecretString,
+    /// Code length.
+    pub digits: u32,
+    /// Seconds per code.
+    pub period: u32,
+    /// The hash (`sha1`, `sha256`, `sha512`).
+    pub mode: String,
+    /// The issuer name the server puts in the key URI.
+    pub issuer: Option<String>,
+}
+
+impl Enrolment {
+    /// The key, base32, for typing into an authenticator app.
+    #[must_use]
+    pub fn secret(&self) -> &SecretString {
+        &self.secret
+    }
+
+    /// The `otpauth://totp/…` URI holding the key.
+    #[must_use]
+    pub fn key_uri(&self) -> &SecretString {
+        &self.key_uri
+    }
+
+    /// The key URI as a QR code, a `data:image/png;base64,…` URL (may be empty).
+    #[must_use]
+    pub fn qr_code(&self) -> &SecretString {
+        &self.qr_code
+    }
+}
+
+impl std::fmt::Debug for Enrolment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Enrolment")
+            .field("digits", &self.digits)
+            .field("period", &self.period)
+            .field("mode", &self.mode)
+            .field("secret", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Enrolment {
+    fn eq(&self, o: &Self) -> bool {
+        self.secret.expose_secret() == o.secret.expose_secret()
+            && self.key_uri.expose_secret() == o.key_uri.expose_secret()
+            && self.qr_code.expose_secret() == o.qr_code.expose_secret()
+            && (self.digits, self.period, &self.mode, &self.issuer)
+                == (o.digits, o.period, &o.mode, &o.issuer)
+    }
+}
+
+impl Eq for Enrolment {}
 
 /// Where a sign-in attempt stands.
 #[derive(Debug)]
@@ -90,8 +166,8 @@ pub enum SignIn {
     Redirect {
         /// The field the answer goes in: `id_token` (OpenID) or `state` (SAML).
         field: String,
-        /// The identity provider's sign-in URL, with the server's nonce or request in it.
-        url: String,
+        /// Where to sign in, already checked.
+        sso: SsoRedirect,
     },
 }
 
@@ -207,7 +283,7 @@ impl Server {
         if status != 401 && status != 403 {
             return Err(unexpected(status));
         }
-        let fields = wire::fields(e.expected.as_deref().unwrap_or_default())?;
+        let fields = wire::fields(e.expected.as_deref().unwrap_or_default(), &self.base)?;
         let all_answered = !answers.is_empty()
             && fields
                 .iter()
@@ -215,7 +291,7 @@ impl Server {
         if e.kind == "INVALID_CREDENTIALS" && all_answered {
             let sso = fields
                 .iter()
-                .any(|f| matches!(f.kind, FieldKind::Redirect { .. }));
+                .any(|f| matches!(f.kind, FieldKind::Redirect(_)));
             return Err(self.refused(if sso {
                 "the single sign-on was not accepted"
             } else {
@@ -227,16 +303,13 @@ impl Server {
                 "refused the sign-in without saying what it needs".into(),
             ));
         }
-        if let Some(Field {
-            name,
-            kind: FieldKind::Redirect { url },
-        }) = fields
-            .iter()
-            .find(|f| matches!(f.kind, FieldKind::Redirect { .. }))
-        {
+        if let Some((name, sso)) = fields.iter().find_map(|f| match &f.kind {
+            FieldKind::Redirect(sso) => Some((&f.name, sso)),
+            _ => None,
+        }) {
             return Ok(SignIn::Redirect {
                 field: name.clone(),
-                url: url.clone(),
+                sso: sso.clone(),
             });
         }
         Ok(SignIn::Needs(fields))
@@ -260,6 +333,11 @@ impl Server {
     }
 
     fn exchange(&self, field: &str, value: &SecretString) -> Result<Session> {
+        // An empty answer is a sign-in that failed on the way back (a SAML return to the bare
+        // root, say): refused here, not left to the server.
+        if value.expose_secret().is_empty() {
+            return Err(self.refused("the single sign-on was not accepted"));
+        }
         match self.sign_in(&[(field, value)])? {
             SignIn::Done(s) => Ok(s),
             // The server asked again for what was just given: it didn't take it.
@@ -272,15 +350,25 @@ impl Server {
     /// Every connection the session may open, across all its data sources, groups flattened
     /// into each connection's `groups` path.
     ///
+    /// A data source that has no tree for this user (404) is skipped, so one odd extension
+    /// doesn't hide the rest. With no data sources listed, the signing-in one is read.
+    ///
     /// Errors: `SignInNeeded` when the token has expired or was signed out.
     pub fn connections(&self, s: &Session) -> Result<Vec<Connection>> {
         let mut out = vec![];
-        for ds in &s.data_sources {
+        let sources = if s.data_sources.is_empty() {
+            std::slice::from_ref(&s.data_source)
+        } else {
+            &s.data_sources[..]
+        };
+        for ds in sources {
             let path = format!(
                 "api/session/data/{}/connectionGroups/ROOT/tree",
                 path_segment(ds)
             );
-            let body = self.get(s, &path)?;
+            let Some(body) = self.get(s, &path)? else {
+                continue;
+            };
             let root: wire::Group = serde_json::from_str(&body).map_err(|e| {
                 CoreError::Guac(format!("sent a connection list Hopkeel can't read ({e})"))
             })?;
@@ -302,12 +390,13 @@ impl Server {
             .call()
             .map_err(net)?;
         match r.status().as_u16() {
-            200..=299 | 403 => Ok(()),
+            200..=299 | 401 | 403 => Ok(()),
             other => Err(unexpected(other)),
         }
     }
 
-    fn get(&self, s: &Session, path: &str) -> Result<String> {
+    /// The body of a session GET; `None` for a 404.
+    fn get(&self, s: &Session, path: &str) -> Result<Option<String>> {
         let r = self
             .agent
             .get(&format!("{}{path}", self.base))
@@ -321,13 +410,16 @@ impl Server {
         if status == 401 || status == 403 {
             return Err(CoreError::SignInNeeded);
         }
+        if status == 404 {
+            return Ok(None);
+        }
         if status != 200 {
             return Err(unexpected(status));
         }
-        read(r)
+        read(r).map(Some)
     }
 
-    fn post_tokens(&self, pairs: &[(&str, &str)]) -> Result<(u16, zeroize::Zeroizing<String>)> {
+    fn post_tokens(&self, pairs: &[(&str, &str)]) -> Result<(u16, Zeroizing<Vec<u8>>)> {
         let body = wire::form(pairs);
         // The content type is required even for an empty body: without it the server fails the
         // call with an internal error instead of saying what it expects.
@@ -340,12 +432,11 @@ impl Server {
             .send(body.as_bytes())
             .map_err(net)?;
         let status = r.status().as_u16();
-        // Wiped on drop: a successful answer holds the auth token.
-        Ok((status, zeroize::Zeroizing::new(read(r)?)))
+        Ok((status, read_secret(r)?))
     }
 
-    fn session(&self, body: &str) -> Result<Session> {
-        let t: wire::TokenReply = serde_json::from_str(body).map_err(|_| {
+    fn session(&self, body: &[u8]) -> Result<Session> {
+        let t: wire::TokenReply = serde_json::from_slice(body).map_err(|_| {
             CoreError::Guac("signed in but sent an answer Hopkeel can't read".into())
         })?;
         Ok(Session {
@@ -356,8 +447,8 @@ impl Server {
         })
     }
 
-    fn api_error(&self, status: u16, body: &str) -> Result<wire::ApiError> {
-        serde_json::from_str(body).map_err(|_| unexpected(status))
+    fn api_error(&self, status: u16, body: &[u8]) -> Result<wire::ApiError> {
+        serde_json::from_slice(body).map_err(|_| unexpected(status))
     }
 
     fn refused(&self, reason: &str) -> CoreError {
@@ -375,6 +466,42 @@ fn path_segment(s: &str) -> String {
 
 fn read(r: ureq::http::Response<ureq::Body>) -> Result<String> {
     r.into_body().read_to_string().map_err(net)
+}
+
+/// A `/api/tokens` answer, read into one buffer sized up front and wiped on drop: a successful
+/// answer holds the auth token, and a growing buffer would leave copies of it in freed memory.
+fn read_secret(r: ureq::http::Response<ureq::Body>) -> Result<Zeroizing<Vec<u8>>> {
+    use std::io::Read;
+    let too_large = || CoreError::Guac("sent a sign-in answer that is too large".into());
+    let declared = r
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok());
+    let cap = match declared {
+        Some(n) if n > TOKEN_REPLY_CAP => return Err(too_large()),
+        Some(n) => n,
+        None => TOKEN_REPLY_CAP,
+    };
+    // One byte over the cap tells "exactly full" from "more to come".
+    let mut buf = Zeroizing::new(vec![0u8; cap + 1]);
+    let limit = u64::try_from(cap + 1).unwrap_or(u64::MAX);
+    let mut body = r.into_body().into_with_config().limit(limit).reader();
+    let mut n = 0;
+    while n < buf.len() {
+        match body.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) if n >= cap => return Err(too_large()),
+            Err(e) => return Err(CoreError::Guac(format!("broke off its answer ({e})"))),
+        }
+    }
+    if n > cap {
+        return Err(too_large());
+    }
+    buf.truncate(n);
+    Ok(buf)
 }
 
 fn unexpected(status: u16) -> CoreError {
@@ -577,21 +704,66 @@ mod tests {
             false,
         );
         let r = server(port).sign_in(&[]).unwrap();
-        let SignIn::Redirect { field, url } = r else {
+        let SignIn::Redirect { field, sso } = r else {
             panic!("expected Redirect, got {r:?}")
         };
         assert_eq!(field, "state");
-        assert_eq!(url, "https://idp.example/saml?SAMLRequest=x");
+        assert_eq!(sso.url, "https://idp.example/saml?SAMLRequest=x");
+        assert_eq!(sso.idp_host, "idp.example");
+        assert_eq!(sso.return_to, None);
+    }
+
+    /// The server's own root, percent-encoded, from the Host header of the request it got.
+    fn own_root(req: &str) -> String {
+        let host = req
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("host: ")
+                    .or_else(|| l.strip_prefix("Host: "))
+            })
+            .unwrap();
+        format!(
+            "https%3A%2F%2F{}%2Fguac%2F",
+            host.trim().replace(':', "%3A")
+        )
+    }
+
+    #[test]
+    fn an_openid_redirect_names_where_it_comes_back() {
+        let (port, _rx) = serve(
+            |req| {
+                status_json(
+                    403,
+                    &format!(
+                        r#"{{"expected":[{{"name":"id_token","type":"REDIRECT",
+                        "redirectUrl":"https://login.idp.example/auth?response_type=id_token&redirect_uri={}&nonce=n"}}],
+                        "type":"INVALID_CREDENTIALS"}}"#,
+                        own_root(req)
+                    ),
+                )
+            },
+            false,
+        );
+        let g = server(port);
+        let SignIn::Redirect { sso, .. } = g.sign_in(&[]).unwrap() else {
+            panic!("expected Redirect")
+        };
+        assert_eq!(sso.idp_host, "login.idp.example");
+        assert_eq!(sso.return_to.as_deref(), Some(g.url()));
     }
 
     #[test]
     fn a_refused_id_token_says_single_sign_on() {
         let (port, _rx) = serve(
-            |_| {
+            |req| {
                 status_json(
                     403,
-                    r#"{"expected":[{"name":"id_token","type":"REDIRECT",
-                    "redirectUrl":"https://idp.example/auth"}],"type":"INVALID_CREDENTIALS"}"#,
+                    &format!(
+                        r#"{{"expected":[{{"name":"id_token","type":"REDIRECT",
+                        "redirectUrl":"https://idp.example/auth?redirect_uri={}"}}],
+                        "type":"INVALID_CREDENTIALS"}}"#,
+                        own_root(req)
+                    ),
                 )
             },
             false,
@@ -610,5 +782,230 @@ mod tests {
     fn the_session_debug_hides_the_token() {
         let d = format!("{:?}", session());
         assert!(!d.contains("tok-123") && d.contains("redacted"), "{d}");
+    }
+
+    /// A server that answers every request with `reply`.
+    fn answering(reply: Vec<u8>) -> Server {
+        let (port, _rx) = serve(move |_| reply.clone(), false);
+        server(port)
+    }
+
+    fn raw(code: u16, ctype: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {code} X\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// What one sign-in round came to, in a form a table can hold.
+    fn outcome(r: Result<SignIn>) -> String {
+        match r {
+            Ok(SignIn::Done(s)) => format!("Done({})", s.username),
+            Ok(SignIn::Needs(f)) => format!(
+                "Needs({})",
+                f.iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Ok(SignIn::Redirect { field, .. }) => format!("Redirect({field})"),
+            Err(CoreError::AuthFailed { reason, .. }) => format!("AuthFailed({reason})"),
+            Err(CoreError::SignInNeeded) => "SignInNeeded".into(),
+            Err(CoreError::Guac(m)) => format!("Guac({m})"),
+            Err(e) => format!("other({e})"),
+        }
+    }
+
+    const USER_PASS: &str =
+        r#"[{"name":"username","type":"USERNAME"},{"name":"password","type":"PASSWORD"}]"#;
+    const TOTP: &str = r#"[{"name":"guac-totp","type":"GUAC_TOTP_CODE"}]"#;
+    const SSO: &str = r#"[{"name":"state","type":"REDIRECT",
+        "redirectUrl":"https://idp.example/saml?SAMLRequest=x&RelayState=y"}]"#;
+    const TOKEN_OK: &str = r#"{"authToken":"tok-9","username":"ana","dataSource":"postgresql","availableDataSources":["postgresql"]}"#;
+
+    #[test]
+    fn the_sign_in_decision_table() {
+        let err = |code: u16, kind: &str, expected: &str| {
+            let exp = if expected.is_empty() {
+                String::new()
+            } else {
+                format!(r#","expected":{expected}"#)
+            };
+            status_json(code, &format!(r#"{{"message":"m","type":"{kind}"{exp}}}"#))
+        };
+        let html = |code| raw(code, "text/html", "<html>proxy says no</html>");
+        // (what the server answers, the field names answered, the outcome)
+        let rows: Vec<(Vec<u8>, &[&str], &str)> = vec![
+            (
+                err(403, "INVALID_CREDENTIALS", USER_PASS),
+                &[],
+                "Needs(username,password)",
+            ),
+            (
+                err(401, "INVALID_CREDENTIALS", USER_PASS),
+                &[],
+                "Needs(username,password)",
+            ),
+            // An answer that leaves an expected field out is asked again, not called wrong.
+            (
+                err(403, "INVALID_CREDENTIALS", USER_PASS),
+                &["username"],
+                "Needs(username,password)",
+            ),
+            (
+                err(403, "INVALID_CREDENTIALS", USER_PASS),
+                &["username", "password"],
+                "AuthFailed(the user name, password or code was not accepted)",
+            ),
+            (
+                err(403, "INSUFFICIENT_CREDENTIALS", TOTP),
+                &["username", "password"],
+                "Needs(guac-totp)",
+            ),
+            (
+                status_json(
+                    400,
+                    r#"{"message":"Provided TOTP code is not valid.","type":"BAD_REQUEST"}"#,
+                ),
+                &["username", "password", "guac-totp"],
+                "AuthFailed(the server refused the sign-in: Provided TOTP code is not valid.)",
+            ),
+            (err(403, "INVALID_CREDENTIALS", SSO), &[], "Redirect(state)"),
+            (
+                err(403, "INVALID_CREDENTIALS", SSO),
+                &["state"],
+                "AuthFailed(the single sign-on was not accepted)",
+            ),
+            (
+                err(403, "INVALID_CREDENTIALS", ""),
+                &[],
+                "Guac(refused the sign-in without saying what it needs)",
+            ),
+            (html(403), &[], "Guac(answered with HTTP status 403)"),
+            (html(401), &[], "Guac(answered with HTTP status 401)"),
+            (
+                raw(500, "text/plain", "boom"),
+                &[],
+                "Guac(answered with HTTP status 500)",
+            ),
+            (ok_json(TOKEN_OK), &["username", "password"], "Done(ana)"),
+        ];
+        let value = SecretString::from("v");
+        for (reply, names, want) in rows {
+            let answers: Vec<(&str, &SecretString)> = names.iter().map(|n| (*n, &value)).collect();
+            let got = outcome(answering(reply).sign_in(&answers));
+            assert_eq!(got, want, "answers {names:?}");
+        }
+    }
+
+    #[test]
+    fn exchanges_map_every_answer() {
+        let state = SecretString::from("st-1");
+        // A state the server takes is a session, posted as `state=`.
+        let (port, rx) = serve(|_| ok_json(TOKEN_OK), false);
+        assert_eq!(server(port).exchange_state(&state).unwrap().username, "ana");
+        assert!(rx.recv().unwrap().starts_with("POST /guac/api/tokens "));
+        // Asked again for the redirect, or for a password instead: not accepted.
+        let again = status_json(
+            403,
+            r#"{"type":"INSUFFICIENT_CREDENTIALS","expected":[{"name":"state","type":"REDIRECT",
+            "redirectUrl":"https://idp.example/saml?SAMLRequest=x"}]}"#,
+        );
+        let password = status_json(
+            403,
+            &format!(r#"{{"type":"INVALID_CREDENTIALS","expected":{USER_PASS}}}"#),
+        );
+        for reply in [again, password] {
+            let got = outcome(answering(reply).exchange_state(&state).map(SignIn::Done));
+            assert_eq!(got, "AuthFailed(the single sign-on was not accepted)");
+        }
+    }
+
+    #[test]
+    fn an_empty_sso_answer_is_refused_before_any_request() {
+        let (port, rx) = serve(|_| ok_json(TOKEN_OK), false);
+        let g = server(port);
+        let empty = SecretString::from("");
+        for got in [g.exchange_state(&empty), g.exchange_id_token(&empty)] {
+            assert_eq!(
+                outcome(got.map(SignIn::Done)),
+                "AuthFailed(the single sign-on was not accepted)"
+            );
+        }
+        assert!(rx
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err());
+    }
+
+    #[test]
+    fn sign_out_counts_a_dead_token_as_signed_out() {
+        for (code, ok) in [
+            (200, true),
+            (204, true),
+            (401, true),
+            (403, true),
+            (404, false),
+            (500, false),
+        ] {
+            let got = answering(raw(code, "text/plain", "")).sign_out(&session());
+            assert_eq!(got.is_ok(), ok, "{code}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_401_on_a_session_call_means_sign_in_again() {
+        let e = answering(raw(401, "text/plain", ""))
+            .connections(&session())
+            .unwrap_err();
+        assert!(matches!(e, CoreError::SignInNeeded), "{e}");
+    }
+
+    #[test]
+    fn a_data_source_without_a_tree_is_skipped() {
+        let (port, _rx) = serve(
+            |req| {
+                if req.contains("/data/postgresql/") {
+                    raw(404, "application/json", r#"{"type":"NOT_FOUND"}"#)
+                } else {
+                    ok_json(
+                        r#"{"name":"ROOT","childConnections":[{"name":"L","identifier":"7","protocol":"vnc"}]}"#,
+                    )
+                }
+            },
+            false,
+        );
+        let got = server(port).connections(&session()).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].data_source, "ldap");
+    }
+
+    #[test]
+    fn no_listed_data_sources_falls_back_to_the_signing_in_one() {
+        let (port, rx) = serve(|_| ok_json(r#"{"name":"ROOT"}"#), false);
+        let mut s = session();
+        s.data_sources.clear();
+        server(port).connections(&s).unwrap();
+        let line = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a tree request");
+        assert!(
+            line.starts_with("GET /guac/api/session/data/openid/"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn an_oversized_token_reply_is_refused() {
+        let big = format!(
+            r#"{{"authToken":"t","username":"{}","dataSource":"x"}}"#,
+            "a".repeat(70_000)
+        );
+        let got = outcome(answering(ok_json(&big)).sign_in(&[]));
+        assert_eq!(got, "Guac(sent a sign-in answer that is too large)");
+        // Without a Content-Length the cap still holds.
+        let chunked = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{big}").into_bytes();
+        let got = outcome(answering(chunked).sign_in(&[]));
+        assert_eq!(got, "Guac(sent a sign-in answer that is too large)");
     }
 }

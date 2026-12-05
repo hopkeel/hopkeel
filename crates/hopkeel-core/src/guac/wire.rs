@@ -3,7 +3,9 @@
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::{Connection, Field, FieldKind, Protocol};
+use secrecy::SecretString;
+
+use super::{Connection, Enrolment, Field, FieldKind, Protocol, SsoRedirect};
 use crate::{CoreError, Result};
 
 /// The body of a failed REST call (`/api/tokens` answers 403 with `expected` fields).
@@ -24,6 +26,34 @@ pub(super) struct RawField {
     pub kind: String,
     #[serde(rename = "redirectUrl")]
     pub redirect_url: Option<String>,
+    /// TOTP enrolment (only while the user's key is unconfirmed): the base32 key, the
+    /// `otpauth:` URI and a QR code of it as a `data:image/png` URL. All three are key material.
+    #[serde(default)]
+    pub secret: Option<String>,
+    #[serde(rename = "keyUri", default)]
+    pub key_uri: Option<String>,
+    #[serde(rename = "qrCode", default)]
+    pub qr_code: Option<String>,
+    #[serde(default)]
+    pub digits: Option<u32>,
+    #[serde(default)]
+    pub period: Option<u32>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub issuer: Option<String>,
+}
+
+impl Drop for RawField {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for s in [&mut self.secret, &mut self.key_uri, &mut self.qr_code]
+            .into_iter()
+            .flatten()
+        {
+            s.zeroize();
+        }
+    }
 }
 
 /// A successful `/api/tokens` answer.
@@ -59,18 +89,23 @@ pub(super) struct RawConnection {
 
 /// The fields an error answer asks for, typed. A field type Hopkeel can't fill is an error that
 /// says so, rather than a sign-in form that can never succeed.
-pub(super) fn fields(raw: &[RawField]) -> Result<Vec<Field>> {
+/// `base` is the server's own URL: an OpenID redirect must come back to it.
+pub(super) fn fields(raw: &[RawField], base: &str) -> Result<Vec<Field>> {
     raw.iter()
         .map(|f| {
             let kind = match f.kind.as_str() {
                 "USERNAME" => FieldKind::Username,
                 "PASSWORD" => FieldKind::Password,
-                "GUAC_TOTP_CODE" => FieldKind::Code,
-                "REDIRECT" => FieldKind::Redirect {
-                    url: f.redirect_url.clone().ok_or_else(|| {
-                        CoreError::Guac("asked for single sign-on without saying where".into())
-                    })?,
+                "GUAC_TOTP_CODE" => match enrolment(f) {
+                    Some(e) => FieldKind::Enrol(e),
+                    None => FieldKind::Code,
                 },
+                "REDIRECT" => {
+                    let url = f.redirect_url.as_deref().ok_or_else(|| {
+                        CoreError::Guac("asked for single sign-on without saying where".into())
+                    })?;
+                    FieldKind::Redirect(sso(url, base, &f.name)?)
+                }
                 other => {
                     return Err(CoreError::Guac(format!(
                         "asks for a sign-in step Hopkeel can't do yet ({})",
@@ -84,6 +119,56 @@ pub(super) fn fields(raw: &[RawField]) -> Result<Vec<Field>> {
             })
         })
         .collect()
+}
+
+/// A server's single sign-on address, checked before anyone opens it (M3b-R9): absolute
+/// `https:` with a host and no user name or password in it. For OpenID (`id_token`), the
+/// `redirect_uri` it names must be on the server's own origin, or the identity provider would
+/// hand the token to someone else.
+fn sso(url: &str, base: &str, field: &str) -> Result<SsoRedirect> {
+    let refuse =
+        || CoreError::Guac("asked for single sign-on at an address Hopkeel won't open".into());
+    let parsed = url::Url::parse(url).map_err(|_| refuse())?;
+    let idp_host = match parsed.host_str() {
+        Some(h) if parsed.scheme() == "https" && !h.is_empty() => h.to_string(),
+        _ => return Err(refuse()),
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(refuse());
+    }
+    let return_to = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .map(|(_, v)| v.into_owned());
+    if let Some(back) = &return_to {
+        let back = url::Url::parse(back).map_err(|_| refuse())?;
+        let own = url::Url::parse(base).map_err(|_| refuse())?;
+        if back.origin() != own.origin() {
+            return Err(refuse());
+        }
+    } else if field == "id_token" {
+        return Err(refuse());
+    }
+    Ok(SsoRedirect {
+        url: url.to_string(),
+        idp_host,
+        return_to,
+    })
+}
+
+/// The enrolment details a TOTP field carries when the user has no confirmed key yet; `None`
+/// once the key is confirmed (the server then sends the bare field).
+fn enrolment(f: &RawField) -> Option<Enrolment> {
+    let secret = f.secret.as_deref()?;
+    Some(Enrolment {
+        secret: SecretString::from(secret),
+        key_uri: SecretString::from(f.key_uri.as_deref().unwrap_or_default()),
+        qr_code: SecretString::from(f.qr_code.as_deref().unwrap_or_default()),
+        digits: f.digits.unwrap_or(6),
+        period: f.period.unwrap_or(30),
+        mode: f.mode.clone().unwrap_or_else(|| "sha1".into()),
+        issuer: f.issuer.clone(),
+    })
 }
 
 /// Every connection under `root`, depth first, with the names of the groups above it.
@@ -164,7 +249,7 @@ mod tests {
             {"name":"password","type":"PASSWORD"}],"type":"INVALID_CREDENTIALS"}"#,
         );
         assert_eq!(e.kind, "INVALID_CREDENTIALS");
-        let f = fields(&e.expected.unwrap()).unwrap();
+        let f = fields(&e.expected.unwrap(), BASE).unwrap();
         assert_eq!(
             f,
             vec![
@@ -186,37 +271,162 @@ mod tests {
             r#"{"expected":[{"name":"guac-totp","type":"GUAC_TOTP_CODE"}],
             "type":"INSUFFICIENT_CREDENTIALS"}"#,
         );
-        let f = fields(&e.expected.unwrap()).unwrap();
+        let f = fields(&e.expected.unwrap(), BASE).unwrap();
         assert_eq!(f[0].name, "guac-totp");
         assert_eq!(f[0].kind, FieldKind::Code);
     }
 
+    const BASE: &str = "https://guac.example/";
+
+    /// The fields of one REDIRECT named `name` at `url`.
+    fn redirect(name: &str, url: &str) -> Result<Vec<Field>> {
+        let raw = vec![RawField {
+            name: name.into(),
+            kind: "REDIRECT".into(),
+            redirect_url: Some(url.into()),
+            secret: None,
+            key_uri: None,
+            qr_code: None,
+            digits: None,
+            period: None,
+            mode: None,
+            issuer: None,
+        }];
+        fields(&raw, BASE)
+    }
+
+    const WONT_OPEN: &str =
+        "the remote desktop server asked for single sign-on at an address Hopkeel won't open";
+
     #[test]
     fn a_redirect_field_carries_the_idp_url() {
-        let e = err(r#"{"expected":[{"name":"id_token","type":"REDIRECT",
-            "redirectUrl":"https://idp.example/auth?nonce=n1","translatableMessage":{}}],
-            "type":"INVALID_CREDENTIALS"}"#);
-        let f = fields(&e.expected.unwrap()).unwrap();
+        let url = "https://idp.example/auth?nonce=n1&redirect_uri=https%3A%2F%2Fguac.example%2F";
+        let e = err(&format!(
+            r#"{{"expected":[{{"name":"id_token","type":"REDIRECT",
+            "redirectUrl":"{url}","translatableMessage":{{}}}}],"type":"INVALID_CREDENTIALS"}}"#
+        ));
+        let f = fields(&e.expected.unwrap(), BASE).unwrap();
         assert_eq!(f[0].name, "id_token");
         assert_eq!(
             f[0].kind,
-            FieldKind::Redirect {
-                url: "https://idp.example/auth?nonce=n1".into()
-            }
+            FieldKind::Redirect(SsoRedirect {
+                url: url.into(),
+                idp_host: "idp.example".into(),
+                return_to: Some("https://guac.example/".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn a_saml_redirect_needs_no_return_address() {
+        let f = redirect(
+            "state",
+            "https://idp.example/saml?SAMLRequest=x&RelayState=y",
+        )
+        .unwrap();
+        let FieldKind::Redirect(sso) = &f[0].kind else {
+            panic!("expected Redirect")
+        };
+        assert_eq!(sso.idp_host, "idp.example");
+        assert_eq!(sso.return_to, None);
+    }
+
+    #[test]
+    fn single_sign_on_opens_only_https_addresses() {
+        for url in [
+            "http://idp.example/auth",
+            "javascript:alert(1)",
+            "data:text/html,<p>hi</p>",
+            "file:///etc/passwd",
+            "blob:https://idp.example/x",
+            "tauri://localhost/",
+            "hopkeel://open",
+            "/relative/auth",
+            "idp.example/auth",
+            "https://user:pw@idp.example/auth",
+            "https://user@idp.example/auth",
+            "https://",
+            "https://:443/auth",
+            "",
+        ] {
+            let e = redirect("state", url).unwrap_err().to_string();
+            assert_eq!(e, WONT_OPEN, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_lookalike_idp_host_is_shown_as_it_is() {
+        let f = redirect(
+            "state",
+            "https://login.microsoftonline.com.evil.example/saml?SAMLRequest=x",
+        )
+        .unwrap();
+        let FieldKind::Redirect(sso) = &f[0].kind else {
+            panic!("expected Redirect")
+        };
+        assert_eq!(sso.idp_host, "login.microsoftonline.com.evil.example");
+    }
+
+    #[test]
+    fn an_openid_return_must_be_the_servers_own_origin() {
+        for back in [
+            "https%3A%2F%2Fguac.example.evil%2F",           // lookalike host
+            "https%3A%2F%2Fevil.example%2Fguac.example%2F", // another host
+            "https%3A%2F%2Fguac.example%3A8443%2F",         // another port
+            "http%3A%2F%2Fguac.example%2F",                 // another scheme
+            "%2Frelative",                                  // not an address
+        ] {
+            let url =
+                format!("https://idp.example/auth?response_type=id_token&redirect_uri={back}");
+            let e = redirect("id_token", &url).unwrap_err().to_string();
+            assert_eq!(e, WONT_OPEN, "{back}");
+        }
+        // OpenID without any return address can't be checked: refused too.
+        let e = redirect("id_token", "https://idp.example/auth?nonce=n").unwrap_err();
+        assert_eq!(e.to_string(), WONT_OPEN);
+        // A path under the server's origin is the same origin.
+        let ok = redirect(
+            "id_token",
+            "https://idp.example/auth?redirect_uri=https%3A%2F%2Fguac.example%2Fsub%2F",
+        );
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn an_unconfirmed_totp_key_offers_its_enrolment() {
+        let e = err(
+            r#"{"expected":[{"name":"guac-totp","type":"GUAC_TOTP_CODE","secret":"JBSWY3DPEHPK3PXP",
+            "keyUri":"otpauth://totp/x:ana?secret=JBSWY3DPEHPK3PXP","qrCode":"data:image/png;base64,AA==",
+            "digits":6,"period":30,"mode":"sha1","issuer":"x","username":"ana"}],
+            "type":"INSUFFICIENT_CREDENTIALS"}"#,
+        );
+        let f = fields(&e.expected.unwrap(), BASE).unwrap();
+        let FieldKind::Enrol(en) = &f[0].kind else {
+            panic!("expected Enrol, got {:?}", f[0].kind)
+        };
+        use secrecy::ExposeSecret;
+        assert_eq!(en.secret().expose_secret(), "JBSWY3DPEHPK3PXP");
+        assert!(en.key_uri().expose_secret().starts_with("otpauth://totp/"));
+        assert!(en.qr_code().expose_secret().starts_with("data:image/png"));
+        assert_eq!((en.digits, en.period, en.mode.as_str()), (6, 30, "sha1"));
+        let d = format!("{f:?}");
+        assert!(
+            !d.contains("JBSWY3DPEHPK3PXP") && !d.contains("AA=="),
+            "{d}"
         );
     }
 
     #[test]
     fn an_unknown_field_type_is_refused_in_plain_words() {
         let e = err(r#"{"expected":[{"name":"x","type":"GUAC_SOMETHING\n"}]}"#);
-        let msg = fields(&e.expected.unwrap()).unwrap_err().to_string();
+        let msg = fields(&e.expected.unwrap(), BASE).unwrap_err().to_string();
         assert!(msg.contains("can't do yet (GUAC_SOMETHING)"), "{msg}");
     }
 
     #[test]
     fn a_redirect_without_a_url_is_an_error() {
         let e = err(r#"{"expected":[{"name":"state","type":"REDIRECT"}]}"#);
-        assert!(fields(&e.expected.unwrap()).is_err());
+        assert!(fields(&e.expected.unwrap(), BASE).is_err());
     }
 
     #[test]

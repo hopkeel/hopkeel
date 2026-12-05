@@ -4,6 +4,7 @@
 -- Users
 --   ana    password ana-it-password, TOTP key confirmed (the RFC 6238 SHA-1 test seed)
 --   ben    password ben-it-password, TOTP turned off for him (password-only sign-in)
+--   cara   password cara-it-password, no TOTP key yet (enrolment is offered)
 --   lee    signs in through OpenLDAP (lee-it-password); here only for permissions, TOTP off
 --   olivia signs in through Keycloak OpenID; here only for permissions
 --   sam    signs in through Keycloak SAML; here only for permissions
@@ -37,6 +38,8 @@ $$ LANGUAGE sql;
 
 SELECT pg_temp.add_user('ana', 'ana-it-password');
 SELECT pg_temp.add_user('ben', 'ben-it-password');
+-- No TOTP key yet: the server offers enrolment (key, otpauth URI, QR code) on sign-in.
+SELECT pg_temp.add_user('cara', 'cara-it-password');
 -- Users who sign in elsewhere get a password nobody knows.
 SELECT pg_temp.add_user(u, encode(gen_random_uuid()::text::bytea, 'hex'))
 FROM (VALUES ('lee'), ('olivia'), ('sam')) v (u);
@@ -81,8 +84,8 @@ JOIN (VALUES
 INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
 SELECT e.entity_id, c.connection_id, 'READ'
 FROM guacamole_entity e CROSS JOIN guacamole_connection c
-WHERE e.type = 'USER' AND e.name IN ('ana', 'ben', 'lee', 'olivia', 'sam');
+WHERE e.type = 'USER' AND e.name IN ('ana', 'ben', 'cara', 'lee', 'olivia', 'sam');
 INSERT INTO guacamole_connection_group_permission (entity_id, connection_group_id, permission)
 SELECT e.entity_id, g.connection_group_id, 'READ'
 FROM guacamole_entity e CROSS JOIN guacamole_connection_group g
-WHERE e.type = 'USER' AND e.name IN ('ana', 'ben', 'lee', 'olivia', 'sam');
+WHERE e.type = 'USER' AND e.name IN ('ana', 'ben', 'cara', 'lee', 'olivia', 'sam');
