@@ -49,11 +49,20 @@ toml = "1.2.1"
 nix = { version = "=0.28.0", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
+# The mock runtime, to prove the remote desktop sign-in window gets no IPC under the real
+# capabilities (M3b-R2). Test builds only.
+tauri = { version = "2", features = ["test"] }
 # A test signer names age's recipient type; the version hopkeel-core already pins.
 age = "0.11.5"
-hopkeel-core = { path = "../crates/hopkeel-core", features = ["test-kdf", "mem-engine"] }
+hopkeel-core = { path = "../crates/hopkeel-core", features = ["test-kdf", "mem-engine", "test-ca"] }
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
+
+# The real-window sign-in IT trusts the fixture's certificate for that one host, through the
+# platform webview, in test code only (M3b-R3: product code never relaxes TLS). The version
+# wry already uses.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+webkit2gtk = "=2.0.2"
 
 [lints]
 workspace = true

@@ -7,6 +7,7 @@ pub mod devices;
 pub mod edit;
 pub mod env_clip;
 pub mod ext;
+pub mod guac;
 pub mod hosts;
 pub mod invites;
 pub mod keys;

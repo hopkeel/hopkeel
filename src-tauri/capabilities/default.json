@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the main window: the app's own commands, events, the open-file and save-file dialogs, desktop notices (notify, and read or ask permission: Task 21), and the custom window frame. No deep-link or single-instance permission: hopkeel:// links are parsed and kept in Rust, and the webview only takes the parsed result (pending_deep_link)",
+  "description": "Default capability for the main window: the app's own commands, events, the open-file and save-file dialogs, desktop notices (notify, and read or ask permission: Task 21), and the custom window frame. No deep-link or single-instance permission: hopkeel:// links are parsed and kept in Rust, and the webview only takes the parsed result (pending_deep_link). Remote desktop (M3b): the guac_* commands; the sign-in window (label guac-signin-*) is deliberately in no capability, so it has no IPC at all",
   "windows": [
     "main"
   ],
@@ -195,6 +195,18 @@
     "allow-put-nearby-setting",
     "allow-start-nearby",
     "allow-stop-nearby",
-    "allow-pending-deep-link"
+    "allow-pending-deep-link",
+    "allow-guac-servers",
+    "allow-guac-add-server",
+    "allow-guac-remove-server",
+    "allow-guac-set-server-options",
+    "allow-guac-sign-in",
+    "allow-guac-sign-out",
+    "allow-guac-connections",
+    "allow-guac-open",
+    "allow-guac-send",
+    "allow-guac-ack",
+    "allow-guac-resize",
+    "allow-guac-close"
   ]
 }

@@ -3,6 +3,7 @@ test-only value; never use any of them anywhere real.
 
   HOPKEEL_IT_GUAC=1 scripts/it-up.sh
   HOPKEEL_IT_GUAC=1 cargo test -p hopkeel-core --test it_guac
+  HOPKEEL_IT_GUAC=1 cargo test -p hopkeel guac_it -- --test-threads=1   # the sign-in window; needs a display
   scripts/it-down.sh
 
 TLS: nginx in front of everything, with the shared fixture certificate from ../gitea/ca (CN and SAN
