@@ -836,3 +836,216 @@ fn the_token_never_reaches_the_app() {
         }
     }
 }
+
+// ---- Frame-relay latency (G6) ----------------------------------------------------------------
+
+/// Batches measured, at least; the budget for the 95th percentile.
+const PERF_BATCHES: usize = 600;
+const PERF_BUDGET: Duration = Duration::from_millis(16);
+
+/// The `sync` timestamps in a batch, found without parsing its (possibly large) image data.
+fn sync_stamps(batch: &str) -> Vec<&str> {
+    batch
+        .match_indices("4.sync,")
+        .filter(|(at, _)| *at == 0 || batch.as_bytes()[at - 1] == b';')
+        .filter_map(|(at, m)| {
+            let rest = &batch[at + m.len()..];
+            let (len, value) = rest.split_once('.')?;
+            value.get(..len.parse::<usize>().ok()?)
+        })
+        .collect()
+}
+
+/// The 50th, 95th and 99th percentiles and the largest, nearest rank.
+fn percentiles(mut v: Vec<Duration>) -> [Duration; 4] {
+    v.sort();
+    let at = |p: f64| {
+        let rank = (p * v.len() as f64).ceil() as usize;
+        v[rank.clamp(1, v.len()) - 1]
+    };
+    [at(0.50), at(0.95), at(0.99), v[v.len() - 1]]
+}
+
+fn ms(d: Duration) -> String {
+    format!("{:.2}", d.as_secs_f64() * 1000.0)
+}
+
+/// `HOPKEEL_IT_GUAC=1 HOPKEEL_PERF=1 cargo test --release -p hopkeel-core --test it_guac
+/// frame_relay -- --nocapture`, alone (the other tunnel tests load guacd). The RDP desktop
+/// redraws while a terminal on it echoes typing at key-repeat speed. Measured per batch, from the WebSocket message holding its first
+/// instruction to the consumer's receive: everything the core adds before the app's forwarder
+/// takes the batch (framing, parsing, the frame hold, the bounded queue). The Tauri channel and
+/// the webview are not in it.
+#[test]
+#[expect(clippy::print_stderr, reason = "the measurement is the test's output")]
+fn frame_relay_latency_stays_within_a_frame() {
+    if !enabled() || std::env::var("HOPKEEL_PERF").as_deref() != Ok("1") {
+        return;
+    }
+    use hopkeel_core::guac::tunnel::{perf::Stamp, Flush, QUEUE};
+    targets_ready();
+    let session = password_sign_in("ben", "ben-it-password");
+    let g = server(PASSWORD);
+    let conn = by_name(&g.connections(&session).unwrap(), "Office RDP").clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let samples: Vec<(Stamp, tokio::time::Instant)> = rt.block_on(async move {
+        let params = TunnelParams {
+            data_source: conn.data_source.clone(),
+            connection: conn.id.clone(),
+            width: 1024,
+            height: 768,
+            dpi: 96,
+        };
+        let t = g.open_tunnel(&session, &params).await.unwrap();
+        let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
+        // Shaped like the app's forwarder: the same bounded queue, read as soon as it can be.
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(QUEUE);
+        let (stamps_tx, mut stamps) = tokio::sync::mpsc::unbounded_channel();
+        let relay = tokio::spawn(t.run(in_rx, out_tx, Control::timed(stamps_tx)));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let mut drawn = String::new();
+        let mut input: Option<(
+            tokio::task::JoinHandle<()>,
+            tokio::sync::oneshot::Sender<()>,
+        )> = None;
+        let mut samples = vec![];
+        while samples.len() < PERF_BATCHES {
+            let b = match tokio::time::timeout_at(deadline, out_rx.recv()).await {
+                Ok(Some(b)) => b,
+                other => panic!("{} batches measured, then {other:?}", samples.len()),
+            };
+            let got = tokio::time::Instant::now();
+            let stamp = stamps
+                .try_recv()
+                .expect("each batch is stamped before it is sent");
+            for ts in sync_stamps(&b) {
+                let _ = in_tx.send(protocol::encode("sync", &[ts])).await;
+            }
+            if input.is_some() {
+                samples.push((stamp, got));
+            } else {
+                // Not measured: the first frame, and what the desktop sends before any input.
+                drawn.push_str(&b);
+                if draws_a_frame(&drawn) {
+                    let (stop, stopped) = tokio::sync::oneshot::channel();
+                    let typing = tokio::spawn(type_into_a_terminal(in_tx.clone(), stopped));
+                    input = Some((typing, stop));
+                }
+            }
+        }
+        // Stop typing and close the terminal, still answering frames until it has.
+        let (mut typing, stop) = input.unwrap();
+        let _ = stop.send(());
+        loop {
+            tokio::select! {
+                r = &mut typing => { r.unwrap(); break; }
+                b = out_rx.recv() => {
+                    let b = b.expect("the tunnel stays open while the terminal closes");
+                    for ts in sync_stamps(&b) {
+                        let _ = in_tx.send(protocol::encode("sync", &[ts])).await;
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(in_tx);
+        assert_eq!(relay.await.unwrap(), TunnelEnd::Closed);
+        samples
+    });
+
+    let span = |f: fn(&Stamp, tokio::time::Instant) -> Duration| -> [Duration; 4] {
+        percentiles(samples.iter().map(|(s, got)| f(s, *got)).collect())
+    };
+    let rows: [(&str, [Duration; 4]); 5] = [
+        ("first message -> received", span(|s, got| got - s.first)),
+        ("last message -> received", span(|s, got| got - s.last)),
+        ("held for the frame", span(|s, _| s.deliver - s.first)),
+        ("waited for queue room", span(|s, _| s.queued - s.deliver)),
+        ("queue -> received", span(|s, got| got - s.queued)),
+    ];
+    let count = |w: Flush| samples.iter().filter(|(s, _)| s.why == w).count();
+    let mut bytes: Vec<usize> = samples.iter().map(|(s, _)| s.bytes).collect();
+    bytes.sort_unstable();
+    let secs = (samples[samples.len() - 1].1 - samples[0].0.first).as_secs_f64();
+    eprintln!(
+        "frame relay: {} batches in {secs:.1} s ({} sync, {} cap, {} timer, {} end); bytes p50 {} max {}",
+        samples.len(),
+        count(Flush::Sync),
+        count(Flush::Cap),
+        count(Flush::Timer),
+        count(Flush::End),
+        bytes[bytes.len() / 2],
+        bytes[bytes.len() - 1],
+    );
+    eprintln!(
+        "{:<28} {:>8} {:>8} {:>8} {:>8}  (ms)",
+        "", "p50", "p95", "p99", "max"
+    );
+    for (name, [p50, p95, p99, max]) in &rows {
+        eprintln!(
+            "{name:<28} {:>8} {:>8} {:>8} {:>8}",
+            ms(*p50),
+            ms(*p95),
+            ms(*p99),
+            ms(*max)
+        );
+    }
+    let p95 = rows[0].1[1];
+    assert!(
+        p95 < PERF_BUDGET,
+        "p95 {} ms is over the {PERF_BUDGET:?} budget",
+        ms(p95)
+    );
+}
+
+/// Sets the desktop's size, opens a terminal from its dock and types into it at key-repeat speed, 30 keys a
+/// second, clearing the line now and then: each echo redraws. Ends when `stop` fires, closing the
+/// terminal so the shared desktop is left as it was.
+async fn type_into_a_terminal(
+    input: tokio::sync::mpsc::Sender<String>,
+    stop: tokio::sync::oneshot::Receiver<()>,
+) {
+    const CTRL: u32 = 0xffe3;
+    let send = |msgs: Vec<String>| {
+        let input = input.clone();
+        async move {
+            for m in msgs {
+                let _ = input.send(m).await;
+            }
+        }
+    };
+    let clear_line = || {
+        let mut v = vec![protocol::encode("key", &[&CTRL.to_string(), "1"])];
+        v.extend(key(u32::from(b'u')));
+        v.push(protocol::encode("key", &[&CTRL.to_string(), "0"]));
+        v
+    };
+    // Another test may have left the desktop at another size: the launcher is placed for this one.
+    send(vec![protocol::encode("size", &["1024", "768"])]).await;
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    // The dock's terminal launcher, at the bottom of the 1024x768 desktop: the pointer comes in
+    // from above, as a hand would, or the dock may not take the click.
+    for (y, buttons) in [("700", "0"), ("744", "0"), ("744", "1"), ("744", "0")] {
+        send(vec![protocol::encode("mouse", &["438", y, buttons])]).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut tick = tokio::time::interval(Duration::from_millis(33));
+    tokio::pin!(stop);
+    for n in 0u32.. {
+        tokio::select! {
+            _ = &mut stop => break,
+            _ = tick.tick() => {}
+        }
+        if n % 60 == 59 {
+            send(clear_line()).await;
+        } else {
+            send(key(u32::from(b'a') + n % 26)).await;
+        }
+    }
+    send(clear_line()).await;
+    for c in "exit\r".bytes() {
+        let k = if c == b'\r' { 0xff0d } else { u32::from(c) };
+        send(key(k)).await;
+    }
+}

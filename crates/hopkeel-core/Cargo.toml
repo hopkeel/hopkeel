@@ -13,6 +13,9 @@ mem-engine = []
 # Lets tests trust the Guacamole fixture's CA (`guac::Server::with_test_ca`). Never enabled for
 # dependents: the app trusts what the OS trusts (M3b-R3).
 test-ca = []
+# Lets the frame-relay latency check (it_guac, HOPKEEL_PERF=1) time each batch the tunnel hands the
+# app (`guac::tunnel::perf`). Never enabled for dependents: without it the hooks are empty.
+test-perf = []
 
 [dependencies]
 # 0.11, not 0.12: age 0.12 needs ml-kem 0.2 (kem =0.3.0-pre.0), russh >=0.60 needs ml-kem 0.3 (kem ^0.3);
@@ -87,7 +90,7 @@ ulid = { version = "3.0.0", features = ["serde"] }
 nix = { version = "=0.28.0", default-features = false, features = ["signal", "process"] }
 
 [dev-dependencies]
-hopkeel-core = { path = ".", features = ["test-kdf", "test-ca"] }
+hopkeel-core = { path = ".", features = ["test-kdf", "test-ca", "test-perf"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "process", "test-util"] }
 
