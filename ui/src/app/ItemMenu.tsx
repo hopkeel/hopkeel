@@ -34,7 +34,7 @@ export type MenuItem = {
 type At = { x: number; y: number; el: HTMLElement | null; byKey: boolean };
 const asEl = (t: EventTarget | null) => (t instanceof HTMLElement ? t : null);
 /** Focus sits on an element outside the closing menu's popup (an item put it there), not on the page body. */
-const focusLeft = (popup: HTMLElement | null) => {
+export const focusLeft = (popup: HTMLElement | null) => {
   const a = document.activeElement;
   return a instanceof HTMLElement && a !== document.body && !popup?.contains(a);
 };

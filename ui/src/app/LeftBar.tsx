@@ -8,6 +8,8 @@ import { isMenuKey } from "./ItemMenu";
 import { Row, SessionList, type RowActs } from "./LeftRows";
 import { claimMenu, releaseMenu } from "./menus";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
+import { enterCard } from "./RouteEdit";
+import { rowCard } from "./RouteCard";
 import { useStripMenu } from "./StripMenu";
 import { HOSTS, KEYCHAIN, TOOLS, type ToolId } from "./Tabs";
 import { CLOSE_KEY } from "./platform";
@@ -102,6 +104,17 @@ export function LeftBar({ active, onActivate, onClose, onNew, tools = [] }: Read
     if (isMenuKey(e) && focused && ids.includes(focused)) {
       e.preventDefault();
       acts.onMenu(focused, true);
+      return;
+    }
+    // Right, toward the card beside the row: into its first pencil (Esc comes back).
+    const here = document.activeElement?.closest(".lb-wrap")?.querySelector('[role="tab"]');
+    if (
+      e.key === "ArrowRight" &&
+      focused &&
+      ids.includes(focused) &&
+      enterCard(focused, () => here && rowCard.show(focused, here))
+    ) {
+      e.preventDefault();
       return;
     }
     const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: rows.length - 1 }[e.key];

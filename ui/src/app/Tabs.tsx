@@ -6,7 +6,8 @@ import { tabOrder } from "../state/tabs";
 import { claimMenu, releaseMenu, viaBackdrop } from "./menus";
 import { isMenuKey } from "./ItemMenu";
 import { CLOSE_KEY, IS_MAC } from "./platform";
-import { RouteCard } from "./RouteCard";
+import { RouteCard, type Leave } from "./RouteCard";
+import { enterCard, staysWithCard } from "./RouteEdit";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
 import { MoreTabs } from "./MoreTabs";
 import { useTabOverflow } from "./tabFit";
@@ -110,7 +111,8 @@ export function Tabs({
     // Whole pixels: a tab after a fractional-width one starts off the pixel grid.
     if (r) setPeek({ id, top: Math.round(r.bottom + 4), left: Math.round(r.left) });
   };
-  const hide = () => setPeek(null);
+  // Not while the pointer or focus moves between the tab and its card (its pencils, owner 2026-12-05).
+  const hide = (e?: Leave) => setPeek((p) => (p && staysWithCard(e?.relatedTarget, p.id) ? p : null));
   // Esc dismisses the card wherever focus is, including when the mouse opened it (WCAG 1.4.13).
   const peeking = peek !== null;
   useEffect(() => {
@@ -132,6 +134,16 @@ export function Tabs({
     if (isMenuKey(e) && focused && ids.includes(focused)) {
       e.preventDefault();
       openMenu(focused, true);
+      return;
+    }
+    // Down, toward the card under the tab: into its first pencil (Esc comes back).
+    if (
+      e.key === "ArrowDown" &&
+      focused &&
+      ids.includes(focused) &&
+      enterCard(focused, () => show(focused, wrap ?? null))
+    ) {
+      e.preventDefault();
       return;
     }
     const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
@@ -162,7 +174,7 @@ export function Tabs({
     <SessionTab
       key={id}
       {...common(id)}
-      describedBy={peek?.id === id ? `route-${id}` : undefined}
+      describedBy={peek?.id === id ? `route-${id}-text` : undefined}
       onPeek={(el) => !menuOpen && show(id, el)}
       onUnpeek={hide}
       onMenu={() => openMenu(id)}
@@ -188,6 +200,7 @@ export function Tabs({
         hidden={hidden}
         tool={(id) => (isToolId(id) ? { label: TOOLS[id], lead: toolIcon(id) } : null)}
         onActivate={onActivate}
+        onMenu={openMenu}
       />
       <IconButton icon="add" label="New tab" bar className="new-tab" onClick={onNew} />
       <TabMenu
@@ -203,7 +216,7 @@ export function Tabs({
       />
       {stripMenu.menu}
       {peek && !menuOpen && ids.includes(peek.id) && (
-        <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} />
+        <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} onLeave={hide} />
       )}
     </div>
   );
@@ -225,7 +238,7 @@ type TabProps = TabFaceProps & {
   onSelect: (id: string) => void;
   onClose?: () => void;
   onPeek?: (el: Element | null) => void;
-  onUnpeek?: () => void;
+  onUnpeek?: (e?: Leave) => void;
   onMenu?: () => void;
   /** A session tab's part in splitting the screen: its pick number (0: not picked), lit while in the view on screen. */
   split?: SplitFace & { colour: string };

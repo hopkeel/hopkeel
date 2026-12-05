@@ -18,10 +18,12 @@ use crate::store::{self as history, ChangeId, VaultStore};
 use crate::{CoreError, Result};
 
 mod copy;
+mod edit;
 pub use copy::{
     copy_between, remove_moved, CopyOutcome, CopyPlan, CopySummary, Held, Moved, NotCopied,
     Selection,
 };
+pub use edit::EditRef;
 mod members;
 pub use members::{DeviceChange, DeviceReplacement};
 mod recovery;
@@ -213,7 +215,7 @@ pub(super) struct Store<T> {
 }
 
 impl<T: Entity> Store<T> {
-    fn rel(&self, folder: &FolderPath, slug: &str) -> PathBuf {
+    pub(super) fn rel(&self, folder: &FolderPath, slug: &str) -> PathBuf {
         let mut p = PathBuf::from(self.dir);
         p.extend(folder.segments());
         p.join(format!("{slug}.toml"))

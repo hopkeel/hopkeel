@@ -409,3 +409,29 @@ it("closing the menu gives focus back to the terminal, unless an item moved it (
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Search terminal" }));
 });
+
+it("a saved host's terminal menu offers Edit host…, which opens its editor; a quick connect's doesn't", async () => {
+  const { useUi } = await import("../../state/ui");
+  const { host } = await import("../../extensions/testManifest");
+  useHosts.setState({
+    hosts: [host({ id: "h1" })],
+    // why: only id and read_only matter to the edit item
+    vaults: [{ id: "v", role: "owner", read_only: false } as never],
+  });
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
+  const { el } = await view();
+  await userEvent.pointer({ keys: "[MouseRight]", target: el });
+  expect(screen.queryByRole("menuitem", { name: "Edit host…" })).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  cleanup();
+  const id = useSessions.getState().open({ hostId: "h1" }, "prod-db");
+  useSessions.getState().markUp(id, `back-${id}`);
+  const r = render(<TerminalView sessionId={id} />);
+  await settle();
+  const term2 = r.container.querySelector(".tv-term") as HTMLElement; // why: the view renders it (as in view())
+  await userEvent.pointer({ keys: "[MouseRight]", target: term2 });
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+  // The editor gives focus back to the terminal, not to whatever is left once the menu item is gone (review M3).
+  expect(useUi.getState().editorInvoker).toBe(term2.querySelector("textarea"));
+});

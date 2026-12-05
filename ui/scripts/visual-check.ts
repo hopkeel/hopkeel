@@ -24,6 +24,10 @@ const REST_MS = 10_000;
 
 /** Scene name (the `?s=` value), window size, and an element to hold in :hover (forced through DevTools), or with
  * `pointer:` an element to move a real pointer over (script hover: a tooltip). */
+/** Scenes that show keyboard focus: the headless page gets emulated window focus, so :focus-visible draws its ring.
+ * Only these, so every other scene renders as before. */
+const FOCUS = new Set(["edit-route"]);
+
 const SCENES: [string, number, number, string?][] = [
   ["flyover-new", 1400, 820],
   ["flyover-new-min", 1400, 820],
@@ -347,6 +351,7 @@ const SCENES: [string, number, number, string?][] = [
     "owner-sc-many",
     "owner-sc-problem",
     "owner-sc-header",
+    "owner-sc-edit",
   ].map((s): [string, number, number] => [s, 1400, 820]),
   ["simple-members", 1400, 820],
   ["simple-member-menu", 1400, 820],
@@ -355,6 +360,9 @@ const SCENES: [string, number, number, string?][] = [
   ["simple-rotate", 1400, 820],
   ["simple-settings", 1400, 820],
   ["simple-folder-access", 1400, 820],
+  // Edit everywhere (owner, 2026-12-05): the tab menu's edit group on top and in the left bar; the route card with
+  // its first pencil focused from the keyboard (ArrowDown from the tab).
+  ...["edit-tab-menu", "edit-tab-menu-left", "edit-route"].map((s): [string, number, number] => [s, 1400, 820]),
   ["owner-sc-accept", 1400, 820, "pointer:.sc-row:nth-child(3) .sc-go"],
   ["owner-sc-many-narrow", 900, 700],
   // Owner R3 (OwnerCopyMove): A the folder menu, B the picker, C the confirm, D1 the result line, D2 Ready to send in
@@ -675,6 +683,7 @@ async function main(): Promise<number> {
       origin: new URL(base).origin,
       storageTypes: "all",
     });
+    await send("Emulation.setFocusEmulationEnabled", { enabled: FOCUS.has(scene) });
     await send("Page.navigate", { url: `${base}visual.html?s=${scene}` });
     thrown = [];
     const ready = await until("document.documentElement.dataset.visualReady === '1'", 20_000);

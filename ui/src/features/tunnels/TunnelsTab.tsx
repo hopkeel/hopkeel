@@ -6,6 +6,7 @@ import { Modal } from "../hosts/common";
 import "./tunnels.css";
 import { StartStop, startStopItem, stateText } from "./StartStop";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
+import { tunnelEditItems } from "../../app/editTargets";
 import { bytes, isLive, KIND_LABEL, rowKey, specText, useTunnels } from "./store";
 import type { TunnelDto } from "../../bindings";
 import { remoteText } from "../../app/remoteText";
@@ -111,7 +112,11 @@ function TunnelRow({ r, failed }: { r: TunnelDto; failed?: string }) {
       <td className="dim tun-traffic">{moving ? `↓ ${bytes(r.down)} ↑ ${bytes(r.up)}` : "—"}</td>
       <td className="tun-act">
         <StartStop r={r} row />
-        <ItemMenu m={menu} items={[startStopItem(r)]} menuLabel={`Actions for tunnel ${r.label}`} />
+        <ItemMenu
+          m={menu}
+          items={[startStopItem(r), ...(menu.openFor !== null ? tunnelEditItems(r) : [])]}
+          menuLabel={`Actions for tunnel ${r.label}`}
+        />
       </td>
     </tr>
   );

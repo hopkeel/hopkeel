@@ -31,6 +31,7 @@ import { ownerScene } from "./owner";
 import { deviceScene } from "./devices";
 import { sessionScene } from "./sessions";
 import { remoteScene } from "./remote";
+import { editScene } from "./edit";
 import { taskScene } from "./tasks";
 import { PRE_UNLOCK } from "./devicesIpc";
 
@@ -65,6 +66,7 @@ const m2 =
   taskScene(scenario) ??
   sessionScene(scenario) ??
   remoteScene(scenario) ??
+  editScene(scenario) ??
   ownerScene(scenario) ??
   deviceScene(scenario) ??
   vaultScene(scenario) ??
