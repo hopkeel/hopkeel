@@ -109,6 +109,14 @@ it("vault_tab_sections_and_overview_cards", async () => {
   expect(screen.getByRole("heading", { level: 2, name: "Platform team" })).toBeInTheDocument();
 });
 
+/** Review M3: a link into a team vault's Changes (an old notice) never renders that page. */
+it("a_team_vault_never_renders_changes", async () => {
+  useVaultTab.setState({ tab: { id: "t1", section: "changes" } });
+  render(<VaultTab />);
+  expect(screen.queryByRole("region", { name: "Platform team changes" })).toBeNull();
+  expect(await screen.findByRole("heading", { level: 2, name: "Platform team" })).toBeInTheDocument();
+});
+
 it("vault_overview_and_settings_name_no_storage_engine_words", async () => {
   const words = /\b(commit\w*|push\w*|pull\w*|branch\w*|repositor\w*|git server)\b/i;
   const r = render(<VaultTab />);

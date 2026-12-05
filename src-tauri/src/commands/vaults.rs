@@ -723,7 +723,11 @@ impl AppState {
             }
             let opened = TrustState::load(&self.paths.trust, e.id)
                 .map_err(AppError::from)
-                .and_then(|trust| {
+                .and_then(|mut trust| {
+                    // A team vault reviews nothing (owner, 2026-11-23): an earlier build's
+                    // acceptances never count here.
+                    trust.accepted.clear();
+                    trust.no_review = true;
                     let signer: Arc<dyn Signer + Send + Sync> = keys.clone();
                     let (mut vault, _) =
                         Vault::open_clone(&e.path, Some(signer), trust.trusted_head.as_ref())?;
@@ -1980,7 +1984,7 @@ impl AppState {
         {
             // Unreachable before the engine runs: offline first, the last fetch is applied as this
             // device now trusts it (an accept takes effect at once); edits stay queued.
-            Err(err) if offline(&err) && op != Op::PushMine => None,
+            Err(err) if offline(&err) && !matches!(op, Op::PushMine | Op::RemoveRefused) => None,
             Err(err) if offline(&err) => {
                 return blocking(self, move |s| {
                     s.with(|u| {
@@ -2082,7 +2086,7 @@ impl AppState {
             Ok(out)
                 if matches!(out.state, SyncState::Offline { .. })
                     && !out.fetched
-                    && op != Op::PushMine =>
+                    && !matches!(op, Op::PushMine | Op::RemoveRefused) =>
             {
                 self.offline_round(id, self.conflicts_dir(id)).await?
             }
@@ -2207,15 +2211,17 @@ impl AppState {
             }
         }
         // A team vault's refusals are kept to be said (Sync center, a notice), not reviewed.
-        let refused_new = if out.refused.is_empty() {
-            0
-        } else {
+        // Each round that reached the server replaces the list (one that verifies later leaves).
+        let refused_new = if out.fetched {
             super::refused::record(
                 &self.paths.trust,
                 id,
                 crate::sync_service::now_secs(),
                 &out.refused,
+                out.refused_removed,
             )
+        } else {
+            0
         };
         // A remote that holds no history in common with this vault (an old device pushed the
         // history a recovery replaced) is named as such, not as a rewrite.
@@ -2279,7 +2285,14 @@ fn engine_round<P: SyncProvider + ?Sized>(
         .ask_before_sending;
     o.vault.set_hold_all(ask);
     let trust = o.trust.as_mut().ok_or_else(no_remote)?;
-    let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts);
+    let out = if op == Op::RemoveRefused {
+        let tip = guard(&s.remove_refused)
+            .remove(&o.vault.id())
+            .ok_or_else(|| AppError::new("Conflict", "look at the refused changes again"))?;
+        engine::remove_refused(&mut o.vault, remote, trust, keys, conflicts, &tip)
+    } else {
+        engine::sync(&mut o.vault, remote, trust, keys, conflicts)
+    };
     // Saved even when the round failed after moving the trusted head.
     o.keep_trust(&s.paths.trust)?;
     let out = out?;
@@ -2747,6 +2760,31 @@ pub(crate) mod tests {
             s.save_host(host(&v.id, "db")).is_err(),
             "nothing is written"
         );
+    }
+
+    /// Review M2: a team vault reviews nothing, so an earlier build's acceptances in its trust
+    /// file are cleared when it opens (and never count meanwhile).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_team_vault_clears_acceptances_when_it_opens() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let v = s
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&v.id).unwrap();
+        s.lock().await.unwrap();
+        let mut t = TrustState::load(&s.paths.trust, id).unwrap();
+        t.accepted.insert(ChangeId("a".repeat(40)));
+        t.save(&s.paths.trust).unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        let (accepted, no_review) = s
+            .with(|u| {
+                let t = u.vaults.get(id).unwrap().trust.clone().unwrap();
+                Ok((t.accepted.len(), t.no_review))
+            })
+            .unwrap();
+        assert_eq!((accepted, no_review), (0, true));
     }
 
     #[tokio::test]
@@ -4280,6 +4318,7 @@ pub(crate) mod tests {
             pushed: 0,
             fetched: true,
             refused: vec![],
+            refused_removed: false,
         };
         assert_eq!(
             setup_state(&out, false).unwrap_err().kind,

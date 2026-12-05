@@ -683,9 +683,11 @@ mod team {
     use hopkeel_core::sync::conflict::{conflict_detail, Took};
     use hopkeel_core::sync::outbox;
     use hopkeel_core::sync::review::{self, FileChange};
+    use hopkeel_core::sync::REFUSED_PREFIX as REFUSED;
     use hopkeel_core::sync::{
         checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts,
-        push_my_version, resolve, resolve_checked, sync, Resolved, SyncOutcome, SyncState,
+        push_my_version, refused_preview, remove_refused, resolve, resolve_checked, sync, Resolved,
+        SyncOutcome, SyncState,
     };
     use hopkeel_core::vault::Vault;
     use hopkeel_core::verify::{security_relevant, Reason, TeamView, TrustState};
@@ -3354,35 +3356,612 @@ mod team {
     /// every device: widening it silently would leave members unable to open values never
     /// sealed to them.
     pub fn old_role_vault_opens_read_only_with_the_reason(w: Where, rt: tokio::runtime::Handle) {
-        let mut priya = create(&w, &rt);
+        // A test build wrote access.toml (no build writes it now, and peers refuse anyone's
+        // write of it): it sits in the history the vault's anchor lists.
+        let d = dev("priya-laptop");
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("vault");
+        drop(Vault::create(&root, "team", Some(d.ks.clone())).unwrap());
         let m = dev("marco-laptop");
-        priya
-            .vault
-            .put_members(&member_of(&m.ks, &priya.dev.ks))
-            .unwrap();
         let grant = format!(
             "[[grant]]\nperson = \"{}\"\narea = \"prod/\"\nlevel = \"viewer\"\n",
             m.ks.person()
         );
-        signed_files(
-            &priya,
-            &[(".hopkeel/access.toml", Some(grant.into_bytes()))],
-            "access",
+        std::fs::create_dir_all(root.join(".hopkeel")).unwrap();
+        std::fs::write(root.join(".hopkeel/access.toml"), grant).unwrap();
+        let mut s = GitStore::open(&root).unwrap();
+        s.commit(&[PathBuf::from(".hopkeel/access.toml")], "old build", None)
+            .unwrap();
+        s.mark_team().unwrap();
+        drop(s);
+        let mut v = Vault::open(&root, Some(d.ks.clone())).unwrap();
+        v.anchor_if_needed(&d.ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        assert!(v.folder_access(), "the admin's own device too");
+        drop(v);
+        let r = remote(&w, "priya", &rt);
+        let mut s = GitStore::open(&root).unwrap();
+        let old = if r.is_empty().unwrap() {
+            None
+        } else {
+            r.fetch(&mut s).unwrap()
+        };
+        let head = s.head().unwrap().unwrap();
+        assert_eq!(
+            r.push(&s, &head, old.as_ref()).unwrap(),
+            PushOutcome::Pushed
         );
-        assert_eq!(priya.sync().pushed, 2);
-        // Once it is the trusted head, the admin's own device turns read-only too.
-        let o = priya.sync();
-        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
-        assert!(priya.vault.read_only(), "the admin's own device too");
-        assert!(priya.vault.folder_access());
-        let (marco, err) = join(&w, "marco", m, &rt);
-        assert!(err.is_none(), "{err:?}");
+        let (marco, _) = join(&w, "marco", m, &rt);
         assert!(marco.vault.read_only());
         assert!(marco.vault.folder_access());
         assert_eq!(
             hopkeel_core::vault::FOLDER_ACCESS_VAULT,
             "This vault was made with a test build of Hopkeel that had folder access. Create it again."
         );
+    }
+
+    // ---- Minimal team vaults, review round ----
+
+    /// The remote's main as `p`'s scratch clone reads it, and whether the remote holds the
+    /// refused-changes ref for `tip`.
+    fn kept_on_remote(p: &mut Peer, tip: &ChangeId) -> bool {
+        let name = format!("{REFUSED}{}", tip.0);
+        let mut s = GitStore::open(&p.root).unwrap();
+        p.remote
+            .fetch_refs(&mut s, REFUSED)
+            .unwrap()
+            .iter()
+            .any(|(n, _)| *n == name)
+    }
+
+    fn kept_here(p: &Peer, tip: &ChangeId) -> bool {
+        GitStore::open(&p.root)
+            .unwrap()
+            .get_ref(&format!("{REFUSED}{}", tip.0))
+            .unwrap()
+            .as_ref()
+            == Some(tip)
+    }
+
+    /// A scratch clone of the remote, checked out at its main.
+    fn scratch_at_tip(
+        w: &Where,
+        rt: &tokio::runtime::Handle,
+        d: &TempDir,
+    ) -> (GitStore, PathBuf, ChangeId) {
+        let root = d.path().join("c");
+        let mut s = git_store(remote(w, "priya", rt).clone_into(&root).unwrap());
+        let tip = s.get_ref(INCOMING).unwrap().unwrap();
+        s.fast_forward(&tip).unwrap();
+        (s, root, tip)
+    }
+
+    fn push_raw(w: &Where, rt: &tokio::runtime::Handle, s: &GitStore, head: &ChangeId) {
+        assert_eq!(
+            remote(w, "priya", rt).push(s, head, None).unwrap(),
+            PushOutcome::Pushed
+        );
+    }
+
+    /// Review C1: a change a member signed that this build refuses (here: a file outside the
+    /// vault's kinds, as a newer build might accept) and a member's change built on it are never
+    /// taken off the remote: they wait and are said.
+    pub fn a_change_a_member_signed_is_never_pushed_off(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, marco) = team(&w, &rt);
+        let d = TempDir::new().unwrap();
+        let (s, root, _) = scratch_at_tip(&w, &rt, &d);
+        let vault = priya.vault.id();
+        signed_files_as(
+            &root,
+            vault,
+            &marco.dev,
+            &[("notes/team.toml", Some(b"x = 1\n".to_vec()))],
+            "notes",
+        );
+        signed_files_as(
+            &root,
+            vault,
+            &marco.dev,
+            &[("hosts/prod/cache.toml", Some(host_bytes("Cache")))],
+            "cache",
+        );
+        let g = s.head().unwrap().unwrap();
+        push_raw(&w, &rt, &s, &g);
+        let o = priya.sync();
+        assert!(
+            matches!(o.state, SyncState::ChangesRefused { refused: 2 }),
+            "{o:?}"
+        );
+        assert!(!o.refused_removed);
+        assert!(o
+            .refused
+            .iter()
+            .any(|(_, r)| matches!(r, Reason::OutsideGrants { .. })));
+        assert!(o.refused.iter().any(|(_, r)| *r == Reason::UntrustedParent));
+        assert_eq!(priya.remote_tip(), Some(g.clone()), "kept on the remote");
+        assert!(!kept_here(&priya, &g));
+        // Again: still waiting, still not taken off.
+        let o = priya.sync();
+        assert!(matches!(o.state, SyncState::ChangesRefused { .. }), "{o:?}");
+        assert_eq!(priya.remote_tip(), Some(g));
+    }
+
+    fn host_bytes(label: &str) -> Vec<u8> {
+        toml::to_string(&host(label)).unwrap().into_bytes()
+    }
+
+    /// Review C1: what a push takes off the remote is kept under `refs/hopkeel/refused/<tip>`,
+    /// there and on the device that pushed.
+    pub fn a_pushed_off_tip_is_kept_under_a_ref(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, _marco) = team(&w, &rt);
+        let u = outside_edit(&w, &rt);
+        let o = priya.sync();
+        assert!(o.refused_removed, "{o:?}");
+        assert_eq!(o.refused, vec![(u.clone(), Reason::NoManifest)]);
+        assert!(kept_here(&priya, &u));
+        assert!(kept_on_remote(&mut priya, &u));
+    }
+
+    /// Review I3: a trusted change beside the refused ones (Priya's members change on one line,
+    /// Marco's edit on another, joined by an unsigned merge) stops any push-off.
+    pub fn a_trusted_change_beside_refused_ones_is_never_pushed_off(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, marco) = team(&w, &rt);
+        let base = priya.head();
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        assert_eq!(priya.sync().pushed, 1);
+        let p = priya.head();
+        let d = TempDir::new().unwrap();
+        let (mut s, root, tip) = scratch_at_tip(&w, &rt, &d);
+        assert_eq!(tip, p);
+        s.reset_to(&base).unwrap();
+        signed_files_as(
+            &root,
+            priya.vault.id(),
+            &marco.dev,
+            &[("hosts/prod/side.toml", Some(host_bytes("Side")))],
+            "side",
+        );
+        let c = s.head().unwrap().unwrap();
+        s.reset_to(&p).unwrap();
+        let j = s
+            .commit_merge(&c, &BTreeMap::new(), "Merge side", None)
+            .unwrap();
+        push_raw(&w, &rt, &s, &j);
+        let o = priya.sync();
+        assert!(!o.refused_removed, "{o:?}");
+        assert!(matches!(o.state, SyncState::ChangesRefused { .. }), "{o:?}");
+        assert_eq!(priya.remote_tip(), Some(j));
+    }
+
+    /// Review I3: a removed device never takes anything off the remote.
+    pub fn a_removed_device_never_pushes_off(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya
+            .vault
+            .remove_person(marco.dev.ks.person(), &|_, _| {})
+            .unwrap();
+        assert!(priya.sync().pushed > 0);
+        let _ = marco.sync();
+        assert!(marco.vault.read_only());
+        let u = outside_edit(&w, &rt);
+        let o = marco.sync();
+        assert!(!o.refused_removed, "{o:?}");
+        assert_eq!(marco.remote_tip(), Some(u));
+    }
+
+    /// Review I3: another device moves main between this push-off's check and its send: nothing
+    /// is overwritten.
+    pub fn a_push_off_with_a_lost_lease_overwrites_nothing(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, _marco) = team(&w, &rt);
+        let _u = outside_edit(&w, &rt);
+        let won = Arc::new(std::sync::Mutex::new(None));
+        let (w2, rt2, won2) = (w.clone(), rt.clone(), won.clone());
+        priya.remote = remote(&w, "priya", &rt).before_push(move || {
+            if won2.lock().unwrap().is_none() {
+                *won2.lock().unwrap() = Some(outside(&w2, &rt2, "hosts/prod/db.toml", |t| {
+                    let mut t = t.unwrap();
+                    t.extend_from_slice(b"\n");
+                    t
+                }));
+            }
+        });
+        let o = priya.sync();
+        assert!(!o.refused_removed, "{o:?}");
+        assert!(matches!(o.state, SyncState::PushFailed(_)), "{o:?}");
+        let theirs = won.lock().unwrap().clone();
+        assert!(theirs.is_some());
+        assert_eq!(priya.remote_tip(), theirs, "the other push survives");
+    }
+
+    /// Review I3: a refused change and a member's child built on it both go; only the parent is
+    /// refused for itself, the child waits on it.
+    pub fn a_refused_change_and_its_child_go_together(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, marco) = team(&w, &rt);
+        let u = outside_edit(&w, &rt);
+        let d = TempDir::new().unwrap();
+        let (s, root, tip) = scratch_at_tip(&w, &rt, &d);
+        assert_eq!(tip, u);
+        signed_files_as(
+            &root,
+            priya.vault.id(),
+            &marco.dev,
+            &[("hosts/prod/child.toml", Some(host_bytes("Child")))],
+            "child",
+        );
+        let c = s.head().unwrap().unwrap();
+        push_raw(&w, &rt, &s, &c);
+        let o = priya.sync();
+        assert!(o.refused_removed, "{o:?}");
+        assert_eq!(
+            o.refused,
+            vec![
+                (u, Reason::NoManifest),
+                (c.clone(), Reason::UntrustedParent)
+            ]
+        );
+        assert!(kept_here(&priya, &c));
+        assert_eq!(priya.remote_tip(), Some(priya.head()));
+    }
+
+    /// Review I5: a revoked device with push access backdates a change onto a parent from before
+    /// its removal and joins it with an unsigned merge. Nothing is taken off by itself (the
+    /// change was signed by someone who was a member); the vault waits until an admin removes
+    /// them, keeping the tip, and then moves on. A member can't; a lease the remote lost
+    /// overwrites nothing.
+    pub fn a_revoked_keys_backdated_change_waits_until_an_admin_removes_it(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        assert_eq!(priya.sync().pushed, 1);
+        let (mut ana_p, err) = join(&w, "marco", ana, &rt);
+        assert!(err.is_none(), "{err:?}");
+        let before = priya.head();
+        priya
+            .vault
+            .remove_person(marco.dev.ks.person(), &|_, _| {})
+            .unwrap();
+        assert!(priya.sync().pushed > 0);
+        let _ = priya.sync();
+        let _ = ana_p.sync();
+        let d = TempDir::new().unwrap();
+        let (mut s, root, tip) = scratch_at_tip(&w, &rt, &d);
+        s.reset_to(&before).unwrap();
+        signed_files_as(
+            &root,
+            priya.vault.id(),
+            &marco.dev,
+            &[("hosts/prod/web.toml", Some(host_bytes("Evil")))],
+            "web",
+        );
+        let e = s.head().unwrap().unwrap();
+        s.reset_to(&tip).unwrap();
+        let j = s.commit_merge(&e, &BTreeMap::new(), "Merge", None).unwrap();
+        push_raw(&w, &rt, &s, &j);
+        for _ in 0..2 {
+            let o = priya.sync();
+            assert!(!o.refused_removed, "{o:?}");
+            assert!(matches!(o.state, SyncState::ChangesRefused { .. }), "{o:?}");
+            assert!(o
+                .refused
+                .iter()
+                .any(|(c, r)| *c == e && matches!(r, Reason::AccessChangedSince { .. })));
+            assert_eq!(priya.remote_tip(), Some(j.clone()));
+        }
+        // What the admin is shown: the tip leased on, who signed each change, or no member.
+        let (shown_tip, items) = refused_preview(&priya.vault, &priya.trust)
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown_tip, j);
+        let by = |c: &ChangeId| items.iter().find(|i| i.id == *c).map(|i| i.by.clone());
+        assert_eq!(by(&e), Some(Some(name_of(&marco))));
+        assert_eq!(by(&j), Some(None), "no member signed the merge");
+        // Ana, a member, can't remove them.
+        let e2 = remove_refused(
+            &mut ana_p.vault,
+            &ana_p.remote,
+            &mut ana_p.trust,
+            &*ana_p.dev.ks,
+            &ana_p.conflicts,
+            &j,
+        )
+        .unwrap_err();
+        assert_eq!(e2.kind(), "Forbidden", "{e2:?}");
+        // A stale tip is refused before anything is sent.
+        let stale = remove_refused(
+            &mut priya.vault,
+            &priya.remote,
+            &mut priya.trust,
+            &*priya.dev.ks,
+            &priya.conflicts,
+            &before,
+        )
+        .unwrap_err();
+        assert_eq!(stale.kind(), "Conflict", "{stale:?}");
+        assert_eq!(priya.remote_tip(), Some(j.clone()));
+        // The admin removes them: the tip is kept, and the vault moves on.
+        let o = remove_refused(
+            &mut priya.vault,
+            &priya.remote,
+            &mut priya.trust,
+            &*priya.dev.ks,
+            &priya.conflicts,
+            &j,
+        )
+        .unwrap();
+        assert!(o.refused_removed, "{o:?}");
+        assert!(kept_here(&priya, &j));
+        assert!(kept_on_remote(&mut priya, &j));
+        assert_eq!(priya.remote_tip(), Some(priya.head()));
+        priya.edit("Db", |h| h.port = Some(2299));
+        let o = priya.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        let o = ana_p.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert_eq!(ana_p.host("Db").port, Some(2299));
+    }
+
+    /// Review I5: a file too large for a vault (no key needed) waits until an admin removes it.
+    pub fn an_oversized_change_waits_until_an_admin_removes_it(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, _marco) = team(&w, &rt);
+        let big = vec![b'a'; hopkeel_core::store::MAX_FILE_BYTES + 1];
+        let u = outside_files(&w, &rt, &[("snippets/big.toml", big)]);
+        let o = priya.sync();
+        assert!(
+            matches!(o.state, SyncState::ChangesRefused { refused: 1 }),
+            "{o:?}"
+        );
+        assert_eq!(priya.remote_tip(), Some(u.clone()));
+        // A lost lease overwrites nothing.
+        let (w2, rt2) = (w.clone(), rt.clone());
+        let moved = Arc::new(std::sync::Mutex::new(None));
+        let m2 = moved.clone();
+        let racing = remote(&w, "priya", &rt).before_push(move || {
+            if m2.lock().unwrap().is_none() {
+                *m2.lock().unwrap() = Some(outside(&w2, &rt2, "snippets/more.toml", |_| {
+                    b"x = 1\n".to_vec()
+                }));
+            }
+        });
+        let r = remove_refused(
+            &mut priya.vault,
+            &racing,
+            &mut priya.trust,
+            &*priya.dev.ks,
+            &priya.conflicts,
+            &u,
+        )
+        .unwrap();
+        assert!(
+            !r.refused_removed && matches!(r.state, SyncState::PushFailed(_)),
+            "{r:?}"
+        );
+        let now = moved.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            priya.remote_tip(),
+            Some(now.clone()),
+            "the other push survives"
+        );
+        let o = remove_refused(
+            &mut priya.vault,
+            &priya.remote,
+            &mut priya.trust,
+            &*priya.dev.ks,
+            &priya.conflicts,
+            &now,
+        )
+        .unwrap();
+        assert!(o.refused_removed, "{o:?}");
+        assert!(kept_here(&priya, &now));
+        assert_eq!(priya.remote_tip(), Some(priya.head()));
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+    }
+
+    /// Review I3: Marco's edit comes in after Priya removed him on this device: her removal can't
+    /// go out as it is (peers would judge his edit under it), and the words say so.
+    pub fn a_removal_racing_a_members_push_is_refused_and_said(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        marco.edit("Db", |h| h.port = Some(2201));
+        assert_eq!(marco.sync().pushed, 1);
+        priya
+            .vault
+            .remove_person(marco.dev.ks.person(), &|_, _| {})
+            .unwrap();
+        let o = priya.sync();
+        match &o.state {
+            SyncState::LocalChangesRefused { reason, .. } => {
+                assert!(
+                    reason.contains("came in meanwhile") && reason.contains("Discard"),
+                    "{reason}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(o.pushed, 0);
+    }
+
+    /// Review I2: no summary of an applied change holds a secret value or its ciphertext; a
+    /// refused change is never summarised.
+    pub fn summaries_never_hold_secrets_and_never_a_refused_change(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let from = marco.head();
+        let to = [priya.dev.ks.device_recipient()];
+        priya
+            .vault
+            .batch(
+                |_| "add Vault".to_string(),
+                |v| {
+                    let (s, _) = v.put_secret(SecretString::from("hunter2-pw"), &to)?;
+                    let mut h = host("Vault");
+                    h.env.insert(
+                        "PW".into(),
+                        hopkeel_core::model::EnvValue::Sealed { sealed: s },
+                    );
+                    v.put_host(&prod(), h)
+                },
+            )
+            .unwrap();
+        assert!(priya.send().pushed > 0);
+        let o = marco.sync();
+        assert!(!o.applied.is_empty(), "{o:?}");
+        let st = marco.vault.store().unwrap();
+        let head = marco.head();
+        let groups = summarise(st, &marco.trust, Some(&from), &head).unwrap();
+        assert!(!groups.is_empty());
+        let text = format!("{groups:?}");
+        assert!(
+            !text.contains("hunter2-pw") && !text.contains("age-encryption"),
+            "{text}"
+        );
+        // A refused change is never summarised.
+        let before = marco.head();
+        let u = outside_edit(&w, &rt);
+        let o = marco.sync();
+        assert!(o.refused.iter().any(|(c, _)| *c == u), "{o:?}");
+        let st = marco.vault.store().unwrap();
+        let groups = summarise(st, &marco.trust, Some(&before), &marco.head()).unwrap();
+        assert!(groups.iter().all(|g| g.change != u), "{groups:?}");
+    }
+
+    /// Review I2: Priya removes Ana (re-sealing without her) while Marco's new phone re-seals the
+    /// same value (with Ana still a reader on his side): after Priya's merge and push, Ana opens
+    /// no version of it, and Marco's phone does.
+    pub fn a_merged_reseal_never_keeps_a_removed_reader(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        let to = [priya.dev.ks.device_recipient()];
+        let (s, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &to)
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "PW".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: s },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let _ = priya.sync();
+        let _ = marco.sync();
+        let phone = dev("marco-phone");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: phone.ks.device(),
+            name: phone.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: phone.ks.age_recipient().to_string(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+        };
+        marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert_eq!(marco.send().state, SyncState::UpToDate);
+        priya
+            .vault
+            .remove_person(ana.ks.person(), &|_, _| {})
+            .unwrap();
+        let o = priya.send();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        let rel = format!("secrets/{s}.age");
+        let opens = |p: &Peer, who: &age::x25519::Identity| {
+            std::fs::read(p.root.join(&rel))
+                .is_ok_and(|b| hopkeel_core::crypto::secrets::open(&b, who).is_ok())
+        };
+        assert!(!opens(&priya, ana.ks.device_identity()), "removed");
+        assert!(
+            opens(&priya, phone.ks.device_identity()),
+            "the phone reads it"
+        );
+        let _ = marco.sync();
+        assert!(!opens(&marco, ana.ks.device_identity()));
+    }
+
+    /// Review I2: a members file that adds a device without re-sealing needs the automatic
+    /// re-seal; one that fails stays pending (a ref) and the next round, with nothing new to
+    /// apply, makes it.
+    pub fn a_failed_auto_reseal_stays_pending_and_is_retried(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let to = [priya.dev.ks.device_recipient()];
+        let (s, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &to)
+            .unwrap();
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "PW".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: s },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        // Marco's phone, added by hand without any re-seal.
+        let phone = dev("marco-phone");
+        let mut m = marco
+            .vault
+            .policy()
+            .member(marco.dev.ks.person())
+            .unwrap()
+            .clone();
+        m.devices
+            .push(member_of(&phone.ks, &marco.dev.ks).devices.remove(0));
+        let rel = format!(".hopkeel/members/{}.toml", m.slug);
+        signed_files(
+            &marco,
+            &[(&rel, Some(m.to_toml().unwrap().into_bytes()))],
+            "phone",
+        );
+        let st = GitStore::open(&marco.root).unwrap();
+        let h = st.head().unwrap().unwrap();
+        assert_eq!(
+            marco.remote.push(&st, &h, None).unwrap(),
+            PushOutcome::Pushed
+        );
+        let rel_s = format!("secrets/{s}.age");
+        let opens = |p: &Peer| {
+            std::fs::read(p.root.join(&rel_s)).is_ok_and(|b| {
+                hopkeel_core::crypto::secrets::open(&b, phone.ks.device_identity()).is_ok()
+            })
+        };
+        priya.vault.fail_next_auto_reseal();
+        let _ = priya.sync();
+        assert!(!opens(&priya), "the re-seal failed");
+        assert!(
+            GitStore::open(&priya.root)
+                .unwrap()
+                .get_ref(hopkeel_core::sync::engine::RESEAL_PENDING)
+                .unwrap()
+                .is_some(),
+            "kept pending"
+        );
+        let _ = priya.sync();
+        assert!(opens(&priya), "retried");
     }
 }
 
@@ -3550,4 +4129,52 @@ scenario!(
 scenario!(
     old_role_vault_opens_read_only_with_the_reason,
     old_role_vault_opens_read_only_with_the_reason_on_gitea
+);
+scenario!(
+    a_change_a_member_signed_is_never_pushed_off,
+    a_change_a_member_signed_is_never_pushed_off_on_gitea
+);
+scenario!(
+    a_pushed_off_tip_is_kept_under_a_ref,
+    a_pushed_off_tip_is_kept_under_a_ref_on_gitea
+);
+scenario!(
+    a_trusted_change_beside_refused_ones_is_never_pushed_off,
+    a_trusted_change_beside_refused_ones_is_never_pushed_off_on_gitea
+);
+scenario!(
+    a_removed_device_never_pushes_off,
+    a_removed_device_never_pushes_off_on_gitea
+);
+scenario!(
+    a_push_off_with_a_lost_lease_overwrites_nothing,
+    a_push_off_with_a_lost_lease_overwrites_nothing_on_gitea
+);
+scenario!(
+    a_refused_change_and_its_child_go_together,
+    a_refused_change_and_its_child_go_together_on_gitea
+);
+scenario!(
+    a_revoked_keys_backdated_change_waits_until_an_admin_removes_it,
+    a_revoked_keys_backdated_change_waits_until_an_admin_removes_it_on_gitea
+);
+scenario!(
+    an_oversized_change_waits_until_an_admin_removes_it,
+    an_oversized_change_waits_until_an_admin_removes_it_on_gitea
+);
+scenario!(
+    a_removal_racing_a_members_push_is_refused_and_said,
+    a_removal_racing_a_members_push_is_refused_and_said_on_gitea
+);
+scenario!(
+    summaries_never_hold_secrets_and_never_a_refused_change,
+    summaries_never_hold_secrets_and_never_a_refused_change_on_gitea
+);
+scenario!(
+    a_failed_auto_reseal_stays_pending_and_is_retried,
+    a_failed_auto_reseal_stays_pending_and_is_retried_on_gitea
+);
+scenario!(
+    a_merged_reseal_never_keeps_a_removed_reader,
+    a_merged_reseal_never_keeps_a_removed_reader_on_gitea
 );

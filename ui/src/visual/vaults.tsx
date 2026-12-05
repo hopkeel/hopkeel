@@ -231,13 +231,13 @@ function members(then?: (ready: () => void) => void): Scene {
 const MORE = (el: Element) => (el.getAttribute("aria-label") ?? "") === "More actions for Marco";
 const done = (sel: string, ready: () => void) => () => when(sel, () => settled(ready));
 
-/** Task 16 (M3Review A–C): Vault › Changes for an admin, its first card's ⋯ menu, the change's diff, and the same
+/** Task 16 (M3Review A–C): Vault › Changes (a personal vault: a team vault has none, review M3), its first card's ⋯ menu, the change's diff, and the same
  * list for a viewer of prod/. */
 function review(scene: string): Scene {
   return {
     focus: null,
     after: (ready) => {
-      openVault("t1", "changes");
+      openVault("v1", "changes");
       when(".ch-card", () => {
         if (scene === "review-menu")
           return when<HTMLElement>(

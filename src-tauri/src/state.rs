@@ -505,6 +505,8 @@ pub struct AppState {
     pub helper_creds: Mutex<HashMap<EntityId, hopkeel_core::sync::transport::ApprovedSlot>>,
     /// Re-encryptions committed but not pushed yet; lock drops them.
     pub reencrypts: crate::commands::members::Reencrypts,
+    /// The tip an admin was shown before "Remove refused changes…", by vault: the round's lease.
+    pub remove_refused: Mutex<std::collections::HashMap<EntityId, hopkeel_core::store::ChangeId>>,
     /// Join requests matched to this device's invites; lock drops them.
     pub joins: crate::commands::invites::Joins,
     /// Pairing requests found by a typed code, and this device's own pairing; lock drops them.
@@ -590,6 +592,7 @@ impl AppState {
             setups: Mutex::default(),
             sync: Default::default(),
             helper_creds: Mutex::default(),
+            remove_refused: Default::default(),
             reencrypts: Default::default(),
             joins: Default::default(),
             pairings: Default::default(),

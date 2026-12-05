@@ -6,7 +6,7 @@ use super::refs::parse;
 use super::rotation::{
     list_of, mark_of, read_list, read_mark, switches_to, RotationList, RotationMark, ROTATE_DIR,
 };
-use super::{Tree, MEMBERS_DIR};
+use super::{Tree, ACCESS_FILE, MEMBERS_DIR, RULES_FILE};
 use crate::vault::paths::*;
 use crate::Result;
 
@@ -37,6 +37,11 @@ pub fn may_write(
     after: &dyn Tree,
     retired: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<bool> {
+    // A test build's folder access files: nobody writes them, admins included (one such write
+    // would turn the vault read-only for everyone, review M7).
+    if path == ACCESS_FILE || path == RULES_FILE {
+        return Ok(false);
+    }
     match p.member(signer.id).map(|m| m.role) {
         Some(Role::Admin) => return Ok(true),
         Some(Role::Member) => {}
@@ -68,24 +73,49 @@ pub fn may_write(
             own_devices_only(p, signer, signer_device, path, before, after, retired)?
         }
         ".hopkeel" if path.starts_with(&format!("{ROTATE_DIR}/")) => {
-            own_list_ok(signer, path, before, after)? || mark_ok(signer, path, before, after)?
+            own_list_ok(p, signer, path, before, after)? || mark_ok(signer, path, before, after)?
         }
         _ => false,
     })
 }
 
 /// A member's own Credentials to rotate list (the revoke of one of their devices writes it in the
-/// same change): a new list, spelt canonically, naming the signer. Lists only ever add work (they
-/// name credentials to change and grant nothing), so this is safe; changing or deleting a list
-/// could hide work, so that stays an admin's.
-fn own_list_ok(signer: &Member, path: &str, before: &dyn Tree, after: &dyn Tree) -> Result<bool> {
+/// same change): a new list, spelt canonically, naming the signer as `person`, with their name as
+/// the policy lists it and a device, in a change that takes at least one of their devices off
+/// their members file (review I1: a list can't say someone else left, nor stand on its own).
+/// Lists only ever add work (they name credentials to change and grant nothing), so this is safe;
+/// changing or deleting a list could hide work, so that stays an admin's.
+fn own_list_ok(
+    p: &Policy,
+    signer: &Member,
+    path: &str,
+    before: &dyn Tree,
+    after: &dyn Tree,
+) -> Result<bool> {
     if list_of(path).is_none() || before.read(path)?.is_some() {
         return Ok(false);
     }
-    Ok(after
+    let Some(me) = p.member(signer.id) else {
+        return Ok(false);
+    };
+    let honest = after
         .read(path)?
         .and_then(|b| parse::<RotationList>(&b))
-        .is_some_and(|l| l.person == signer.id))
+        .is_some_and(|l| l.person == me.id && l.name == me.name && l.device.is_some());
+    if !honest {
+        return Ok(false);
+    }
+    let file = format!("{MEMBERS_DIR}/{}.toml", me.slug);
+    let devices = |t: &dyn Tree| -> Result<Option<Vec<crate::model::EntityId>>> {
+        Ok(t.read(&file)?
+            .and_then(|b| Member::parse(&b).ok())
+            .filter(|m| m.id == me.id)
+            .map(|m| m.devices.iter().map(|d| d.id).collect()))
+    };
+    let (Some(was), Some(now)) = (devices(before)?, devices(after)?) else {
+        return Ok(false);
+    };
+    Ok(was.iter().any(|d| !now.contains(d)))
 }
 
 /// A member's mark on a credential to rotate: spelt canonically; naming the signer; for an item of
@@ -345,25 +375,106 @@ mod tests {
         ));
     }
 
-    fn list_text(person: EntityId) -> Vec<u8> {
-        format!("at = 1\nperson = \"{person}\"\nname = \"x\"\ndevice = \"old\"\n").into_bytes()
+    fn list_text(person: EntityId, name: &str, device: Option<&str>) -> Vec<u8> {
+        let device = device.map_or(String::new(), |d| format!("device = \"{d}\"\n"));
+        format!("at = 1\nperson = \"{person}\"\nname = \"{name}\"\n{device}").into_bytes()
     }
 
-    /// A member's own device revoke writes its Credentials to rotate list in the same change: a
-    /// new list naming them. Anyone else's list, or changing or deleting one, needs an admin.
+    /// May `who` make the change `files` (None: delete) to the world's tree, for `path`?
+    fn may_all(w: &World, who: &Member, files: &[(&str, Option<Vec<u8>>)], path: &str) -> bool {
+        let mut t = w.tree.clone();
+        for (p, b) in files {
+            match b {
+                Some(b) => t.insert((*p).into(), b.clone()),
+                None => t.remove(*p),
+            };
+        }
+        may_write(&w.policy, who, &who.devices[0], path, &w.tree, &t, &|_| {
+            Ok(false)
+        })
+        .unwrap()
+    }
+
+    /// A member's own device revoke writes its Credentials to rotate list in the same change:
+    /// a new list naming them, with their name as the vault lists it and the device, in the
+    /// change that takes one of their devices off (review I1: a list can't say someone else left).
+    /// Anyone else's list, or changing or deleting one, needs an admin.
     #[test]
-    fn a_member_may_add_only_their_own_new_list() {
+    fn a_member_list_must_be_their_own_revoke() {
         let mut w = World::new();
+        // Staging has a second device, which the revoke takes off.
+        let mine = format!("{MEMBERS_DIR}/{}.toml", w.staging.slug);
+        let mut two = w.staging.clone();
+        let mut old = two.devices[0].clone();
+        old.id = EntityId::new();
+        old.name = "old-phone".into();
+        old.ssh = ssh_line();
+        old.age = age_line();
+        two.devices.push(old);
+        w.tree
+            .insert(mine.clone(), two.to_toml().unwrap().into_bytes());
+        w.policy = Policy::load(&w.tree).unwrap();
+        let revoked = Some(w.staging.to_toml().unwrap().into_bytes());
         let path = crate::policy::rotation_list_path(EntityId::new());
-        assert!(may(&w, &w.staging, &path, Some(list_text(w.staging.id))));
-        assert!(!may(&w, &w.staging, &path, Some(list_text(w.prod.id))));
-        assert!(!may(&w, &w.staging, &path, Some(b"junk".to_vec())));
+        let name = w.staging.name.clone();
+        let ok = list_text(w.staging.id, &name, Some("old-phone"));
+        let st = w.staging.clone();
+        assert!(may_all(
+            &w,
+            &st,
+            &[(&mine, revoked.clone()), (&path, Some(ok.clone()))],
+            &path
+        ));
+        // Saying someone else left, by name or by person.
+        let lie = list_text(w.staging.id, "Priya", Some("old-phone"));
+        assert!(!may_all(
+            &w,
+            &st,
+            &[(&mine, revoked.clone()), (&path, Some(lie))],
+            &path
+        ));
+        let other = list_text(w.prod.id, &w.prod.name, Some("old-phone"));
+        assert!(!may_all(
+            &w,
+            &st,
+            &[(&mine, revoked.clone()), (&path, Some(other))],
+            &path
+        ));
+        // No device named.
+        let bare = list_text(w.staging.id, &name, None);
+        assert!(!may_all(
+            &w,
+            &st,
+            &[(&mine, revoked.clone()), (&path, Some(bare))],
+            &path
+        ));
+        // Not in a change that takes one of their devices off.
+        assert!(!may_all(&w, &st, &[(&path, Some(ok.clone()))], &path));
+        assert!(!may(&w, &st, &path, Some(b"junk".to_vec())));
         let lower = path.to_lowercase();
-        assert!(!may(&w, &w.staging, &lower, Some(list_text(w.staging.id))));
-        w.tree.insert(path.clone(), list_text(w.staging.id));
-        assert!(!may(&w, &w.staging, &path, Some(touched(&w, &path))));
-        assert!(!may(&w, &w.staging, &path, None));
+        assert!(!may_all(
+            &w,
+            &st,
+            &[(&mine, revoked), (&lower, Some(ok.clone()))],
+            &lower
+        ));
+        w.tree.insert(path.clone(), ok);
+        assert!(!may(&w, &st, &path, Some(touched(&w, &path))));
+        assert!(!may(&w, &st, &path, None));
         assert!(may(&w, &w.admin, &path, None));
+    }
+
+    /// Review M7: nobody writes a test build's folder access files, admins included: one such
+    /// write would turn the vault read-only for everyone.
+    #[test]
+    fn nobody_writes_the_old_folder_access_files() {
+        let w = World::new();
+        for path in [ACCESS_FILE, RULES_FILE] {
+            for who in [&w.admin, &w.prod] {
+                assert!(!may(&w, who, path, Some(b"x".to_vec())), "{path}");
+                assert!(!may(&w, who, path, None), "{path}");
+            }
+        }
     }
 
     #[test]
@@ -557,13 +668,11 @@ mod tests {
     }
 
     #[test]
-    fn non_admin_cannot_touch_access_or_vault_toml() {
+    fn non_admin_cannot_touch_vault_toml() {
         let w = World::new();
-        for path in [ACCESS_FILE, RULES_FILE, META_FILE] {
-            assert!(!may(&w, &w.prod, path, Some(b"x".to_vec())), "{path}");
-            assert!(!may(&w, &w.prod, path, None), "{path}");
-            assert!(may(&w, &w.admin, path, Some(b"x".to_vec())), "{path}");
-        }
+        assert!(!may(&w, &w.prod, META_FILE, Some(b"x".to_vec())));
+        assert!(!may(&w, &w.prod, META_FILE, None));
+        assert!(may(&w, &w.admin, META_FILE, Some(b"x".to_vec())));
     }
 
     #[test]

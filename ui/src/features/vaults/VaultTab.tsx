@@ -63,7 +63,7 @@ export function VaultTab() {
           {/* A new link remounts it, so the linked group is outlined and focused once per link. */}
           <Activity key={`${vault.id}:${change ?? ""}`} vault={vault} change={change} />
         </section>
-      ) : section === "changes" ? (
+      ) : section === "changes" && vault.role === "owner" ? (
         <section className="v-page" aria-label={`${vault.name} changes`}>
           <Changes key={vault.id} vault={vault} />
         </section>

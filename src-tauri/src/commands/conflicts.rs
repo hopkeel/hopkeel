@@ -801,6 +801,14 @@ mod tests {
         }]
     }
 
+    fn name_in(s: &AppState, id: EntityId) -> String {
+        s.with(|u| {
+            let v = &u.vaults.get(id).unwrap().vault;
+            Ok(v.policy().member(u.keys.person()).unwrap().name.clone())
+        })
+        .unwrap()
+    }
+
     fn head(s: &AppState, id: &str) -> String {
         git(&s.paths.teams.join(id), &["rev-parse", "HEAD"])
     }
@@ -1065,6 +1073,44 @@ mod tests {
         assert!(
             !text.contains("username") && !text.contains("removed"),
             "{text}"
+        );
+    }
+
+    /// The other side is named only when the team's verifier names it: Cara's signed change
+    /// names her (not Anna). An outside edit no member signed never becomes "theirs": the team
+    /// vault refuses it, and no conflict is saved for it (review I2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn theirs_name_only_when_team_verified() {
+        let w = world().await;
+        let (anna, cara) = (name_in(&w.a, w.id), name_in(&w.cara, w.id));
+        assert_ne!(anna, cara);
+        edit(&w.cara, &w.db, |j| {
+            j["hostname"] = "cara.example.com".into()
+        });
+        edit(&w.a, &w.db, |j| j["hostname"] = "anna.example.com".into());
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        assert_eq!(cara, "Cara Jones");
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        assert_eq!((d.theirs_by.clone(), d.theirs_own), (Some(cara), false));
+        let r = w.resolve("hostname", ChoiceDto::Mine, d.seen).await;
+        assert!(r.field_errors.is_empty());
+        sync(&w.cara, w.id).await;
+        // An outside edit of the same field while a local edit waits.
+        let tmp = tempfile::tempdir().unwrap();
+        let c = tmp.path().join("c");
+        git(tmp.path(), &["clone", "-q", &w.url, c.to_str().unwrap()]);
+        let f = c.join(DB);
+        let t = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(&f, t.replace("anna.example.com", "web.example.com")).unwrap();
+        let who = ["-c", "user.name=web", "-c", "user.email=w@example.com"];
+        git(&c, &[&who[..], &["commit", "-qam", "web"]].concat());
+        git(&c, &["push", "-q", "origin", "HEAD:main"]);
+        edit(&w.a, &w.db, |j| j["hostname"] = "anna-2.example.com".into());
+        assert_eq!(sync(&w.a, w.id).await, SyncStateDto::UpToDate);
+        assert!(
+            w.a.conflict_detail(&w.vid, DB).is_err(),
+            "nothing from the server is ever theirs"
         );
     }
 

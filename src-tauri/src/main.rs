@@ -144,6 +144,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             outbox::first_secret_done,
             outbox::set_send_review,
             refused::dismiss_refused,
+            refused::preview_remove_refused,
+            refused::remove_refused_changes,
             rotation::rotation_lists,
             rotation::mark_rotated,
             keys::remove_old_key,

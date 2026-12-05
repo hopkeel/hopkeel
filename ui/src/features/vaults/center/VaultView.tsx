@@ -132,7 +132,7 @@ export function VaultView({ v, heading }: Readonly<{ v: VaultSummaryDto; heading
       {team ? <ToSend vault={v} /> : v.remote && <p className="sc-hint">Changes in {v.name} go out on their own.</p>}
       {/* A team vault reviews nothing (owner 2026-11-23); a personal vault with a server is reviewed: someone with
           write access could push to it (review I5). */}
-      {team ? <FromTeam v={v} /> : v.remote && <CameIn vault={v} />}
+      {team ? <FromTeam key={JSON.stringify(v.state)} v={v} /> : v.remote && <CameIn vault={v} />}
       <Conflicts v={v} />
       <UnfinishedMoves vaultId={v.id} />
       {ask && v.state.type === "LocalChangesRefused" && (

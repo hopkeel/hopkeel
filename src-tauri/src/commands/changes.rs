@@ -1123,6 +1123,202 @@ mod tests {
         (r, d, s, p, url)
     }
 
+    /// Ana's team vault "Platform" with Ben, a member, both in step, and host db.
+    async fn team_pair() -> (
+        Vec<tempfile::TempDir>,
+        Arc<AppState>,
+        Arc<AppState>,
+        String,
+        String,
+    ) {
+        let (r, url) = bare();
+        let (da, a) = app().await;
+        let v = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        a.save_host(host(&v.id, "db")).unwrap();
+        let id = parse_id(&v.id).unwrap();
+        let (db, b) = app().await;
+        let file = db.path().join("ben.hopkeel-keys");
+        let file = file.to_str().unwrap().to_owned();
+        b.export_my_keys(&file, None).unwrap();
+        a.add_person(
+            emitter(),
+            &v.id,
+            &file,
+            crate::commands::members::MemberRole::Member,
+        )
+        .unwrap();
+        assert_eq!(sync(&a, &v.id).await, SyncStateDto::UpToDate);
+        b.add_team_vault(emitter(), form(&url)).await.unwrap();
+        b.trust_first_use(v.id.clone()).unwrap();
+        assert_eq!(
+            round(&b, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        (vec![r, da, db], a, b, v.id, url)
+    }
+
+    /// Activity (§6.5) lists what rounds applied, in words: a change from outside the team is
+    /// refused and never appears, a member's appears; removing the vault removes the log
+    /// (review I2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn activity_lists_applied_rounds_never_refused_and_goes_with_the_vault() {
+        let (_d, a, b, vid, url) = team_pair().await;
+        let id = parse_id(&vid).unwrap();
+        let before = a.list_activity(&vid).unwrap().rounds.len();
+        let u = outside(&url, "db.example.com", "evil.example.com");
+        let r = a.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        assert!(r.groups.is_empty(), "refused: no notice of a change {r:?}");
+        let listed = serde_json::to_string(&a.list_activity(&vid).unwrap()).unwrap();
+        assert!(!listed.contains(&u) && !listed.contains("evil.example.com"));
+        assert_eq!(a.list_activity(&vid).unwrap().rounds.len(), before);
+        // Ben's edit applies on Ana's device and is listed.
+        let _ = round(&b, emitter(), id, Op::SyncNow).await.unwrap();
+        let mut f = host(&vid, "db");
+        f.hostname = "db2.example.com".into();
+        f.id = Some(
+            b.list_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.label == "db")
+                .unwrap()
+                .id,
+        );
+        b.save_host(f).unwrap();
+        assert_eq!(
+            round(&b, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        let r = a.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        assert_eq!(r.groups.len(), 1, "{r:?}");
+        let act = a.list_activity(&vid).unwrap();
+        let text = serde_json::to_string(&act).unwrap();
+        assert!(text.contains("db2.example.com"), "{text}");
+        assert!(!text.contains("evil.example.com"));
+        let log = super::super::activity::log_path(&a.paths.trust, id);
+        assert!(log.exists());
+        a.remove_vault(vid.clone()).unwrap();
+        assert!(!log.exists(), "the log goes with the vault");
+    }
+
+    /// I-1: when only the push was offline, the round keeps what it fetched and applied (a
+    /// member's change), and no second, local pass replaces it (review I2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_only_offline_round_still_reports_what_it_applied() {
+        let (_d, a, b, vid, url) = team_pair().await;
+        let id = parse_id(&vid).unwrap();
+        b.save_host(host(&vid, "from-ben")).unwrap();
+        assert_eq!(
+            round(&b, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        a.save_host(host(&vid, "local")).unwrap();
+        let back = std::sync::Mutex::new(None);
+        let url2 = url.clone();
+        let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            crate::state::guard(&back).replace(unplug(&url2));
+        });
+        *crate::state::guard(&a.hooks.before_push) = Some(hook.clone());
+        let r = a.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        *crate::state::guard(&a.hooks.before_push) = None;
+        assert!(
+            matches!(r.state, SyncStateDto::Offline { .. }),
+            "{:?}",
+            r.state
+        );
+        assert!(
+            r.applied >= 1,
+            "Ben's change it applied is reported: {}",
+            r.applied
+        );
+        let restore = std::path::PathBuf::from(format!("{url}.away"));
+        std::fs::rename(restore, &url).unwrap();
+        drop(hook);
+        assert_eq!(sync(&a, &vid).await, SyncStateDto::UpToDate);
+    }
+
+    /// Review I5: a file too large for a vault freezes a team vault until an admin removes it:
+    /// a member can't (not even see the confirm), the admin sees what goes, and a stale tip is
+    /// refused; then the change is kept under a ref and the vault moves on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_admin_removes_refused_changes_and_a_member_cant() {
+        let (_d, a, b, vid, url) = team_pair().await;
+        let id = parse_id(&vid).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let c = tmp.path().join("c");
+        git(tmp.path(), &["clone", "-q", &url, c.to_str().unwrap()]);
+        std::fs::create_dir_all(c.join("snippets")).unwrap();
+        std::fs::write(
+            c.join("snippets/big.toml"),
+            vec![b'a'; hopkeel_core::store::MAX_FILE_BYTES + 1],
+        )
+        .unwrap();
+        let who = ["-c", "user.name=web", "-c", "user.email=web@example.com"];
+        git(&c, &["add", "snippets/big.toml"]);
+        git(&c, &[&who[..], &["commit", "-qm", "big"]].concat());
+        git(&c, &["push", "-q", "origin", "HEAD:main"]);
+        let u = git(&c, &["rev-parse", "HEAD"]);
+        for s in [&a, &b] {
+            assert_eq!(
+                round(s, emitter(), id, Op::SyncNow).await.unwrap(),
+                SyncStateDto::ChangesRefused { refused: 1 }
+            );
+        }
+        let row = |s: &AppState| {
+            s.list_vaults()
+                .unwrap()
+                .into_iter()
+                .find(|x| x.id == vid)
+                .unwrap()
+                .refused
+                .unwrap()
+        };
+        assert!(row(&b).waiting);
+        assert_eq!(
+            b.preview_remove_refused(&vid).unwrap_err().kind,
+            "Forbidden"
+        );
+        let e = b
+            .remove_refused_changes(emitter(), &vid, &u, true)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        let p = a.preview_remove_refused(&vid).unwrap();
+        assert_eq!(p.tip, u);
+        assert_eq!(p.changes.len(), 1);
+        assert_eq!(
+            (p.changes[0].by.clone(), p.changes[0].why.as_str()),
+            (None, "Holds a file too large for a vault")
+        );
+        let e = a
+            .remove_refused_changes(emitter(), &vid, &u, false)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput", "needs the confirm");
+        assert_eq!(
+            a.remove_refused_changes(emitter(), &vid, &u, true)
+                .await
+                .unwrap(),
+            SyncStateDto::UpToDate
+        );
+        let kept = format!("{}{u}", hopkeel_core::sync::REFUSED_PREFIX);
+        assert_eq!(
+            git(Path::new(&url), &["rev-parse", &kept]),
+            u,
+            "kept on the remote"
+        );
+        assert!(!row(&a).waiting);
+        a.save_host(host(&vid, "after")).unwrap();
+        assert_eq!(sync(&a, &vid).await, SyncStateDto::UpToDate);
+        assert_eq!(
+            round(&b, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert!(b.list_hosts().unwrap().iter().any(|h| h.label == "after"));
+    }
+
     /// A team vault reviews nothing: a change from outside it is refused, said in the Sync
     /// center until Dismiss, and every review action is refused here as in core.
     #[tokio::test(flavor = "multi_thread")]

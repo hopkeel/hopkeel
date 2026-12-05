@@ -140,6 +140,8 @@
     "allow-first-secret-done",
     "allow-set-send-review",
     "allow-dismiss-refused",
+    "allow-preview-remove-refused",
+    "allow-remove-refused-changes",
     "allow-rotation-lists",
     "allow-mark-rotated",
     "allow-remove-old-key",

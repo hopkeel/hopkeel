@@ -123,6 +123,8 @@ const COMMANDS: &[&str] = &[
     "first_secret_done",
     "set_send_review",
     "dismiss_refused",
+    "preview_remove_refused",
+    "remove_refused_changes",
     "rotation_lists",
     "mark_rotated",
     "remove_old_key",

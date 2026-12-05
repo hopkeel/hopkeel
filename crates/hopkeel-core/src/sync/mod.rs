@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 pub use engine::{
     catch_up, checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts,
-    policy_at, push_my_version, resolve, resolve_checked, sync, Cloned, PendingConflict, Refusal,
-    Resolved, SyncOutcome, SyncState, DISCARDED,
+    policy_at, push_my_version, refused_preview, remove_refused, resolve, resolve_checked, sync,
+    Cloned, PendingConflict, Refusal, RefusedItem, Resolved, SyncOutcome, SyncState, DISCARDED,
 };
 pub use git_remote::GitRemote;
 pub(crate) use git_remote::MAX_REF_BYTES;
@@ -49,6 +49,10 @@ pub type RefPayload = (String, Option<Vec<u8>>);
 /// Where the remote's `main` lands on fetch; `main` itself moves only to verified changes (M3-R3).
 pub const INCOMING: &str = "refs/hopkeel/incoming";
 
+/// Where a tip of refused changes that a push took off the remote is kept, on the remote and on
+/// the device that pushed: `<REFUSED_PREFIX><tip id>`. Never deleted by Hopkeel.
+pub const REFUSED_PREFIX: &str = "refs/hopkeel/refused/";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum PushOutcome {
@@ -81,6 +85,21 @@ pub trait SyncProvider: Send + Sync {
     fn clone_into(&self, dir: &Path) -> Result<Box<dyn VaultStore>>;
     /// True when the remote has no `main`.
     fn is_empty(&self) -> Result<bool>;
+    /// `push` with the lease `lease` (the tip just fetched), also setting ref `keep` (under
+    /// `refs/hopkeel/`) to `lease` on the remote in the same push, so the tip it replaces is kept,
+    /// never lost. A remote that can't keep it refuses (`InvalidInput`) and pushes nothing.
+    fn push_keeping(
+        &self,
+        s: &dyn VaultStore,
+        head: &ChangeId,
+        lease: &ChangeId,
+        keep: &str,
+    ) -> Result<PushOutcome> {
+        let _ = (s, head, lease, keep);
+        Err(crate::CoreError::InvalidInput(
+            "this remote can't keep the tip a push replaces".into(),
+        ))
+    }
     /// Store `bytes` on the remote at ref `name` (under `refs/hopkeel/`), replacing what is there.
     fn push_ref(&self, s: &dyn VaultStore, name: &str, bytes: &[u8]) -> Result<()>;
     /// Every remote ref under `prefix` (`refs/hopkeel/…/`) with the bytes `push_ref` stored.

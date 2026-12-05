@@ -99,6 +99,9 @@ pub enum Op {
     SyncNow,
     /// The admin's "Push my version" (M3-R11), then a round; may prompt.
     PushMine,
+    /// The admin's "Remove refused changes…" (review I5): a round that takes every refused change
+    /// off the remote, leased on the tip `AppState::remove_refused` holds; may prompt.
+    RemoveRefused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

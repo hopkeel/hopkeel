@@ -22,8 +22,9 @@ use tempfile::TempDir;
 
 const WEB: &str = "hosts/prod/web.toml";
 const APP: &str = "hosts/staging/app.toml";
-/// A test build's folder access file: here only an admin-only policy file like any other.
-const ACCESS: &str = ".hopkeel/access.toml";
+/// An admin-only policy file (under `.hopkeel/`, which only admins write): the trust walk's
+/// policy changes. (Folder access, the file it once was, is written by no one now.)
+const ACCESS: &str = ".hopkeel/team-notes.toml";
 /// A file only an admin may write (no member writes outside the vault's own kinds).
 const NOTE: &str = "notes/team.toml";
 
@@ -2569,4 +2570,34 @@ fn removed_keys_cant_come_back_as_a_recovery_or_through_one() {
         let a = w.adv(&mut w.trust.clone(), &c);
         assert!(reason_of(&a, &c).is_some(), "{a:?}");
     }
+}
+
+/// Review M2: a team vault (`no_review`) trusts neither this device's acceptances nor endorse
+/// changes; a personal vault keeps both.
+#[test]
+fn a_team_vault_trusts_neither_acceptances_nor_endorses() {
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "u")))],
+        "host: edit (no manifest)",
+    );
+    let mut t = w.trust.clone();
+    t.no_review = true;
+    accept(&mut t, &u);
+    let a = w.adv(&mut t, &u);
+    assert_eq!(a.new_head.as_ref(), Some(&w.team), "{a:?}");
+    let e = w.endorse(&w.admin, &u, &u);
+    let mut t = w.trust.clone();
+    t.no_review = true;
+    let a = w.adv(&mut t, &e);
+    assert_eq!(a.new_head.as_ref(), Some(&w.team), "{a:?}");
+    assert!(reason_of(&a, &u).is_some(), "{a:?}");
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &e);
+    assert_eq!(
+        a.new_head.as_ref(),
+        Some(&e),
+        "a personal vault still takes the endorse"
+    );
 }

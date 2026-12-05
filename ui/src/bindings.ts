@@ -226,6 +226,9 @@ export const commands = {
 	firstSecretDone: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("first_secret_done", { vaultId }, options),
 	setSendReview: (vaultId: string, ask: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_send_review", { vaultId, ask }, options),
 	dismissRefused: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_refused", { vaultId }, options),
+	previewRemoveRefused: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovePreviewDto>("preview_remove_refused", { vaultId }, options),
+	/**  Admins: takes the refused changes shown off the remote, keeping them under a ref. */
+	removeRefusedChanges: (vaultId: string, tip: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<SyncStateDto>("remove_refused_changes", { vaultId, tip, confirm }, options),
 	rotationLists: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<RotationListDto[]>("rotation_lists", { vaultId }, options),
 	/**  "Mark changed": the credential was changed on the server and saved here. */
 	markRotated: (vaultId: string, removal: string, secret: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_rotated", { vaultId, removal, secret }, options),
@@ -1610,22 +1613,36 @@ export type RefusedChangeDto = {
 	why: string,
 	/**  When this device refused it, Unix seconds. */
 	at: number,
+	/**  Taken off the remote (kept under `refs/hopkeel/refused/`): it blocks nothing now. */
+	removed?: boolean,
 };
 
 /**  What the Sync center says about refused changes: the newest first; `kind` is the most serious. */
 export type RefusedDto = {
 	kind: RefusedKind,
 	changes: RefusedChangeDto[],
+	/**  Some are still on the remote: nothing past them applies until an admin removes them. */
+	waiting: boolean,
 };
 
 /**  Who a refusal is about, for the Sync center's words. */
 export type RefusedKind = 
-/**  Not signed by a member's device: a key the vault doesn't list, no or a broken manifest. */
+/**
+ *  Not signed by a member's device: a key the vault doesn't list, no or a broken manifest, or
+ *  a file too large for a vault.
+ */
 "outside" | 
 /**  A change to who is in the vault, signed by a member who isn't an admin. */
 "not_admin" | 
-/**  A member signed something no member may write (vault settings, another person's list). */
-"not_allowed";
+/**  A member signed something no member may write (here; a newer build may allow it). */
+"not_allowed" | 
+/**
+ *  Signed by someone before their access changed (a revoked key's backdated change, or a
+ *  member's change this device judges against a head that hasn't caught up yet).
+ */
+"stale" | 
+/**  Builds on another refused change. */
+"waiting";
 
 /**  A new recovery key, shown once, and what each vault did. */
 export type RegeneratedDto = {
@@ -1648,6 +1665,22 @@ export type RemoteEntryDto = {
 	mtime: number | null,
 	/**  Permission bits (`0o7777` at most). */
 	mode: number,
+};
+
+/**  One change "Remove refused changes…" would take off, as its confirm shows it. */
+export type RemoveItemDto = {
+	short: string,
+	/**  The member who signed it, or None: no member did. */
+	by: string | null,
+	why: string,
+	/**  Its commit time as whoever made it wrote it, Unix seconds. */
+	at: number,
+};
+
+/**  The confirm's figures and the tip the removal is leased on. */
+export type RemovePreviewDto = {
+	tip: string,
+	changes: RemoveItemDto[],
 };
 
 /**  What removing someone re-encrypted, and what they could read before (to rotate). */

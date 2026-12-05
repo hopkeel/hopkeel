@@ -295,8 +295,8 @@ fn mark_text(by: EntityId) -> Vec<u8> {
     format!("by = \"{by}\"\nat = 1\ndone = true\n").into_bytes()
 }
 
-/// A member may add only their own new list (their device revoke writes it); anyone else's list,
-/// or changing or deleting one, is an admin's.
+/// A member may add only their own new list, with the revoke it belongs to (their device revoke
+/// writes it); anyone else's list, or changing or deleting one, is an admin's.
 #[test]
 fn peer_refuses_member_written_rotation_list() {
     let mut t = team();
@@ -310,7 +310,9 @@ fn peer_refuses_member_written_rotation_list() {
         )
     };
     let list = list_of(ana);
-    assert!(peer_accepts(
+    // Even naming Ana, a list on its own (no device of hers taken off with it) is refused
+    // (review I1; the accepted shape is unit-tested in `policy::write`).
+    assert!(!peer_accepts(
         &t.v,
         &t.ana.ks,
         &rotation_list_path(fake),

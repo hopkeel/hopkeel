@@ -28,6 +28,10 @@ pub struct TrustState {
     /// sibling branches not yet joined by a trusted change). A tip that does not descend from all
     /// of them is a rewritten history.
     pub pending_policy: Vec<ChangeId>,
+    /// A team vault: trust only what verifies. `accepted` and endorse changes vouch for nothing
+    /// (owner, 2026-11-23: a team vault reviews nothing). Device-local, never saved: the caller
+    /// sets it for every team vault.
+    pub no_review: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,6 +67,7 @@ impl TrustState {
             accepted: BTreeSet::new(),
             admins: vec![],
             pending_policy: vec![],
+            no_review: false,
         }
     }
 
@@ -96,6 +101,7 @@ impl TrustState {
                 .into_iter()
                 .map(change_id)
                 .collect::<Result<_>>()?,
+            no_review: false,
         })
     }
 
@@ -799,13 +805,16 @@ fn fixpoint(
             };
             let signed = extract(&store.message(c)?).and_then(|s| s.ok());
             let kind = signed.as_ref().map(|s| s.manifest.kind);
-            if matches!(v, Verdict::Verified { .. }) && kind == Some(Kind::Endorse) {
+            if matches!(v, Verdict::Verified { .. })
+                && kind == Some(Kind::Endorse)
+                && !trust.no_review
+            {
                 vouched.insert(c.clone());
                 let u = signed.as_ref().and_then(|s| s.manifest.endorses.clone());
                 progress |= u.is_some_and(|u| endorsed.insert(ChangeId(u)));
             }
             let backed = matches!(v, Verdict::Verified { .. })
-                || trust.accepted.contains(c)
+                || (!trust.no_review && trust.accepted.contains(c))
                 || endorsed.contains(c);
             let parents_ok = kind == Some(Kind::Anchor) && matches!(v, Verdict::Verified { .. })
                 || store.parents(c)?.iter().all(|p| walk.is_trusted(p));

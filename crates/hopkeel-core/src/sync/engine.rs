@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ssh_key::HashAlg;
 
-use super::{PushOutcome, SyncProvider, INCOMING};
+use super::{PushOutcome, SyncProvider, INCOMING, REFUSED_PREFIX};
 use crate::change::Signer;
 use crate::merge::{apply_resolution, merge3, Choice, FieldConflict, Merged};
 use crate::model::EntityId;
@@ -87,6 +87,8 @@ pub struct SyncOutcome {
     pub kept_aside: bool,
     /// The fetch reached the remote (an `Offline` state then means only the push could not).
     pub fetched: bool,
+    /// This round took the refused changes off the remote (kept under `REFUSED_PREFIX`).
+    pub refused_removed: bool,
 }
 
 impl SyncOutcome {
@@ -108,6 +110,7 @@ impl SyncOutcome {
             recovered: false,
             kept_aside: false,
             fetched: false,
+            refused_removed: false,
         }
     }
 }
@@ -269,9 +272,134 @@ pub fn sync<P: SyncProvider + ?Sized>(
         }
         Err(e) => return Err(e),
     };
-    let mut out = after_fetch(v, p, trust, signer, conflicts_dir, fetched)?;
+    trust.no_review |= v.is_team();
+    let mut out = after_fetch(v, p, trust, signer, conflicts_dir, fetched, None)?;
     out.fetched = true;
     v.note_trusted_head(trust.trusted_head.as_ref());
+    Ok(out)
+}
+
+/// One change past the trusted head that "Remove refused changes…" would take off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedItem {
+    pub id: ChangeId,
+    pub reason: Reason,
+    /// The member who signed it, as the policy at its parent names them, when a member's
+    /// signature checks out (a revoked key's backdated change, a write members may not make).
+    /// None: no member signed it.
+    pub by: Option<String>,
+    /// Its commit time (as whoever made it wrote it), Unix seconds.
+    pub at: i64,
+}
+
+/// What "Remove refused changes…" would take off the remote, judged as `remove_refused` judges it
+/// against the last fetch (nothing is written): the tip it leases on and every change past the
+/// trusted head, newest last. None when nothing is refused.
+pub fn refused_preview(
+    v: &Vault,
+    trust: &TrustState,
+) -> Result<Option<(ChangeId, Vec<RefusedItem>)>> {
+    let store = v.repo()?;
+    let Some(tip) = store.get_ref(INCOMING)? else {
+        return Ok(None);
+    };
+    let mut t = trust.clone();
+    t.no_review = true;
+    if let Some(h) = &t.trusted_head {
+        if !store.is_ancestor(h, &tip)? {
+            return Ok(None);
+        }
+    }
+    let mut judged = tip.clone();
+    let mut too_large: Option<(ChangeId, String)> = None;
+    for c in store.range(t.trusted_head.as_ref(), &tip)? {
+        if let Some(path) = store.oversized(&c)? {
+            if let Some(parent) = store.parents(&c)?.into_iter().next() {
+                judged = parent;
+            }
+            too_large = Some((c, path));
+            break;
+        }
+    }
+    let a = advance(store, &mut t, &judged)?;
+    let Some(head) = a.new_head.clone().or(t.trusted_head.clone()) else {
+        return Ok(None);
+    };
+    if head == tip || a.rewritten {
+        return Ok(None);
+    }
+    let mut out = vec![];
+    for c in store.range(Some(&head), &tip)? {
+        let reason = match (&too_large, a.unverified.iter().find(|(x, _)| *x == c)) {
+            (Some((big, path)), _) if *big == c => Reason::TooLarge { path: path.clone() },
+            (_, Some((_, r))) => r.clone(),
+            _ => Reason::UntrustedParent,
+        };
+        let by = match &reason {
+            Reason::AccessChangedSince { .. }
+            | Reason::OutsideGrants { .. }
+            | Reason::PolicyByNonAdmin => {
+                let person = crate::change::extract(&store.message(&c)?)
+                    .and_then(|s| s.ok())
+                    .map(|s| s.manifest.person);
+                let parent = store.parents(&c)?.into_iter().next();
+                match (person, parent) {
+                    (Some(p), Some(par)) => {
+                        Some(crate::verify::name_of(&policy_at(store, &par)?, p))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        out.push(RefusedItem {
+            at: store.time(&c)?,
+            id: c,
+            reason,
+            by,
+        });
+    }
+    Ok(Some((tip, out)))
+}
+
+/// "Remove refused changes…" (admins, team vaults; I5): a round that takes every change past the
+/// trusted head off the remote, whatever refused them (a revoked key's backdated change, a file
+/// too large for a vault), with the exact lease `tip` (what the admin was shown). The tip is kept
+/// under `REFUSED_PREFIX` on the remote and here. Refused (`Forbidden`) for a member or a
+/// personal vault, `Conflict` when the remote moved since `tip` or a trusted change sits beside
+/// the refused ones, and `ReadOnlyVault` here when this device can't write.
+pub fn remove_refused<P: SyncProvider + ?Sized>(
+    v: &mut Vault,
+    p: &P,
+    trust: &mut TrustState,
+    signer: &dyn Signer,
+    conflicts_dir: &Path,
+    tip: &ChangeId,
+) -> Result<SyncOutcome> {
+    if !v.is_team() {
+        return Err(CoreError::Forbidden(
+            "only a team vault removes refused changes".into(),
+        ));
+    }
+    v.check_admin()?;
+    if v.read_only() {
+        return Err(CoreError::ReadOnlyVault);
+    }
+    trust.no_review = true;
+    let fetched = p.fetch(v.repo_mut()?)?;
+    if fetched.as_ref() != Some(tip) {
+        return Err(CoreError::Conflict(
+            "the sync server changed since you looked: look again".into(),
+        ));
+    }
+    let mut out = after_fetch(v, p, trust, signer, conflicts_dir, fetched, Some(tip))?;
+    out.fetched = true;
+    v.note_trusted_head(trust.trusted_head.as_ref());
+    if !out.refused_removed && !matches!(out.state, SyncState::PushFailed(_)) {
+        return Err(CoreError::Conflict(
+            "nothing could be removed: a trusted change sits beside the refused ones, or nothing is refused".into(),
+        ));
+    }
     Ok(out)
 }
 
@@ -283,6 +411,7 @@ fn after_fetch<P: SyncProvider + ?Sized>(
     signer: &dyn Signer,
     conflicts_dir: &Path,
     fetched: Option<ChangeId>,
+    remove: Option<&ChangeId>,
 ) -> Result<SyncOutcome> {
     let Some(tip) = fetched else {
         // A remote that lost everything we trusted is a rewrite, not a first push.
@@ -299,39 +428,57 @@ fn after_fetch<P: SyncProvider + ?Sized>(
     }
     let team = v.is_team();
     let store = v.repo_mut()?;
-    // Checked from object headers before anything inflates an incoming file.
+    // Checked from object headers before anything inflates an incoming file. An admin removing
+    // refused changes judges only what comes before it (`judged`); everything from it on goes.
+    let mut judged = tip.clone();
+    let mut oversized = vec![];
     for c in store.range(trust.trusted_head.as_ref(), &tip)? {
         if let Some(path) = store.oversized(&c)? {
-            let c = vec![(c, Reason::TooLarge { path })];
+            let first = vec![(c.clone(), Reason::TooLarge { path })];
+            if remove.is_some() {
+                oversized = first;
+                match store.parents(&c)?.into_iter().next() {
+                    Some(parent) => judged = parent,
+                    None => return Err(CoreError::Conflict("nothing to keep".into())),
+                }
+                break;
+            }
             return Ok(if team {
                 SyncOutcome {
-                    refused: c,
+                    refused: first,
                     ..SyncOutcome::new(SyncState::ChangesRefused { refused: 1 })
                 }
             } else {
                 SyncOutcome {
-                    unverified: c,
+                    unverified: first,
                     ..SyncOutcome::new(SyncState::WaitingForReview { unverified: 1 })
                 }
             });
         }
     }
-    let a = advance(&*store, trust, &tip)?;
+    let a = advance(&*store, trust, &judged)?;
     if a.rewritten {
         return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
     }
     let mut out = SyncOutcome::new(SyncState::UpToDate);
     // What the push builds on: the remote's tip when it is the trusted head; in a team vault,
-    // also the trusted head when every change past it is refused (taken off by a leased push).
+    // also the trusted head when every change past it is one no member signed (taken off by a
+    // leased push), or when an admin removes them.
     let mut base =
         (a.unverified.is_empty() && a.new_head.as_ref() == Some(&tip)).then(|| tip.clone());
+    let mut refused = a.unverified;
+    refused.extend(oversized);
     if team {
-        if base.is_none() && only_refused(&*store, a.new_head.as_ref(), &tip, &a.unverified)? {
+        let off = match remove {
+            Some(_) => nothing_trusted_beside(&*store, a.new_head.as_ref(), &tip, &a.verified)?,
+            None => only_unsigned(&*store, a.new_head.as_ref(), &tip, &refused)?,
+        };
+        if base.is_none() && off {
             base.clone_from(&a.new_head);
         }
-        out.refused = a.unverified;
+        out.refused = refused;
     } else {
-        out.unverified = a.unverified;
+        out.unverified = refused;
     }
     let pre = store.head()?;
     // The merge kept the other side's re-seal of a value this side re-sealed too.
@@ -415,7 +562,10 @@ fn after_fetch<P: SyncProvider + ?Sized>(
         // the remote.
         if replace.is_none() || !v.read_only() {
             match push_own(v, p, trust, signer, &base, replace)? {
-                Pushed::Count(n) => out.pushed = n,
+                Pushed::Count(n) => {
+                    out.pushed = n;
+                    out.refused_removed = replace.is_some();
+                }
                 Pushed::Refused(count, reason) => {
                     out.state = SyncState::LocalChangesRefused { count, reason }
                 }
@@ -464,6 +614,7 @@ pub fn catch_up<P: SyncProvider + ?Sized>(
     signer: &dyn Signer,
     conflicts_dir: &Path,
 ) -> Result<SyncState> {
+    trust.no_review |= v.is_team();
     let fetched = match p.fetch(v.repo_mut()?) {
         Ok(t) => t,
         Err(e) if offline(&e) => return Ok(SyncState::Offline { queued: 0 }),
@@ -743,29 +894,57 @@ enum Pushed {
     Offline(usize),
 }
 
-/// Every change in `range(head, tip)` is one `refused` lists (none trusted beside them), and
-/// none was refused only against this device's own trusted head (`AccessChangedSince`: a
-/// device whose head lags judges a member's change that way for one round, and every peer may
-/// judge it differently). A leased push of `head` then drops only changes every member refuses:
-/// a key that isn't a member's, no or a broken manifest, a write the signer may not make. A child
-/// of one of them is `UntrustedParent` and goes with it.
-fn only_refused(
+/// Every change in `range(head, tip)` is one `refused` lists as signed by no member: a bad
+/// signature, no manifest, a key the policy at its parent doesn't list, or a child of such a
+/// change (`UntrustedParent`). A leased push of `head` then drops only what no member signed
+/// (review C1: a change a member signed may be one a newer build accepts; it waits and is said,
+/// never deleted). A file too large for a vault never qualifies: it is decided before any
+/// signature is read, and a cap may differ between builds.
+fn only_unsigned(
     store: &dyn VaultStore,
     head: Option<&ChangeId>,
     tip: &ChangeId,
     refused: &[(ChangeId, Reason)],
 ) -> Result<bool> {
+    let unsigned = |r: &Reason| {
+        matches!(
+            r,
+            Reason::BadSignature
+                | Reason::NoManifest
+                | Reason::UnknownDevice
+                | Reason::UntrustedParent
+        )
+    };
     let Some(head) = head else {
         return Ok(false);
     };
-    let relative = refused
-        .iter()
-        .any(|(_, r)| matches!(r, Reason::AccessChangedSince { .. }));
-    if refused.is_empty() || relative || !store.is_ancestor(head, tip)? {
+    if refused.is_empty()
+        || !refused.iter().all(|(_, r)| unsigned(r))
+        || refused.iter().all(|(_, r)| *r == Reason::UntrustedParent)
+        || !store.is_ancestor(head, tip)?
+    {
         return Ok(false);
     }
     let range = store.range(Some(head), tip)?;
     Ok(range.iter().all(|c| refused.iter().any(|(r, _)| r == c)))
+}
+
+/// No trusted change sits in `range(head, tip)` beside the refused ones: an admin's removal drops
+/// nothing anyone trusts.
+fn nothing_trusted_beside(
+    store: &dyn VaultStore,
+    head: Option<&ChangeId>,
+    tip: &ChangeId,
+    verified: &[ChangeId],
+) -> Result<bool> {
+    let Some(head) = head else {
+        return Ok(false);
+    };
+    if head == tip || !store.is_ancestor(head, tip)? {
+        return Ok(false);
+    }
+    let range = store.range(Some(head), tip)?;
+    Ok(!range.iter().any(|c| verified.contains(c)))
 }
 
 /// Why a read-only vault's local changes never go out.
@@ -785,9 +964,11 @@ fn refused_reason(r: Option<&Reason>) -> String {
         Some(Reason::OutsideGrants { path, .. }) => {
             format!("You no longer have write access to {path}")
         }
-        Some(Reason::AccessChangedSince { .. }) => {
-            "Your access changed: you can no longer make these changes".into()
-        }
+        // A side of the merge judged under the other side's policy (review I3: an admin's
+        // removal racing the removed member's push, or this device's own access narrowed).
+        Some(Reason::AccessChangedSince { person }) => format!(
+            "A change {person} made before their access changed came in meanwhile, so yours can't go out as it is. Discard it and make it again."
+        ),
         Some(Reason::UnknownDevice) => "This device is no longer a member of the vault".into(),
         Some(Reason::PolicyByNonAdmin) => "Only an admin can change members and access".into(),
         _ => "Your local changes did not verify".into(),
@@ -837,7 +1018,16 @@ fn push_own<P: SyncProvider + ?Sized>(
         ));
     }
     let n = store.range(Some(remote), &head)?.len();
-    Ok(match p.push(store, &head, replace) {
+    let pushed = match replace {
+        // Kept here first, then on the remote in the same push: nothing taken off is lost.
+        Some(tip) => {
+            let keep = format!("{REFUSED_PREFIX}{}", tip.0);
+            store.set_ref(&keep, Some(tip))?;
+            p.push_keeping(store, &head, tip, &keep)
+        }
+        None => p.push(store, &head, None),
+    };
+    Ok(match pushed {
         Ok(PushOutcome::Pushed) => Pushed::Count(n),
         Ok(PushOutcome::RemoteAhead) => Pushed::Failed("remote ahead".into()),
         Ok(PushOutcome::Rejected(m)) => Pushed::Failed(m),

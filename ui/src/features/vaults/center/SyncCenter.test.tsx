@@ -17,6 +17,14 @@ vi.mock("../../../bindings", () => ({
     acceptUpTo: vi.fn(async () => 3),
     listActivity: vi.fn(async () => ({ rounds: [] })),
     dismissRefused: vi.fn(async () => null),
+    previewRemoveRefused: vi.fn(async () => ({
+      tip: "b".repeat(40),
+      changes: [
+        { short: "bbbbbbb", by: "Marco", why: "Marco's access changed since this was made", at: 1 },
+        { short: "ccccccc", by: null, why: "Holds a file too large for a vault", at: 2 },
+      ],
+    })),
+    removeRefusedChanges: vi.fn(async () => ({ type: "UpToDate" })),
     changeDiff: vi.fn(async () => ({
       change: { id: "x", short: "aaaaaaa" },
       parents: [{ short: "1234567", trusted: true }],
@@ -686,8 +694,10 @@ it("a_refused_change_is_said_with_details_and_dismiss", async () => {
         kind: "outside" as const,
         why: "Signed by a device this vault doesn't list",
         at: NOW - 60,
+        removed: true,
       },
     ],
+    waiting: false,
   };
   show([personal, vault({ refused })], "t1");
   const block = await screen.findByRole("region", { name: "Refused change" });
@@ -706,12 +716,49 @@ it("a_refused_change_is_said_with_details_and_dismiss", async () => {
 it("a_members_change_by_a_non_admin_is_said_in_its_own_words", async () => {
   const refused = {
     kind: "not_admin" as const,
-    changes: [{ id: A, short: "aaaaaaa", kind: "not_admin" as const, why: "x", at: NOW }],
+    changes: [{ id: A, short: "aaaaaaa", kind: "not_admin" as const, why: "x", at: NOW, removed: true }],
+    waiting: false,
   };
   show([personal, vault({ refused })], "t1");
   const block = await screen.findByRole("region", { name: "Refused change" });
   expect(block).toHaveTextContent("A change to who is in this vault, by someone who isn't an admin, was refused");
-  expect(block).toHaveTextContent("Nothing in your vault changed. Tell an admin.");
+  expect(block).toHaveTextContent("Nothing in your vault changed.");
+});
+
+const waiting = {
+  kind: "stale" as const,
+  changes: [
+    { id: A, short: "bbbbbbb", kind: "stale" as const, why: "Marco's access changed since this was made", at: NOW },
+    { id: "c".repeat(40), short: "ccccccc", kind: "waiting" as const, why: "Builds on a refused change", at: NOW },
+  ],
+  waiting: true,
+};
+
+/** Review I5: every refused change the footer counts is listed with why, a change signed before its signer's access
+ * changed and one built on it included; an admin removes them after a confirm that shows who and when, leased on the
+ * tip shown; nothing is dismissed while they still block. */
+it("an_admin_removes_refused_changes_after_a_confirm", async () => {
+  show([personal, vault({ refused: waiting, state: { type: "ChangesRefused", refused: 2 } })], "t1");
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  expect(block).toHaveTextContent("Nothing after it applies until it's removed from the server.");
+  await userEvent.click(within(block).getByText("Show details"));
+  expect(block).toHaveTextContent("bbbbbbb · Marco's access changed since this was made");
+  expect(block).toHaveTextContent("ccccccc · Builds on a refused change");
+  expect(within(block).queryByRole("button", { name: "Dismiss" })).toBeNull();
+  await userEvent.click(within(block).getByRole("button", { name: "Remove refused changes…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Remove 2 refused changes from git.aria.example?" });
+  expect(dlg).toHaveTextContent("bbbbbbb · Marco · Marco's access changed since this was made");
+  expect(dlg).toHaveTextContent("ccccccc · no member · Holds a file too large for a vault");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove" }));
+  expect(commands.removeRefusedChanges).toHaveBeenCalledWith("t1", "b".repeat(40), true);
+});
+
+it("a_member_is_told_to_ask_an_admin_to_remove_refused_changes", async () => {
+  show([personal, vault({ role: "member", refused: waiting })], "t1");
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  expect(block).toHaveTextContent("Ask an admin to remove them.");
+  expect(within(block).queryByRole("button", { name: "Remove refused changes…" })).toBeNull();
+  expect(commands.previewRemoveRefused).not.toHaveBeenCalled();
 });
 
 /** The state and the refused list together say it once: the Refused block, not a second problem block. */
@@ -719,6 +766,7 @@ it("a_refused_state_shows_one_block_and_its_row_says_show", async () => {
   const refused = {
     kind: "not_allowed" as const,
     changes: [{ id: A, short: "aaaaaaa", kind: "not_allowed" as const, why: "x", at: NOW }],
+    waiting: true,
   };
   show([personal, vault({ refused, state: { type: "ChangesRefused", refused: 1 } })], "all");
   const nav = screen.getByRole("navigation", { name: "Sync center" });

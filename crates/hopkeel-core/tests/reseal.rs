@@ -383,6 +383,57 @@ fn reseal_targets_only_trusted_policy() {
     }
 }
 
+/// Review I2 (rewrites `change_requiring_unreadable_reseal_is_refused_up_front` and
+/// `reseal_this_device_cannot_open_is_refused`): a removal whose re-seal needs a value this
+/// device can't open (a stale version only Marco opens, written by hand) is refused up front,
+/// alone or inside a batch: no change, no file left behind, the person still listed.
+#[test]
+fn a_reseal_this_device_cannot_open_is_refused_up_front() {
+    let t = team();
+    let rel = secret_path(t.secret);
+    let blob = hopkeel_core::crypto::secrets::seal(
+        &secrecy::SecretSlice::from(b"hunter2".to_vec()),
+        &[t.marco.ks.device_recipient()],
+    )
+    .unwrap();
+    std::fs::write(t.d.path().join(&rel), blob).unwrap();
+    let mut st = hopkeel_core::store::GitStore::open(t.d.path()).unwrap();
+    let trusted = st.commit(&[PathBuf::from(&rel)], "stale", None).unwrap();
+    drop(st);
+    drop(t.v);
+    let (mut v, _) =
+        Vault::open_clone(t.d.path(), Some(t.priya.ks.clone()), Some(&trusted)).unwrap();
+    let listing = |v: &Vault| {
+        let mut l: Vec<String> = hopkeel_core::policy::Tree::list(v).unwrap();
+        l.sort();
+        l
+    };
+    let files = listing(&v);
+    let e = v.remove_person(t.ana.ks.person(), &|_, _| {}).unwrap_err();
+    assert!(
+        e.to_string().contains(
+            "Only an admin or someone who can read db-admin (password) can make this change"
+        ),
+        "{e}"
+    );
+    assert_eq!(head(&v), trusted);
+    assert_eq!(listing(&v), files);
+    assert!(v.policy().member(t.ana.ks.person()).is_some());
+    let e = v
+        .batch(
+            |_| "two".into(),
+            |v| {
+                v.put_host(&folder(&["staging"]), host("Fine", None))?;
+                v.remove_member(t.ana.ks.person())?;
+                v.reseal_for_policy(&|_, _| {})
+            },
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("db-admin"), "{e}");
+    assert_eq!(head(&v), trusted);
+    assert!(v.hosts().all(|(_, h)| h.label != "Fine"));
+}
+
 #[test]
 fn personal_vault_reseal_keeps_device_and_recovery() {
     let me = dev("laptop");
