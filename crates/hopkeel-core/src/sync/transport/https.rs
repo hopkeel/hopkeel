@@ -82,7 +82,10 @@ fn follow(from: &str, location: &str) -> Result<String> {
     }
 }
 
-fn agent(ca_pem: Option<&str>, idle: Duration) -> std::result::Result<ureq::Agent, String> {
+pub(crate) fn agent(
+    ca_pem: Option<&str>,
+    idle: Duration,
+) -> std::result::Result<ureq::Agent, String> {
     use ureq::tls::{parse_pem, PemItem, RootCerts, TlsConfig, TlsProvider};
     let roots = match ca_pem {
         Some(pem) => {
@@ -93,7 +96,7 @@ fn agent(ca_pem: Option<&str>, idle: Duration) -> std::result::Result<ureq::Agen
                 })
                 .collect();
             if certs.is_empty() {
-                return Err("the vault's CA holds no PEM certificate".into());
+                return Err("the CA holds no PEM certificate".into());
             }
             RootCerts::new_with_certs(&certs)
         }
@@ -574,7 +577,7 @@ mod tests {
 
 /// A local TLS server (the Gitea fixture's certificate, `localhost`) for the transport tests.
 #[cfg(test)]
-mod server_tests {
+pub(crate) mod server_tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
@@ -591,13 +594,13 @@ mod server_tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/gitea/ca")
     }
 
-    fn ca_pem() -> String {
+    pub(crate) fn ca_pem() -> String {
         std::fs::read_to_string(ca_dir().join("ca.pem")).unwrap()
     }
 
     /// Answers each connection's request with `reply(request)` (raw bytes; `None` stalls after
     /// sending nothing more). Requests are reported on the channel.
-    fn serve(
+    pub(crate) fn serve(
         reply: impl Fn(&str) -> Vec<u8> + Send + 'static,
         stall_after: bool,
     ) -> (u16, Receiver<String>) {

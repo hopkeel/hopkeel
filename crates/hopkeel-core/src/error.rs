@@ -81,6 +81,14 @@ pub enum CoreError {
     /// (owner R2): the text is the count, "2 changes".
     #[error("Send or discard the {0} waiting to be sent first.")]
     WaitingToSend(String),
+    /// The remote desktop (Guacamole) server's session has ended: its token expired or was
+    /// signed out. The way on is to sign in again.
+    #[error("you're signed out of the remote desktop server; sign in again")]
+    SignInNeeded,
+    /// A remote desktop (Guacamole) server failed or answered something unusable; the text
+    /// finishes the sentence. Never carries a token or credentials.
+    #[error("the remote desktop server {0}")]
+    Guac(String),
     /// A background task failed (panicked or was cancelled); the text says what it was doing.
     #[error("internal error: {0}")]
     Internal(String),
@@ -118,6 +126,8 @@ impl CoreError {
             CoreError::NotAMember => "NotAMember",
             CoreError::Forbidden(_) => "Forbidden",
             CoreError::WaitingToSend(_) => "WaitingToSend",
+            CoreError::SignInNeeded => "SignInNeeded",
+            CoreError::Guac(_) => "Guac",
             CoreError::Internal(_) => "Internal",
         }
     }

@@ -1,0 +1,33 @@
+Guacamole test stack (M3b), local Docker only. Every password, key and certificate here is a public,
+test-only value; never use any of them anywhere real.
+
+  HOPKEEL_IT_GUAC=1 scripts/it-up.sh
+  HOPKEEL_IT_GUAC=1 cargo test -p hopkeel-core --test it_guac
+  scripts/it-down.sh
+
+TLS: nginx in front of everything, with the shared fixture certificate from ../gitea/ca (CN and SAN
+localhost). Tests trust ../gitea/ca/ca.pem explicitly; nothing turns verification off.
+
+  https://localhost:9441/  Guacamole: password + TOTP (PostgreSQL and OpenLDAP users)
+  https://localhost:9442/  Guacamole: OpenID through Keycloak (implicit flow, redirect URI = root)
+  https://localhost:9443/  Guacamole: SAML through Keycloak
+  https://localhost:9444/  Keycloak, realm "hopkeel" (admin / kc-admin-it-password)
+
+Users
+  ana     ana-it-password     9441, then a TOTP code (key GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ, SHA-1, 6, 30 s)
+  ben     ben-it-password     9441, password only (TOTP off for him)
+  cara    cara-it-password    9441, no TOTP key yet: the server offers enrolment
+  lee     lee-it-password     9441, through OpenLDAP (TOTP off)
+  olivia  olivia-it-password  9442, Keycloak OpenID
+  sam     sam-it-password     9443, Keycloak SAML
+
+Connections, the same for every user (db/002-hopkeel.sql):
+  Desktops/Office RDP    rdp:3389  xrdp + Xfce, desk / desk-it-password, security tls, ignore-cert
+  Desktops/Lab/Lab VNC   vnc:5901  TigerVNC + Xfce, password vnc-it-password
+  Build SSH              ssh:22    sshd, desk / desk-it-password
+
+Notes
+- The TOTP extension refuses a code that was already used, so only one test signs in as ana.
+- Brute-force banning is off: every request reaches Guacamole from the proxy's address.
+- SAML needs Tomcat to see its public https URL (REMOTE_IP_VALVE_*); otherwise the callback check
+  fails and Guacamole silently redirects to the root without a state.

@@ -1,0 +1,7 @@
+# Test-only LDAP user for the Guacamole password server (bound to directly as uid=lee,ou=users,...).
+dn: uid=lee,ou=users,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: lee
+cn: Lee
+sn: Tester
+userPassword: lee-it-password

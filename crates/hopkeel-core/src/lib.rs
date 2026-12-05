@@ -3,6 +3,7 @@ pub mod crypto;
 pub mod deeplink;
 mod error;
 pub mod export;
+pub mod guac;
 pub mod import;
 pub mod invite;
 pub mod keybundle;
