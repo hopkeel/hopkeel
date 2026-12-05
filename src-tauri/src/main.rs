@@ -12,8 +12,8 @@ mod transfers;
 mod storage_seam;
 
 use commands::{
-    activity, changes, conflicts, devices, edit, env_clip, ext, hosts, invites, keys, links, local,
-    members, nearby, outbox, prompt, refused, rotation, run, run_on_connect, session, sftp,
+    activity, changes, conflicts, devices, edit, env_clip, ext, guac, hosts, invites, keys, links,
+    local, members, nearby, outbox, prompt, refused, rotation, run, run_on_connect, session, sftp,
     signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
@@ -200,6 +200,18 @@ fn specta_builder() -> Builder<tauri::Wry> {
             nearby::start_nearby,
             nearby::stop_nearby,
             links::pending_deep_link,
+            guac::guac_servers,
+            guac::guac_add_server,
+            guac::guac_remove_server,
+            guac::guac_set_server_options,
+            guac::guac_sign_in,
+            guac::guac_sign_out,
+            guac::guac_connections,
+            guac::guac_open,
+            guac::guac_send,
+            guac::guac_ack,
+            guac::guac_resize,
+            guac::guac_close,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()
@@ -215,6 +227,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<nearby::NearbyEvent>()
         .typ::<vaults::RecoveryChangedEvent>()
         .typ::<links::LinkEvent>()
+        .typ::<guac::GuacEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
         .constant("VAULT_EVENT", vaults::VAULT_EVENT)
@@ -226,6 +239,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("NEARBY_EVENT", nearby::NEARBY_EVENT)
         .constant("RECOVERY_EVENT", vaults::RECOVERY_EVENT)
         .constant("LINK_EVENT", links::LINK_EVENT)
+        .constant("GUAC_EVENT", guac::GUAC_EVENT)
 }
 
 fn main() {
@@ -242,9 +256,16 @@ fn main() {
     }
     if let Some(c) = dirs::cache_dir() {
         app_state.paths.edit = c.join("hopkeel").join("edit");
+        app_state.paths.guac_signin = c.join("hopkeel").join("guac-signin");
     }
     // Before anything can start an edit: copies a crashed run left behind.
     commands::edit::sweep(&app_state.paths.edit);
+    // Sign-in window data from a crashed run, and of servers that don't stay signed in.
+    let stale_stores =
+        match hopkeel_core::guac::servers::Servers::in_dir(&app_state.paths.root).list() {
+            Ok(list) => commands::guac::sweep(&app_state.paths.guac_signin, &list),
+            Err(_) => vec![],
+        };
     let state = std::sync::Arc::new(app_state);
     let builder = specta_builder();
     let forwarded = state.clone();
@@ -271,10 +292,20 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(state.clone())
+        // A page load in the main window leaves no tab to read the remote desktop sessions
+        // (a reload, a crash recovery): end them rather than hold them for acks that never come.
+        .on_page_load(|w, p| {
+            if w.label() == "main" && p.event() == tauri::webview::PageLoadEvent::Started {
+                if let Some(st) = tauri::Manager::try_state::<std::sync::Arc<state::AppState>>(w) {
+                    st.guac_close_all();
+                }
+            }
+        })
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())
         .expect("error while building Hopkeel");
     links::listen(app.handle(), &state);
+    commands::guac::forget_stores(app.handle(), stale_stores);
     let emitter: std::sync::Arc<dyn state::Emitter> =
         std::sync::Arc::new(session::AppEmitter(app.handle().clone()));
     tauri::async_runtime::spawn(sync_service::run(state.clone(), emitter.clone()));

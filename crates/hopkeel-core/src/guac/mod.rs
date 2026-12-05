@@ -8,7 +8,13 @@
 //! the `Guacamole-Token` header (never in a URL), and never logged or put in an error.
 //! TLS is strict, against the OS trust store (M3b-R3).
 //!
-//! Every call blocks on the network; the app runs them through `spawn_blocking`.
+//! The REST calls block on the network; the app runs them through `spawn_blocking`. The tunnel
+//! ([`tunnel`]) is async.
+pub mod protocol;
+pub mod servers;
+pub mod sessions;
+pub mod signin;
+pub mod tunnel;
 mod wire;
 
 use std::time::Duration;
@@ -31,6 +37,8 @@ const TOKEN_REPLY_CAP: usize = 64 * 1024;
 pub struct Server {
     base: String,
     agent: ureq::Agent,
+    /// The same trust as `agent`, for the tunnel's WebSocket.
+    tls: std::sync::Arc<rustls::ClientConfig>,
 }
 
 /// A signed-in session. The token is secret: this type has no `Debug` that shows it.
@@ -111,6 +119,22 @@ pub struct Enrolment {
 }
 
 impl Enrolment {
+    /// An enrolment with key `secret`, for the app's tests of what crosses to the webview.
+    /// Test builds only (the `test-ca` feature).
+    #[cfg(feature = "test-ca")]
+    #[must_use]
+    pub fn for_tests(secret: &str, digits: u32, period: u32, issuer: Option<&str>) -> Self {
+        Enrolment {
+            secret: SecretString::from(secret.to_string()),
+            key_uri: SecretString::from(format!("otpauth://totp/x?secret={secret}")),
+            qr_code: SecretString::from("data:image/png;base64,AA==".to_string()),
+            digits,
+            period,
+            mode: "sha1".into(),
+            issuer: issuer.map(str::to_string),
+        }
+    }
+
     /// The key, base32, for typing into an authenticator app.
     #[must_use]
     pub fn secret(&self) -> &SecretString {
@@ -247,7 +271,8 @@ impl Server {
         };
         let agent =
             crate::sync::transport::https::agent(ca_pem, IDLE).map_err(CoreError::InvalidInput)?;
-        Ok(Server { base, agent })
+        let tls = tunnel::tls_config(ca_pem).map_err(CoreError::InvalidInput)?;
+        Ok(Server { base, agent, tls })
     }
 
     /// The server's base URL, ending in `/`. An OpenID sign-in comes back here with
@@ -581,7 +606,10 @@ mod tests {
         );
         server(port).connections(&session()).unwrap();
         for _ in 0..2 {
-            let req = rx.recv().unwrap();
+            // Bounded: a client that sends fewer requests fails here instead of hanging (N3).
+            let req = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("one request per data source");
             let line = req.lines().next().unwrap();
             assert!(
                 !line.contains("tok-123"),

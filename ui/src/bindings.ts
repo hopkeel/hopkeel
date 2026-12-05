@@ -351,9 +351,51 @@ export const commands = {
 	stopNearby: (session: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_nearby", { session }, options),
 	/**  The pending `hopkeel://` link, resolved (`Locked` while locked: it waits). */
 	pendingDeepLink: (options?: InvokeOptions) => __TAURI_INVOKE<DeepLinkDto | null>("pending_deep_link", undefined, options),
+	/**  The device-local server list, each with its sign-in state. */
+	guacServers: (options?: InvokeOptions) => __TAURI_INVOKE<GuacServer[]>("guac_servers", undefined, options),
+	/**  Adds a server (an `https://` address with no user name or password). */
+	guacAddServer: (name: string, url: string, options?: InvokeOptions) => __TAURI_INVOKE<GuacServer>("guac_add_server", { name, url }, options),
+	/**
+	 *  Removes a server: signs out (here and, best effort, on the server), closes its tunnels and
+	 *  wipes its sign-in window data.
+	 */
+	guacRemoveServer: (serverId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_remove_server", { serverId }, options),
+	/**
+	 *  Changes a server's choices; a `null` leaves one as it is. Turning "Stay signed in" off
+	 *  wipes the kept identity provider cookies.
+	 */
+	guacSetServerOptions: (serverId: string, staySignedIn: boolean | null, shareClipboard: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_set_server_options", { serverId, staySignedIn, shareClipboard }, options),
+	/**
+	 *  Signs in to a server. With no answers: a password server answers `Needs` with its fields; a
+	 *  single sign-on server opens the sign-in window and answers once it is done. Errors in plain
+	 *  words: `Cancelled` (closed or timed out), `AuthFailed` (refused), `SignInExpired`.
+	 */
+	guacSignIn: (serverId: string, answers: GuacAnswer[], options?: InvokeOptions) => __TAURI_INVOKE<GuacSignIn>("guac_sign_in", { serverId, answers }, options),
+	/**  Signs out of a server, here and on the server; its tunnels close. */
+	guacSignOut: (serverId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_sign_out", { serverId }, options),
+	/**  The connections the signed-in user may open on a server. */
+	guacConnections: (serverId: string, options?: InvokeOptions) => __TAURI_INVOKE<GuacConnection[]>("guac_connections", { serverId }, options),
+	/**
+	 *  Opens a remote desktop session: instruction batches arrive on `on_data` (UTF-8 text in an
+	 *  `ArrayBuffer`; ack each with `guac_ack`), then one `GuacTunnelEvent` on `on_event`.
+	 */
+	guacOpen: (serverId: string, dataSource: string, connectionId: string, width: number, height: number, dpi: number, onData: Channel<ArrayBuffer>, onEvent: Channel<GuacTunnelEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("guac_open", { serverId, dataSource, connectionId, width, height, dpi, onData, onEvent }, options),
+	/**
+	 *  Sends instructions from the tab: complete, well-formed client instructions only, at most
+	 *  256 KiB. Waits while the tunnel's input queue is full.
+	 */
+	guacSend: (sessionId: string, data: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_send", { sessionId, data }, options),
+	/**  Acknowledges `bytes` of batch data the tab has handled. */
+	guacAck: (sessionId: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_ack", { sessionId, bytes }, options),
+	/**  Tells the desktop the tab's new display size. */
+	guacResize: (sessionId: string, width: number, height: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_resize", { sessionId, width, height }, options),
+	/**  Closes a remote desktop session; its tab then gets `Closed`. */
+	guacClose: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_close", { sessionId }, options),
 };
 
 /* Constants */
+export const GUAC_EVENT = "guac" as const;
+
 export const JOIN_EVENT = "join-request" as const;
 
 export const LINK_EVENT = "deep-link" as const;
@@ -941,6 +983,79 @@ export type FolderSettingsForm = {
 	/**  As `HostForm::startup_seen`. */
 	startup_seen?: string | null,
 };
+
+/**  One answer to a [`GuacField`]. The value is wrapped in a `SecretString` on arrival. */
+export type GuacAnswer = {
+	name: string,
+	value: string,
+};
+
+/**  A connection the signed-in user may open. */
+export type GuacConnection = {
+	id: string,
+	data_source: string,
+	name: string,
+	/**  `rdp`, `vnc`, `ssh` or the server's own name for another protocol. */
+	protocol: string,
+	/**  The connection groups above it, outermost first. */
+	groups: string[],
+};
+
+/**  A server's sign-in changed (sent to the main window only). */
+export type GuacEvent = {
+	server_id: string,
+	state: GuacSignInState,
+};
+
+/**  A field a password server asks for. The form is the UI's (G4). */
+export type GuacField = {
+	/**  The name to answer with. */
+	name: string,
+	kind: GuacFieldKind,
+};
+
+export type GuacFieldKind = { kind: "Username" } | { kind: "Password" } | 
+/**  A one-time code from an authenticator app. */
+{ kind: "Code" } | 
+/**
+ *  A one-time code from a key the user hasn't added to an app yet. The key itself is not
+ *  sent here: showing it needs its own ruling (G4).
+ */
+{ kind: "Enrol"; digits: number; period: number; issuer: string | null };
+
+/**  A server in the device-local list, with its sign-in state. */
+export type GuacServer = {
+	id: string,
+	name: string,
+	url: string,
+	stay_signed_in: boolean,
+	share_clipboard: boolean,
+	/**
+	 *  Whether "Stay signed in" can be offered on this device: not on macOS before 14, which
+	 *  can't keep a sign-in's cookies apart from the app's (every sign-in is private there).
+	 */
+	can_stay_signed_in: boolean,
+	state: GuacSignInState,
+};
+
+/**  How a sign-in ended. */
+export type GuacSignIn = { kind: "SignedIn"; username: string } | 
+/**  The server needs these fields (answer all of them, with those already given). */
+{ kind: "Needs"; fields: GuacField[] };
+
+/**  A server's sign-in state. Holds no token. */
+export type GuacSignInState = { kind: "SignedOut" } | { kind: "SigningIn" } | { kind: "SignedIn"; username: string } | 
+/**  Signed in earlier, but the server no longer accepts it. */
+{ kind: "SignInNeeded" };
+
+/**  A tunnel's end, after its last data. */
+export type GuacTunnelEvent = 
+/**  The tab closed it. */
+{ kind: "Closed" } | 
+/**  The desktop, the server or the network ended it; a sentence for the user. */
+{ kind: "Ended"; message: string } | 
+/**  The server no longer accepts the sign-in. */
+{ kind: "SignInNeeded" };
 
 export type HeadDto = {
 	/**  Short change id. */

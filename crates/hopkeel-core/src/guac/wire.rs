@@ -136,19 +136,39 @@ fn sso(url: &str, base: &str, field: &str) -> Result<SsoRedirect> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(refuse());
     }
-    let return_to = parsed
+    // The sign-in window ends on any address of the server's own origin but the return (M3b-R9),
+    // so an identity provider there could never be used: say why before a window opens
+    // (review M8; a beta limit).
+    let own = url::Url::parse(base).map_err(|_| refuse())?;
+    if parsed.origin() == own.origin() {
+        return Err(CoreError::Guac(
+            "has its single sign-on provider at the same address as the server, which isn't \
+             supported yet"
+                .into(),
+        ));
+    }
+    // Exactly one return address: an identity provider may honour either of two (review N1).
+    let mut backs = parsed
         .query_pairs()
-        .find(|(k, _)| k == "redirect_uri")
+        .filter(|(k, _)| k == "redirect_uri")
         .map(|(_, v)| v.into_owned());
-    if let Some(back) = &return_to {
-        let back = url::Url::parse(back).map_err(|_| refuse())?;
-        let own = url::Url::parse(base).map_err(|_| refuse())?;
-        if back.origin() != own.origin() {
-            return Err(refuse());
-        }
-    } else if field == "id_token" {
+    let (first, second) = (backs.next(), backs.next());
+    if second.is_some() {
         return Err(refuse());
     }
+    // Kept parsed and normalised (case, default port), so the window compares addresses, not
+    // strings (review N2).
+    let return_to = match first {
+        Some(back) => {
+            let back = url::Url::parse(&back).map_err(|_| refuse())?;
+            if back.origin() != own.origin() {
+                return Err(refuse());
+            }
+            Some(String::from(back))
+        }
+        None if field == "id_token" => return Err(refuse()),
+        None => None,
+    };
     Ok(SsoRedirect {
         url: url.to_string(),
         idp_host,
@@ -381,6 +401,15 @@ mod tests {
             let e = redirect("id_token", &url).unwrap_err().to_string();
             assert_eq!(e, WONT_OPEN, "{back}");
         }
+        // Two return addresses: an identity provider may honour either one (review N1).
+        for twice in [
+            "redirect_uri=https%3A%2F%2Fguac.example%2F&redirect_uri=https%3A%2F%2Fevil.example%2F",
+            "redirect_uri=https%3A%2F%2Fguac.example%2F&redirect_uri=https%3A%2F%2Fguac.example%2F",
+        ] {
+            let url = format!("https://idp.example/auth?response_type=id_token&{twice}");
+            let e = redirect("id_token", &url).unwrap_err().to_string();
+            assert_eq!(e, WONT_OPEN, "{twice}");
+        }
         // OpenID without any return address can't be checked: refused too.
         let e = redirect("id_token", "https://idp.example/auth?nonce=n").unwrap_err();
         assert_eq!(e.to_string(), WONT_OPEN);
@@ -390,6 +419,42 @@ mod tests {
             "https://idp.example/auth?redirect_uri=https%3A%2F%2Fguac.example%2Fsub%2F",
         );
         assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn an_identity_provider_on_the_servers_own_origin_is_refused_with_the_reason() {
+        // Review M8: the sign-in window ends on any server address but its return, so such an
+        // identity provider could never work; say so before a window opens.
+        for (field, url) in [
+            (
+                "id_token",
+                "https://guac.example/auth/realms/x/protocol/openid-connect/auth?redirect_uri=https%3A%2F%2Fguac.example%2F",
+            ),
+            ("state", "https://GUAC.example:443/auth/saml"),
+        ] {
+            let e = redirect(field, url).unwrap_err().to_string();
+            assert!(
+                e.contains("same address as the server") && e.contains("isn't supported yet"),
+                "{field}: {e}"
+            );
+        }
+        // Another port on the same host is another origin: allowed.
+        assert!(redirect("state", "https://guac.example:8443/saml").is_ok());
+    }
+
+    #[test]
+    fn the_return_address_is_kept_normalised() {
+        // Case and the default port are not part of the address (review N2): the sign-in
+        // window compares parsed URLs, and this is what it compares against.
+        let r = redirect(
+            "id_token",
+            "https://idp.example/auth?redirect_uri=HTTPS%3A%2F%2FGuac.Example%3A443",
+        )
+        .unwrap();
+        let FieldKind::Redirect(sso) = &r[0].kind else {
+            panic!("expected Redirect, got {:?}", r[0].kind)
+        };
+        assert_eq!(sso.return_to.as_deref(), Some("https://guac.example/"));
     }
 
     #[test]
