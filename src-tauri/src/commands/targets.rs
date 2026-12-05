@@ -100,12 +100,10 @@ pub(crate) fn place_of(v: &Vault, owner: &str) -> Option<EditRefDto> {
             id: h.id,
             label: h.label.clone(),
         }),
-        "identity" => id()
-            .and_then(|i| v.identity(i))
-            .map(|e| EditRef::Identity {
-                id: e.id,
-                label: e.label.clone(),
-            }),
+        "identity" => id().and_then(|i| v.identity(i)).map(|e| EditRef::Identity {
+            id: e.id,
+            label: e.label.clone(),
+        }),
         "key" => id().and_then(|i| v.key(i)).map(|e| EditRef::Key {
             id: e.id,
             label: e.label.clone(),

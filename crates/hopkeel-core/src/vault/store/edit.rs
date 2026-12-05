@@ -10,12 +10,26 @@ use crate::vault::paths::{FOLDER_SETTINGS_FILE, HOSTS_DIR};
 /// An editable thing a vault file holds now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditRef {
-    Host { id: EntityId, label: String },
+    Host {
+        id: EntityId,
+        label: String,
+    },
     /// A folder's own settings (`hosts/<folder>/_folder.toml`); never the top level's.
-    Folder { path: FolderPath },
-    Identity { id: EntityId, label: String },
-    Key { id: EntityId, label: String },
-    Snippet { id: EntityId, label: String },
+    Folder {
+        path: FolderPath,
+    },
+    Identity {
+        id: EntityId,
+        label: String,
+    },
+    Key {
+        id: EntityId,
+        label: String,
+    },
+    Snippet {
+        id: EntityId,
+        label: String,
+    },
     /// A tunnel is edited in its owner's settings, at Tunnels: a host's, else a folder's.
     Tunnel {
         id: EntityId,
@@ -192,6 +206,10 @@ mod tests {
 
         v.delete_hosts(&[hid]).unwrap();
         assert_eq!(v.edit_ref(&hp), None, "a deleted host has nothing to edit");
-        assert_eq!(v.edit_ref("hosts/_folder.toml"), None, "no top-level folder");
+        assert_eq!(
+            v.edit_ref("hosts/_folder.toml"),
+            None,
+            "no top-level folder"
+        );
     }
 }

@@ -19,11 +19,11 @@ use crate::{CoreError, Result};
 
 mod copy;
 mod edit;
-pub use edit::EditRef;
 pub use copy::{
     copy_between, remove_moved, CopyOutcome, CopyPlan, CopySummary, Held, Moved, NotCopied,
     Selection,
 };
+pub use edit::EditRef;
 mod members;
 pub use members::{DeviceChange, DeviceReplacement};
 mod recovery;

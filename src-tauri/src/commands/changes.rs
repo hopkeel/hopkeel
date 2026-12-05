@@ -1205,7 +1205,11 @@ mod tests {
         let text = serde_json::to_string(&act).unwrap();
         assert!(text.contains("db2.example.com"), "{text}");
         // Its group offers "Edit host…" on the host it touched, which still exists here.
-        let db = a.list_hosts().unwrap().into_iter().find(|h| h.label == "db");
+        let db = a
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.label == "db");
         assert_eq!(
             act.rounds[0].groups[0].edits,
             vec![super::super::targets::EditRefDto::Host {
@@ -1550,7 +1554,11 @@ mod tests {
         // The card offers "Edit host…" on the host it touched, which still exists here.
         let db = s.list_hosts().unwrap().remove(0);
         assert_eq!(
-            shown.changes.iter().find(|c| c.id == u1).map(|c| c.edits.clone()),
+            shown
+                .changes
+                .iter()
+                .find(|c| c.id == u1)
+                .map(|c| c.edits.clone()),
             Some(vec![super::super::targets::EditRefDto::Host {
                 id: db.id,
                 label: "db".into()
