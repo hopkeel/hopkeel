@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { ItemMenu, useItemMenu } from "../../../app/ItemMenu";
+import { refItems, useEditScope } from "../../../app/editTargets";
 import { commands, type RotationItemDto, type RotationListDto, type VaultSummaryDto } from "../../../bindings";
 import { errText } from "../../../state/hosts";
 import { BlockedHint } from "../../hosts/common";
@@ -101,6 +103,10 @@ function Item({
 }: Readonly<{ vault: VaultSummaryDto; removal: string; item: RotationItemDto; hint: boolean; onRotate: () => void }>) {
   const [busy, setBusy] = useState(false);
   const [now] = useState(Date.now);
+  // Where it lives, while it still exists: "Change it on the server, then save the new one here" (owner, 2026-12-05).
+  const menu = useItemMenu();
+  useEditScope();
+  const edits = item.done ? [] : refItems(item.place ? [item.place] : [], vault.id);
   const [err, setErr] = useState<string | null>(null);
   const why = `rot-why-${removal}-${item.secret}`;
   const mark = async () => {
@@ -124,7 +130,12 @@ function Item({
         ? "Change it on the server, then save the new one here."
         : null;
   return (
-    <li className="m-rot-r" data-done={item.done || undefined}>
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the right-click is a pointer shortcut for the row's ⋯ menu, which is a button
+    <li
+      className="m-rot-r"
+      data-done={item.done || undefined}
+      onContextMenu={edits.length ? menu.onContextMenu() : undefined}
+    >
       <span className="m-rot-n">
         <b>{item.label}</b>
         <span>{kindText(item)}</span>
@@ -160,6 +171,7 @@ function Item({
             Mark changed
           </button>
         ))}
+      {edits.length > 0 && <ItemMenu m={menu} items={edits} label={`More actions for ${item.label}`} />}
     </li>
   );
 }

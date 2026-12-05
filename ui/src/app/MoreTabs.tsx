@@ -1,22 +1,26 @@
 import { Menu } from "@base-ui/react/menu";
 import { useEffect, useRef } from "react";
+import { isMenuKey } from "./ItemMenu";
 import { useMenu, viaBackdrop } from "./menus";
 import { TabFace, useSessionView, type TabFaceProps } from "./tabView";
 
 /**
  * The strip's "+N": a text button (A-08 rule 4) for the tabs that do not fit, opening a menu of them in strip order
  * with each tab's own face. Choosing one activates it, which brings it into the strip; focus then goes to it.
- * Rows get no context menu.
+ * A session row's right-click, Shift+F10 or Menu key opens that tab's own menu (`onMenu`), at the "+N" button.
  */
 export function MoreTabs({
   hidden,
   tool,
   onActivate,
+  onMenu,
 }: {
   hidden: readonly string[];
   /** A tool tab's face (label, icon); null for a session tab. */
   tool: (id: string) => TabFaceProps | null;
   onActivate: (id: string) => void;
+  /** Opens session tab `id`'s tab menu (it replaces this one); `byKey` when the keyboard asked. */
+  onMenu?: (id: string, byKey: boolean) => void;
 }) {
   const chosen = useRef<string | null>(null);
   const menu = useMenu();
@@ -56,6 +60,25 @@ export function MoreTabs({
                     chosen.current = id;
                     onActivate(id);
                   }}
+                  onContextMenu={
+                    onMenu && !tool(id)
+                      ? (e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onMenu(id, false);
+                        }
+                      : undefined
+                  }
+                  onKeyDown={
+                    onMenu && !tool(id)
+                      ? (e) => {
+                          if (!isMenuKey(e)) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onMenu(id, true);
+                        }
+                      : undefined
+                  }
                 >
                   <Row id={id} tool={tool(id)} />
                 </Menu.Item>

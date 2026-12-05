@@ -72,6 +72,10 @@ pub struct ChangeDto {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub mine: bool,
+    /// What it touched that can still be edited here (its row's "Edit <thing>…").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub edits: Vec<super::targets::EditRefDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -603,6 +607,10 @@ impl<'a> Ctx<'a> {
             too_large,
             ignored: false,
             mine: own.as_ref().is_ok_and(|s| s.id == me),
+            edits: super::targets::edits_in(
+                self.v,
+                &diff.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            ),
         };
         Ok((dto, diff))
     }
@@ -1196,6 +1204,19 @@ mod tests {
         let act = a.list_activity(&vid).unwrap();
         let text = serde_json::to_string(&act).unwrap();
         assert!(text.contains("db2.example.com"), "{text}");
+        // Its group offers "Edit host…" on the host it touched, which still exists here.
+        let db = a
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.label == "db");
+        assert_eq!(
+            act.rounds[0].groups[0].edits,
+            vec![super::super::targets::EditRefDto::Host {
+                id: db.unwrap().id,
+                label: "db".into()
+            }]
+        );
         assert!(!text.contains("evil.example.com"));
         let log = super::super::activity::log_path(&a.paths.trust, id);
         assert!(log.exists());
@@ -1530,6 +1551,19 @@ mod tests {
         assert_eq!((team(&s).unverified, team(&s).ignored), (1, 1));
         let shown = s.list_changes(&vid, true).unwrap();
         assert!(shown.changes.iter().any(|c| c.id == u1 && c.ignored));
+        // The card offers "Edit host…" on the host it touched, which still exists here.
+        let db = s.list_hosts().unwrap().remove(0);
+        assert_eq!(
+            shown
+                .changes
+                .iter()
+                .find(|c| c.id == u1)
+                .map(|c| c.edits.clone()),
+            Some(vec![super::super::targets::EditRefDto::Host {
+                id: db.id,
+                label: "db".into()
+            }])
+        );
         // Only a waiting change can be ignored.
         let trusted = l.changes[0].id.clone();
         assert!(s.keep_ignoring(&vid, &trusted).is_err());

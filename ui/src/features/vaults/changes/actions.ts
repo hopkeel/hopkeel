@@ -1,3 +1,4 @@
+import { refItems } from "../../../app/editTargets";
 import { create } from "zustand";
 import { commands, type ChangeDto } from "../../../bindings";
 import { copyText } from "../../../app/clipboard";
@@ -98,9 +99,17 @@ export const blockedWhy = (c: ChangeDto, a: Act): string | null =>
 
 /** The ⋯ and right-click menu: View diff, Copy commit id, then the card's actions in its order. */
 export function menuOf(vaultId: string, c: ChangeDto, view: () => void, acted: (a: Act) => void): MenuItem[] {
+  // What it touched that still exists here: "Edit host db…" (owner, 2026-12-05).
+  const edits = refItems(c.edits, vaultId);
   return [
     { id: "view", label: "View diff", onClick: view },
-    { id: "copy", label: "Copy change id", onClick: () => void copyText(c.id).catch(() => {}) },
+    ...edits,
+    {
+      id: "copy",
+      label: "Copy change id",
+      sep: edits.length > 0,
+      onClick: () => void copyText(c.id).catch(() => {}),
+    },
     ...actionsOf(c).map((a, i) => ({
       id: a,
       label: ACT_LABEL[a],

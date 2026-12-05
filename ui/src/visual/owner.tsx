@@ -343,6 +343,14 @@ function scScene(scene: string): Scene {
           if (body) body.scrollTop = body.scrollHeight;
           settled(ready);
         });
+      if (scene === "owner-sc-edit")
+        // Edit everywhere (owner, 2026-12-05): the second waiting row's menu, opened from the keyboard.
+        return at("t1", ".sc-row:nth-child(2) .sc-acts [aria-label^='More actions']", () => {
+          const b = document.querySelector<HTMLElement>(".sc-row:nth-child(2) .sc-acts [aria-label^='More actions']");
+          b?.focus();
+          b?.click();
+          when("[role=menu]", () => settled(ready));
+        });
       if (scene === "owner-sc-diff")
         return at("t1", ".sc-row:nth-child(3)", () => {
           document.querySelector<HTMLElement>(".sc-row:nth-child(3) .link-btn")?.click();

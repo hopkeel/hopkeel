@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { commands, type OutgoingDto, type VaultSummaryDto } from "../../../bindings";
+import { ItemMenu, useItemMenu } from "../../../app/ItemMenu";
+import { refItems, useEditScope } from "../../../app/editTargets";
 import { errText, useHosts } from "../../../state/hosts";
 import { Confirm } from "../../hosts/common";
 import { useNow } from "../sync";
@@ -34,10 +36,20 @@ function Row({
   onDiscard: () => void;
 }>) {
   const diff = useInlineDiff(vaultId, o.id, DIFF_LABELS);
+  // What it touched that still exists here: the row's ⋯ and context menu (owner, 2026-12-05).
+  const menu = useItemMenu();
+  useEditScope();
+  const edits = refItems(o.edits, vaultId);
   const at = stamp(o.time, now);
   const detail = [o.detail, at].filter(Boolean).join(" · ");
   return (
-    <li className="sc-row" data-lit={reach.lit(i)} aria-label={`${i + 1}. ${o.text}, ${detail}`}>
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the right-click is a pointer shortcut for the row's ⋯ menu, which is a button
+    <li
+      className="sc-row"
+      data-lit={reach.lit(i)}
+      aria-label={`${i + 1}. ${o.text}, ${detail}`}
+      onContextMenu={edits.length ? menu.onContextMenu() : undefined}
+    >
       <div className="sc-line">
         <Rail n={i + 1} first={i === 0} last={i === count - 1} line={reach.line(i)} />
         <span className="sc-text">
@@ -75,6 +87,12 @@ function Row({
           >
             {reachLabel("Send", i, reach.on(i, "up"))}
           </button>
+          {/* A row with nothing to edit keeps the ⋯ slot, so every row's actions line up. */}
+          {edits.length > 0 ? (
+            <ItemMenu m={menu} items={edits} label={`More actions for ${o.text}`} />
+          ) : (
+            <span className="sc-more-gap" aria-hidden="true" />
+          )}
         </span>
       </div>
       {diff.body}

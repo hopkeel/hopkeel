@@ -35,6 +35,10 @@ pub struct HostSummary {
     pub username: Option<String>,
     /// Label of the resolved identity; `None` when there is none or `no_identity` applies.
     pub identity: Option<String>,
+    /// The same resolved identity's id (the tab menu's "Edit identity…").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub identity_id: Option<String>,
     pub auth: Option<AuthType>,
     /// Resolved terminal settings (folder inheritance, nearest wins as a whole); the UI builds a
     /// session's terminal from them before connecting, so the first PTY size uses that font.
@@ -948,6 +952,7 @@ impl AppState {
                             .clone()
                             .or_else(|| ident.as_ref().map(|i| i.username.clone())),
                         identity: ident.as_ref().map(|i| i.label.clone()),
+                        identity_id: ident.as_ref().map(|i| i.id.to_string()),
                         auth: ident.as_ref().map(|i| auth_type(&i.auth)),
                         terminal,
                         totp,

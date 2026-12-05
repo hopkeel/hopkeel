@@ -104,7 +104,7 @@ it("a pinned tab keeps its host label; the title is in its name and on hover onl
   const tab = screen.getByRole("tab", { name: "Pinned, prod-db, vim app.toml, connected" });
   expect(tab.querySelector(".tab-prog")).toBeNull();
   await userEvent.hover(tab);
-  expect(within(screen.getByRole("tooltip")).getByText("Running: vim app.toml")).toBeInTheDocument();
+  expect(within(screen.getByRole("group", { name: "Route" })).getByText("Running: vim app.toml")).toBeInTheDocument();
 });
 
 it("the route card shows the full title on its own line, as text", () => {

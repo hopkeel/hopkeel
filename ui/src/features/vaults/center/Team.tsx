@@ -7,6 +7,8 @@ import {
   type VaultSummaryDto,
 } from "../../../bindings";
 import { errText, useHosts } from "../../../state/hosts";
+import { ItemMenu, useItemMenu } from "../../../app/ItemMenu";
+import { refItems, useEditScope } from "../../../app/editTargets";
 import { Confirm } from "../../hosts/common";
 import { serverName } from "../serverName";
 import { useNow } from "../sync";
@@ -152,6 +154,9 @@ const SHOWN = 10;
 export function FromTeam({ v }: Readonly<{ v: VaultSummaryDto }>) {
   const now = useNow();
   const [groups, setGroups] = useState<readonly ActivityGroupDto[]>([]);
+  // A row whose change touched things that still exist edits them from its ⋯ and context menu (owner, 2026-12-05).
+  const menu = useItemMenu();
+  useEditScope();
   useEffect(() => {
     let live = true;
     commands.listActivity(v.id).then(
@@ -179,16 +184,25 @@ export function FromTeam({ v }: Readonly<{ v: VaultSummaryDto }>) {
       </div>
       {groups.length > 0 && (
         <ul className="sc-list" aria-label="From the team">
-          {groups.map((g) => (
-            <li key={g.id} className="sc-row">
-              <div className="sc-line">
-                <span className="sc-text">
-                  <b>{g.text}</b>
-                  <span>{` · ${stamp(g.time, now)}`}</span>
-                </span>
-              </div>
-            </li>
-          ))}
+          {groups.map((g) => {
+            const edits = refItems(g.edits, v.id);
+            return (
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the right-click is a pointer shortcut for the row's ⋯ menu, which is a button
+              <li key={g.id} className="sc-row" onContextMenu={edits.length ? menu.onContextMenu(g.id) : undefined}>
+                <div className="sc-line">
+                  <span className="sc-text">
+                    <b>{g.text}</b>
+                    <span>{` · ${stamp(g.time, now)}`}</span>
+                  </span>
+                  {edits.length > 0 && (
+                    <span className="sc-acts">
+                      <ItemMenu m={menu} id={g.id} items={edits} label={`More actions for ${g.text}`} />
+                    </span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

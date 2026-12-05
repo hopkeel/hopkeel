@@ -6,14 +6,16 @@ import { PICK_KEY, togglePick, useSplit } from "../features/split/split";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
 import { CLOSE_KEY, IS_MAC } from "./platform";
-import { MenuNote } from "./ItemMenu";
+import { MenuNote, focusLeft } from "./ItemMenu";
 import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
+import { TabEditItems } from "./TabEditItems";
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
 export type TabMenuTarget = { id: string; byKey: boolean };
 
 /**
- * The tab context menu, anchored to the tab: Pin/Unpin, Connection log, Save output…, Split right/down, Broadcast…,
+ * The tab context menu, anchored to the tab (a tab in "+N": that button): Pin/Unpin, Connection log, Save output…,
+ * Edit host… / Edit identity… / Edit folder settings… (a saved host's), Split right/down, Broadcast…,
  * Close pane, Close tab,
  * Close other tabs, Close tabs to the right. Pane actions act on the tab's focused pane.
  * `order` is the strip's visual order; pinned tabs are never closed from here.
@@ -77,7 +79,11 @@ export function TabMenu({
       <Menu.Portal>
         <Menu.Positioner
           className="tab-menu-pos"
-          anchor={() => (id ? (document.getElementById(`tab-${id}`)?.parentElement ?? null) : null)}
+          anchor={() => {
+            const wrap = id ? document.getElementById(`tab-${id}`)?.parentElement : null;
+            // A tab in "+N" is out of the strip: the menu opens at that button instead.
+            return wrap?.hasAttribute("data-over") ? document.querySelector(".tov-more") : (wrap ?? null);
+          }}
           side="bottom"
           align="start"
           sideOffset={2}
@@ -89,6 +95,9 @@ export function TabMenu({
             aria-label="Tab actions"
             finalFocus={() => {
               if (menuReplaced("tabs")) return false;
+              // An item put focus outside the menu (an edit item's editor took it): it stays there. An edit that opened
+              // nothing leaves it in the menu, so it comes back to the tab below (review M1).
+              if (focusLeft(popup.current)) return false;
               const log = toLog.current;
               toLog.current = null;
               const heir = toPane.current;
@@ -127,6 +136,7 @@ export function TabMenu({
                     {save.note}
                   </Menu.Item>
                 )}
+                <TabEditItems sessionId={savePane} tabId={id} />
                 <Menu.Separator className="tab-menu-sep" />
                 <Menu.Item
                   className="tab-mi"

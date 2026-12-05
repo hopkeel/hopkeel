@@ -28,6 +28,7 @@ pub mod signin;
 pub mod signing;
 pub mod snippets;
 pub mod sync;
+pub mod targets;
 pub mod totp;
 pub mod tunnels;
 pub mod two_step;

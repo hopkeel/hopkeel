@@ -190,3 +190,35 @@ it("a key row's context menu (right-click or Shift+F10) has the ⋯ menu's items
   );
   expect(commands.deleteKey).toHaveBeenCalledWith("k1");
 });
+
+it("Edit key… from elsewhere selects that key; a key one identity uses offers Edit identity", async () => {
+  const { useUi } = await import("../../state/ui");
+  const k = (id: string, label: string, used_by: string[]): KeySummary => ({
+    id,
+    label,
+    key_type: "ssh-ed25519",
+    fingerprint: `SHA256:${id}`,
+    has_passphrase: false,
+    vault_id: "v",
+    used_by,
+    hosts: 1,
+    created: "2024-01-01",
+  });
+  useHosts.setState({
+    vault: { id: "v", name: "personal" },
+    vaults: [{ id: "v", role: "owner", read_only: false } as never], // why: only id, role and read_only are read
+    navVault: null,
+    identities: [{ id: "i1", label: "ops", username: "ops", auth_type: "key", vault_id: "v" }],
+    keys: [k("k1", "first", []), k("k2", "deploy", ["i1"])],
+  });
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null, itemFocus: { kind: "key", id: "k2" } });
+  render(<KeysPanel />);
+  await waitFor(() => expect(screen.getByRole("row", { name: /deploy/ })).toHaveAttribute("aria-selected", "true"));
+  expect(useUi.getState().itemFocus).toBeNull();
+  fireEvent.contextMenu(screen.getByRole("row", { name: /deploy/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit identity ops…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
+  fireEvent.contextMenu(screen.getByRole("row", { name: /first/ }));
+  const menu = await screen.findByRole("menu");
+  expect(within(menu).queryByRole("menuitem", { name: /^Edit identity/ })).toBeNull();
+});

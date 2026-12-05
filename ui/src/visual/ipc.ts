@@ -5,6 +5,7 @@ import { REVIEW, SUMMARY, reviewResult } from "./reviewIpc";
 import { syncCenterResult } from "./syncCenterIpc";
 import { signingResult } from "./signingIpc";
 import { sessionsResult } from "./sessionsIpc";
+import { editResult } from "./editIpc";
 import { TASK_OSC_SCREEN, TASK_SCREEN } from "./tasks";
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -825,6 +826,18 @@ const V_RESULTS: Record<string, unknown> = {
     ...(R3
       ? [host({ id: "h-team-stg", label: "stage-1", hostname: "10.1.2.5", folder: ["staging"], vault_id: "t1" })]
       : []),
+    // owner-sc-edit: the host a waiting row added, still there, so its row offers to edit it (edit everywhere).
+    ...(SCENE === "owner-sc-edit"
+      ? [
+          host({
+            id: "h-aria-atl2",
+            label: "ARIA-Utility-ATL2",
+            hostname: "198.51.100.31",
+            folder: ["ARIA", "DigitalOcean"],
+            vault_id: "t1",
+          }),
+        ]
+      : []),
   ],
   ...(CONFLICT ? CONFLICT_RESULTS : {}),
   list_identities: [
@@ -1030,6 +1043,8 @@ mockIPC(
     if (sg !== NONE) return sg;
     const ss = sessionsResult(cmd, args);
     if (ss !== NONE) return ss;
+    const ed = editResult(cmd);
+    if (ed !== NONE) return ed;
     const dv = deviceResult(cmd);
     if (dv !== NONE) return dv;
     if (ONE_ADMIN && cmd === "list_members") {

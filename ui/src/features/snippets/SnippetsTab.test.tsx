@@ -60,3 +60,121 @@ it("a snippet's context menu offers Edit and Delete…, which asks first (A-09)"
   // Behind the dialog, the editor shows the snippet the menu was for.
   expect(document.querySelector("form.editor h2")).toHaveTextContent("Beta");
 });
+
+it("Edit snippet… from elsewhere selects that snippet in its editor", async () => {
+  const { useUi } = await import("../../state/ui");
+  fake.store = [
+    { id: "s1", label: "uptime", body: "uptime" },
+    { id: "s2", label: "disk", body: "df -h" },
+  ];
+  useUi.setState({ itemFocus: { kind: "snippet", id: "s2" } });
+  render(<SnippetsTab />);
+  expect(await screen.findByRole("button", { name: "disk" })).toHaveAttribute("aria-current", "true");
+  expect(screen.getByLabelText("Text")).toHaveValue("df -h");
+  expect(useUi.getState().itemFocus).toBeNull();
+});
+
+it("Edit snippet… from elsewhere asks before replacing a dirty draft, as the host editor does (review I1)", async () => {
+  const { act } = await import("@testing-library/react");
+  const { showItem, useUi } = await import("../../state/ui");
+  fake.store = [
+    { id: "s1", label: "uptime", body: "uptime" },
+    { id: "s2", label: "disk", body: "df -h" },
+  ];
+  useUi.setState({ itemFocus: null });
+  render(<SnippetsTab />);
+  await userEvent.click(await screen.findByRole("button", { name: "uptime" }));
+  const text = screen.getByLabelText("Text");
+  await userEvent.type(text, " -p");
+  act(() => showItem("snippet", "s2"));
+  const ask = await screen.findByRole("dialog", { name: "Discard your changes to uptime?" });
+  await userEvent.click(within(ask).getByRole("button", { name: "Keep editing" }));
+  expect(screen.getByLabelText("Text")).toHaveValue("uptime -p");
+  expect(screen.getByRole("button", { name: "uptime" })).toHaveAttribute("aria-current", "true");
+  act(() => showItem("snippet", "s2"));
+  await userEvent.click(
+    within(await screen.findByRole("dialog", { name: "Discard your changes to uptime?" })).getByRole("button", {
+      name: "Discard",
+    }),
+  );
+  expect(screen.getByLabelText("Text")).toHaveValue("df -h");
+  // A clean editor switches without asking.
+  act(() => showItem("snippet", "s1"));
+  expect(await screen.findByLabelText("Text")).toHaveValue("uptime");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// Re-review I1: every switch inside the tab asks before dropping a dirty draft, with the same confirm.
+const dirtyUptime = async () => {
+  fake.store = [
+    { id: "s1", label: "uptime", body: "uptime" },
+    { id: "s2", label: "disk", body: "df -h" },
+  ];
+  render(<SnippetsTab />);
+  await userEvent.click(await screen.findByRole("button", { name: "uptime" }));
+  await userEvent.type(screen.getByLabelText("Text"), " -p");
+};
+const keepThenDiscard = async (again: () => Promise<void>, after: () => void) => {
+  await userEvent.click(
+    within(await screen.findByRole("dialog", { name: "Discard your changes to uptime?" })).getByRole("button", {
+      name: "Keep editing",
+    }),
+  );
+  expect(screen.getByLabelText("Text")).toHaveValue("uptime -p");
+  await again();
+  await userEvent.click(
+    within(await screen.findByRole("dialog", { name: "Discard your changes to uptime?" })).getByRole("button", {
+      name: "Discard",
+    }),
+  );
+  after();
+};
+
+it("a row click asks before replacing a dirty draft", async () => {
+  await dirtyUptime();
+  const click = () => userEvent.click(screen.getByRole("button", { name: "disk" }));
+  await click();
+  await keepThenDiscard(click, () => expect(screen.getByLabelText("Text")).toHaveValue("df -h"));
+});
+
+it("New snippet asks before replacing a dirty draft", async () => {
+  await dirtyUptime();
+  const click = () => userEvent.click(screen.getByRole("button", { name: "New snippet" }));
+  await click();
+  await keepThenDiscard(click, () => expect(screen.getByLabelText("Text")).toHaveValue(""));
+});
+
+it("a row's Edit… asks before replacing a dirty draft", async () => {
+  await dirtyUptime();
+  const edit = async () => {
+    fireEvent.contextMenu(screen.getByRole("button", { name: "disk" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit…" }));
+  };
+  await edit();
+  await keepThenDiscard(edit, () => expect(screen.getByLabelText("Text")).toHaveValue("df -h"));
+});
+
+it("a row's Delete… asks before replacing a dirty draft, then asks to delete that snippet", async () => {
+  await dirtyUptime();
+  const del = async () => {
+    fireEvent.contextMenu(screen.getByRole("button", { name: "disk" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+  };
+  await del();
+  await keepThenDiscard(del, () => expect(screen.getByLabelText("Text")).toHaveValue("df -h"));
+  expect(await screen.findByRole("dialog", { name: /disk/ })).toBeInTheDocument();
+});
+
+it("a dirty new snippet asks too", async () => {
+  fake.store = [{ id: "s1", label: "uptime", body: "uptime" }];
+  render(<SnippetsTab />);
+  await userEvent.type(await screen.findByLabelText("Name"), "draft");
+  await userEvent.click(screen.getByRole("button", { name: "uptime" }));
+  await userEvent.click(
+    within(await screen.findByRole("dialog", { name: "Discard your changes to the new snippet?" })).getByRole(
+      "button",
+      { name: "Keep editing" },
+    ),
+  );
+  expect(screen.getByLabelText("Name")).toHaveValue("draft");
+});

@@ -35,6 +35,9 @@ type Store = {
   editorGone: string | null;
   /** Why a clean editor is reloading in place (the reload branch of `markEditorGone`); null when it is not. */
   editorReloading: string | null;
+  /** A key or snippet asked for from elsewhere ("Edit key…", "Edit snippet…"): the Keychain or Snippets tab shows
+   * and selects it, then clears this. */
+  itemFocus: { kind: "key" | "snippet"; id: string } | null;
   /** The open identity editor's key as it loaded (null: none), to spot a rotation under it. */
   editorKey: string | null;
   /** The control that asked for the open editor; focus goes back to it on close. */
@@ -91,6 +94,7 @@ export const useUi = create<Store>(() => ({
   discardAsk: null,
   editorGone: null,
   editorReloading: null,
+  itemFocus: null,
   editorKey: null,
   editorInvoker: null,
   flyoverWidth: 480,
@@ -104,12 +108,14 @@ const invoker = () => {
   const a = document.activeElement;
   return a instanceof HTMLElement && a !== document.body && !a.closest(".flyover") ? a : null;
 };
-/** Opens `next` in the flyover (null closes it); unsaved changes ask first. Re-opening the open editor does nothing. */
-export const requestEditor = (next: EditorTarget | null) => {
+/** Opens `next` in the flyover (null closes it); unsaved changes ask first. Re-opening the open editor does nothing.
+ * `back` is where focus returns when it closes, when the focused control won't be there by then (a menu item: the
+ * terminal or the tab whose menu it was, review M3); otherwise the focused control. */
+export const requestEditor = (next: EditorTarget | null, back?: HTMLElement | null) => {
   const { editor, editorDirty, editorGone } = useUi.getState();
   if (sameTarget(editor, next)) return;
   // Taken now, not when the editor mounts: by then a palette or the previous editor has moved focus.
-  if (next && !document.activeElement?.closest(".flyover")) useUi.setState({ editorInvoker: invoker() });
+  if (next && !document.activeElement?.closest(".flyover")) useUi.setState({ editorInvoker: back ?? invoker() });
   // Gone: the changes can't be saved, so there is nothing to keep.
   if (editor && editorDirty !== null && editorGone === null) useUi.setState({ discardAsk: { next } });
   else showEditor(next);
@@ -192,6 +198,11 @@ export const toggleRail = () => {
   } catch {
     /* not persisted */
   }
+};
+/** Shows key or snippet `id` in its own tab, selected (keys and snippets are edited there, not in the flyover). */
+export const showItem = (kind: "key" | "snippet", id: string) => {
+  useUi.setState({ itemFocus: { kind, id } });
+  useUi.getState().openTool(kind === "key" ? "tool:keychain" : "tool:snippets");
 };
 export const setCardsOpen = (cardsOpen: string | null) => useUi.setState({ cardsOpen });
 /** Opens Settings at Extensions (the rail's Extensions… and Extension settings…). */

@@ -446,6 +446,8 @@ export type ActivityGroupDto = {
 	 *  None when it touched no host.
 	 */
 	folder: string[] | null,
+	/**  What it touched that can still be edited here (its row's "Edit <thing>…"). */
+	edits?: EditRefDto[],
 };
 
 export type ActivityItemDto = {
@@ -559,6 +561,8 @@ export type ChangeDto = {
 	ignored: boolean,
 	/**  Signed by one of this person's own devices (the Sync center never names you as "the team"). */
 	mine?: boolean,
+	/**  What it touched that can still be edited here (its row's "Edit <thing>…"). */
+	edits?: EditRefDto[],
 };
 
 export type ChangeKind = "verified" | "unverified" | "accepted" | 
@@ -832,6 +836,13 @@ export type EditEvent =
 { type: "UploadFailed"; data: string } | 
 /**  Saved, with a caveat (the server's file mode could not be put back). */
 { type: "Warning"; data: string } | { type: "Stopped" };
+
+/**  An editable thing that still exists, for the UI to open its editor. */
+export type EditRefDto = { kind: "host"; id: string; label: string } | 
+/**  A folder's own settings. */
+{ kind: "folder"; folder: string[] } | { kind: "identity"; id: string; label: string } | { kind: "key"; id: string; label: string } | { kind: "snippet"; id: string; label: string } | 
+/**  Edited in its owner's settings at Tunnels: host `host`'s, else folder `folder`'s. */
+{ kind: "tunnel"; id: string; label: string; host: string | null; folder: string[] | null };
 
 /**  Returned by `sftp_edit`. */
 export type EditStarted = {
@@ -1125,6 +1136,8 @@ export type HostSummary = {
 	username: string | null,
 	/**  Label of the resolved identity; `None` when there is none or `no_identity` applies. */
 	identity: string | null,
+	/**  The same resolved identity's id (the tab menu's "Edit identity…"). */
+	identity_id?: string | null,
 	auth: AuthType | null,
 	/**
 	 *  Resolved terminal settings (folder inheritance, nearest wins as a whole); the UI builds a
@@ -1517,6 +1530,8 @@ export type OutgoingDto = {
 	detail: string | null,
 	/**  When it was saved on this device, unix seconds; None when it can't be read (no made-up time). */
 	time: number | null,
+	/**  What it touched that can still be edited here (its row's "Edit <thing>…"). */
+	edits?: EditRefDto[],
 };
 
 export type PairingApprovedDto = {
@@ -1882,6 +1897,8 @@ export type RotationItemDto = {
 	replaced: boolean,
 	/**  Why this person can't change it here (core's words); none when they can. */
 	blocked: string | null,
+	/**  Where it lives (a host, identity, key or folder that still exists): its row's "Edit…". */
+	place?: EditRefDto | null,
 };
 
 /**  One removal's list with something left to do. */
