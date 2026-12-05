@@ -5,7 +5,7 @@ import type { Sel } from "../hosts/FolderTree";
 import { subFolders } from "../hosts/FolderRow";
 import { Beta } from "./Beta";
 import { ConnectionGrid, type Row } from "./ConnectionGrid";
-import { cancelSignIn, loadConnections, signIn, useRemote } from "./store";
+import { cancelSignIn, loadConnections, signIn, useRemote, waitWords } from "./store";
 import "./hosts.css";
 
 type At = Extract<Sel, { kind: "remote" }>;
@@ -87,9 +87,7 @@ export function RemoteFolder({ sel, onSelect }: Readonly<{ sel: At; onSelect: (s
       </header>
       {st === "SigningIn" ? (
         <div className="rf-state">
-          <p role="status">
-            {method?.kind === "SingleSignOn" ? "Finish signing in in the window that opened" : "Signing in…"}
-          </p>
+          <p role="status">{waitWords(method)}</p>
           <button type="button" className="btn" onClick={() => void cancelSignIn(id)}>
             Cancel
           </button>

@@ -24,7 +24,10 @@ vi.mock("./remoteClient", async (orig) => {
         opts,
         calls,
         stage,
-        connect: () => void calls.push("connect"),
+        connect: () => {
+          calls.push("connect");
+          opts.size(); // as the real tunnel does: the display opens at the tab's size
+        },
         disconnect: () => void calls.push("disconnect"),
         fit: (w, h) => void calls.push(`fit ${w}x${h}`),
         scale: () => 1,
@@ -46,16 +49,24 @@ const { RemoteView } = await import("./RemoteView");
 const { useRemote } = await import("./store");
 const { useRemoteTabs } = await import("./tabState");
 
-// jsdom lays nothing out: every observed box is 1000 × 600.
+// jsdom lays nothing out: every observed box is 1000 × 600 until a test resizes it.
+const observers = new Set<FakeObserver>();
 class FakeObserver {
   constructor(private cb: ResizeObserverCallback) {}
+  fire(width: number, height: number) {
+    this.cb([{ contentRect: { width, height } } as ResizeObserverEntry], this as unknown as ResizeObserver); // why: only contentRect is read
+  }
   observe() {
-    this.cb([{ contentRect: { width: 1000, height: 600 } } as ResizeObserverEntry], this as unknown as ResizeObserver); // why: only contentRect is read
+    observers.add(this);
+    this.fire(1000, 600);
   }
   unobserve() {}
-  disconnect() {}
+  disconnect() {
+    observers.delete(this);
+  }
 }
 vi.stubGlobal("ResizeObserver", FakeObserver);
+const resizeTo = (w: number, h: number) => act(() => observers.forEach((o) => o.fire(w, h)));
 
 const SERVER: GuacServer = {
   id: "srv",
@@ -90,7 +101,7 @@ beforeEach(() => {
   engines.length = 0;
   useSessions.setState({ sessions: {} });
   useRemote.setState({ servers: [SERVER], loaded: true, error: null, conns: {}, methods: {}, signInError: {} });
-  useRemoteTabs.setState({ capture: {}, muted: {} });
+  useRemoteTabs.setState({ capture: {}, muted: {}, reconnecting: {}, retriedAt: {} });
   localStorage.clear();
   vi.clearAllMocks();
 });
@@ -132,14 +143,54 @@ describe("a remote desktop tab", () => {
   it("a session that drops tries once on its own, then stops", () => {
     const id = openTab();
     act(() => last().opts.onState("up"));
-    act(() => last().opts.onEnd({ kind: "Ended", message: "The desktop couldn't be reached." }));
+    act(() => last().opts.onEnd({ kind: "Dropped", message: "The desktop couldn't be reached." }));
     expect(session(id)?.state).toBe("connecting");
     expect(screen.getByRole("status")).toHaveTextContent("Reconnecting to Office RDP…");
     expect(engines).toHaveLength(2);
-    act(() => last().opts.onEnd({ kind: "Ended", message: "The desktop couldn't be reached." }));
+    act(() => last().opts.onEnd({ kind: "Dropped", message: "The desktop couldn't be reached." }));
     expect(session(id)?.state).toBe("closed");
     expect(engines).toHaveLength(2);
     expect(screen.getByText("The desktop couldn't be reached.")).toBeInTheDocument();
+  });
+
+  // I1: only a real drop is retried; an end the desktop or server chose never is.
+  it("an end the desktop chose is never retried (logoff, opened elsewhere, timed out)", () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    act(() =>
+      last().opts.onEnd({
+        kind: "Ended",
+        message: "The desktop closed the session because it was opened somewhere else.",
+      }),
+    );
+    expect(engines).toHaveLength(1);
+    expect(session(id)?.state).toBe("closed");
+    expect(screen.getByText(/opened somewhere else/)).toBeInTheDocument();
+  });
+
+  it("the retry isn't re-armed by its own success: once per drop, again only after a minute up or a Reconnect", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    act(() => last().opts.onEnd({ kind: "Dropped", message: "Couldn't reach desktops.example." }));
+    expect(engines).toHaveLength(2);
+    act(() => last().opts.onState("up")); // the retry came up
+    vi.setSystemTime(10_000);
+    act(() => last().opts.onEnd({ kind: "Dropped", message: "Couldn't reach desktops.example." }));
+    expect(engines).toHaveLength(2); // a second drop soon after: stays ended
+    expect(session(id)?.state).toBe("closed");
+    // The user reconnects: a later drop gets its one try again.
+    act(() => useSessions.getState().reconnect(id));
+    act(() => last().opts.onState("up"));
+    act(() => last().opts.onEnd({ kind: "Dropped", message: "x" }));
+    expect(engines).toHaveLength(4);
+    act(() => last().opts.onState("up"));
+    // Up for over a minute: a new drop is a new drop.
+    vi.setSystemTime(100_000);
+    act(() => last().opts.onEnd({ kind: "Dropped", message: "x" }));
+    expect(engines).toHaveLength(5);
+    vi.useRealTimers();
   });
 
   it("a closed tab never tries again", () => {
@@ -212,13 +263,31 @@ describe("a remote desktop tab", () => {
     expect(screen.getByText("Keys are back with Hopkeel. Click the desktop to type in it.")).toBeInTheDocument();
   });
 
-  it("shares no clipboard unless the server's switch is on", () => {
+  // I3: the clipboard follows the switch as it is now, as the core's filter does.
+  it("follows the clipboard switch live, and reads this device's clipboard only while it is on", async () => {
+    const readText = vi.fn(async () => "copied here");
+    Object.defineProperty(navigator, "clipboard", { value: { readText }, configurable: true });
     openTab();
-    expect(last().opts.clipboard).toBe(false);
-    useRemote.setState({ servers: [{ ...SERVER, share_clipboard: true }] });
-    useSessions.setState({ sessions: {} });
+    act(() => last().opts.onState("up"));
+    expect(last().opts.clipboard()).toBe(false);
+    last().stage.dispatchEvent(new Event("pointerdown"));
+    expect(readText).not.toHaveBeenCalled();
+    act(() => useRemote.setState({ servers: [{ ...SERVER, share_clipboard: true }] }));
+    expect(last().opts.clipboard()).toBe(true);
+    last().stage.dispatchEvent(new Event("pointerdown"));
+    await act(async () => {});
+    expect(readText).toHaveBeenCalledTimes(1);
+    expect(last().calls).toContain("clip copied here");
+    act(() => useRemote.setState({ servers: [{ ...SERVER, share_clipboard: false }] }));
+    last().stage.dispatchEvent(new Event("pointerdown"));
+    expect(readText).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the engine whether the tab is on screen (a background tab writes no clipboard)", () => {
     openTab();
-    expect(last().opts.clipboard).toBe(true);
+    expect(last().opts.visible()).toBe(true);
+    resizeTo(0, 0);
+    expect(last().opts.visible()).toBe(false);
   });
 
   it("mutes this tab's sound from the menu", async () => {
@@ -234,11 +303,14 @@ describe("a remote desktop tab", () => {
     openTab();
     act(() => last().opts.onState("up"));
     act(() => vi.advanceTimersByTime(1000));
-    expect(last().calls).toContain("fit 1000x600");
-    expect(last().calls).toContain(`resize ${1000 * devicePixelRatio}x${600 * devicePixelRatio}`);
+    resizeTo(1200, 700);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(last().calls).toContain("fit 1200x700");
+    expect(last().calls).toContain(`resize ${1200 * devicePixelRatio}x${700 * devicePixelRatio}`);
     useSessions.setState({ sessions: {} });
     openTab({ ...RDP, protocol: "vnc" });
     act(() => last().opts.onState("up"));
+    resizeTo(1300, 800);
     act(() => vi.advanceTimersByTime(1000));
     expect(last().calls).toContain("fit 1000x600");
     expect(last().calls.some((c) => c.startsWith("resize"))).toBe(false);
@@ -270,5 +342,85 @@ describe("a remote desktop tab", () => {
     act(() => useRemote.setState({ loaded: true, servers: [SERVER] }));
     expect(engines).toHaveLength(1);
     expect(JSON.stringify(useSessions.getState().sessions[id])).not.toMatch(/token/i);
+  });
+
+  // M3: no display update for a size the desktop already has; a change of pixel ratio is followed.
+  it("skips sizes already sent, and follows a change of pixel ratio", () => {
+    vi.useFakeTimers();
+    const listeners: (() => void)[] = [];
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      media: q,
+      matches: true,
+      addEventListener: (_: string, f: () => void) => void listeners.push(f),
+      removeEventListener: (_: string, f: () => void) => listeners.splice(listeners.indexOf(f) >>> 0, 1),
+    }));
+    const dpr = window.devicePixelRatio;
+    const resizes = () => last().calls.filter((c) => c.startsWith("resize"));
+    try {
+      openTab();
+      act(() => last().opts.onState("up"));
+      act(() => vi.advanceTimersByTime(1000));
+      expect(resizes()).toEqual([]); // the size it opened with
+      resizeTo(0, 0); // hidden
+      resizeTo(1000, 600); // shown again, same size
+      act(() => vi.advanceTimersByTime(1000));
+      expect(resizes()).toEqual([]);
+      Object.defineProperty(window, "devicePixelRatio", { value: 2, configurable: true });
+      act(() => listeners.forEach((f) => f()));
+      act(() => vi.advanceTimersByTime(1000));
+      expect(resizes()).toEqual(["resize 2000x1200"]);
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { value: dpr, configurable: true });
+      vi.unstubAllGlobals();
+      vi.stubGlobal("ResizeObserver", FakeObserver);
+      vi.useRealTimers();
+    }
+  });
+
+  // M4: a list that failed to load is not a removed server.
+  it("a server list that failed to load says so with Retry, not that the server was removed", async () => {
+    useRemote.setState({ servers: [], loaded: true, error: "Couldn't read the server list." });
+    const id = openTab();
+    expect(screen.queryByText(/no longer in Settings/)).toBeNull();
+    expect(screen.getByText("Couldn't load your remote desktop servers.")).toBeInTheDocument();
+    const servers = vi.fn(async () => [SERVER]);
+    Object.assign(cmd, { guacServers: servers });
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(servers).toHaveBeenCalled();
+    expect(session(id)?.state).toBe("connecting");
+    expect(engines).toHaveLength(1);
+  });
+
+  // M9: the display takes focus on open, even from a row in a now-hidden panel; on end, the way back does.
+  it("focuses the display on open, and Reconnect or Sign in on end", async () => {
+    const hidden = document.createElement("div");
+    hidden.hidden = true;
+    const row = document.createElement("button");
+    hidden.append(row);
+    document.body.append(hidden);
+    row.focus();
+    openTab();
+    act(() => last().opts.onState("up"));
+    expect(document.activeElement).toBe(last().stage);
+    act(() => last().opts.onEnd({ kind: "Ended", message: "The desktop closed the session." }));
+    expect(screen.getByRole("button", { name: "Reconnect" })).toHaveFocus();
+    hidden.remove();
+
+    useSessions.setState({ sessions: {} });
+    openTab();
+    act(() => last().stage.focus());
+    act(() => last().opts.onEnd({ kind: "SignInNeeded" }));
+    expect(screen.getByRole("button", { name: "Sign in again to Work desktops" })).toHaveFocus();
+  });
+
+  it("a background tab coming up never takes focus", () => {
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    openTab();
+    resizeTo(0, 0);
+    act(() => last().opts.onState("up"));
+    expect(document.activeElement).toBe(input);
+    input.remove();
   });
 });

@@ -111,8 +111,11 @@
 .rd-note {
   position: absolute;
   top: 46px;
-  left: 50%;
-  transform: translateX(-50%);
+  /* Centred without a transform, which would put the text on a fractional pixel. */
+  left: 0;
+  right: 0;
+  width: fit-content;
+  margin-inline: auto;
   max-width: calc(100% - 32px);
   padding: 7px 12px;
   border-radius: 8px;

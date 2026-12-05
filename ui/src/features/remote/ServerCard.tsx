@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import type { GuacServer } from "../../bindings";
 import { Confirm } from "../hosts/common";
-import { cancelSignIn, methodWords, removeServer, setOptions, signIn, signOut, useRemote } from "./store";
+import { cancelSignIn, methodWords, removeServer, setOptions, signIn, signOut, useRemote, waitWords } from "./store";
 
 /** Who is signed in to a server, in words. */
 export function stateWords(s: GuacServer): string {
@@ -61,7 +61,7 @@ export function ServerCard({ server: s }: Readonly<{ server: GuacServer }>) {
       </div>
       {pending && (
         <div className="rds-wait">
-          <span role="status">{idp ? "Finish signing in in the window that opened" : "Signing in…"}</span>
+          <span role="status">{waitWords(method)}</span>
           <button type="button" className="btn btn-sm" onClick={() => void cancelSignIn(s.id)}>
             Cancel
           </button>

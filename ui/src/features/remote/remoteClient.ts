@@ -12,6 +12,7 @@ const K = {
   tab: 0xff09,
   print: 0xff61,
 } as const;
+const ESCAPE = 0xff1b;
 /** The Send keys menu's combinations, pressed in order and released in reverse. */
 export const KEYS = {
   ctrlAltDel: [K.ctrl, K.alt, K.del],
@@ -28,8 +29,10 @@ export type RemoteOpts = {
   ipc: TunnelIpc;
   /** The display to open with: the tab's size in device pixels. */
   size: () => DisplaySize;
-  /** The server's "Share the clipboard with remote sessions" (off: no clipboard either way). */
-  clipboard: boolean;
+  /** The server's "Share the clipboard with remote sessions", as it is now (off: no clipboard either way). */
+  clipboard: () => boolean;
+  /** Whether the tab is on screen: a tab in the background never writes this device's clipboard. */
+  visible: () => boolean;
   /** The first frame is drawn. */
   onState: (s: "up") => void;
   onEnd: (e: TunnelEnd) => void;
@@ -71,6 +74,8 @@ export function createRemote(o: RemoteOpts): Remote {
   /** The box the display last fitted (CSS pixels): a new remote size re-fits it. */
   let box = { w: 0, h: 0 };
   let held: ReturnType<typeof setTimeout> | undefined;
+  /** Escape is down and not yet a hold. */
+  let escDown = false;
   let up = false;
 
   tunnel.onend = (e) => {
@@ -85,32 +90,69 @@ export function createRemote(o: RemoteOpts): Remote {
   };
 
   // Keys: the app's own shortcuts are handled in its capture-phase listeners first (preventDefault) unless this
-  // stage captures the keyboard; whatever the app took never reaches the desktop. A capture listener registered before
-  // the library's own (also capture) so it runs first.
+  // stage captures the keyboard; whatever the app took never reaches the desktop. Capture listeners registered before
+  // the library's own (also capture) so they run first.
   stage.addEventListener(
     "keydown",
     (e) => {
-      if (e.key === "Escape" && !e.repeat) {
-        clearTimeout(held);
-        held = setTimeout(o.onRelease, RELEASE_MS);
-      }
-      if (e.defaultPrevented) e.stopImmediatePropagation();
+      if (e.defaultPrevented) return void e.stopImmediatePropagation();
+      if (e.key !== "Escape") return;
+      // Escape is held back from the desktop: a tap is sent on release; a hold gives the keyboard back to the app
+      // and sends nothing (not the key repeats a held key would make).
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.repeat || escDown) return;
+      escDown = true;
+      held = setTimeout(() => {
+        escDown = false;
+        o.onRelease();
+      }, RELEASE_MS);
     },
     true,
   );
-  stage.addEventListener("keyup", (e) => {
-    if (e.key === "Escape") clearTimeout(held);
-  });
+  stage.addEventListener(
+    "keyup",
+    (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!escDown) return;
+      escDown = false;
+      clearTimeout(held);
+      sendKeys([ESCAPE]);
+    },
+    true,
+  );
   const keyboard = new Guacamole.Keyboard(stage);
   keyboard.onkeydown = (keysym) => {
     client.sendKeyEvent(1, keysym);
-    return true;
+    // false: the desktop took it, so the webview does nothing else with it (Tab never leaves the display).
+    return false;
   };
   keyboard.onkeyup = (keysym) => client.sendKeyEvent(0, keysym);
   stage.addEventListener("blur", () => {
     clearTimeout(held);
+    escDown = false;
     keyboard.reset();
   });
+
+  // The server asks for connection details (`required`), which the beta can't send (M3b-R7): end in plain words.
+  client.onrequired = (parameters) => {
+    clearTimeout(held);
+    tunnel.release();
+    client.disconnect();
+    const login = parameters.includes("username") || parameters.includes("password");
+    o.onEnd({
+      kind: "Failed",
+      error: {
+        kind: "CredentialsNeeded",
+        message: login
+          ? "This desktop asks for a user name and password, which Hopkeel can't send yet. Ask your administrator to save them with the connection."
+          : "This desktop asks for connection details Hopkeel can't send yet. Ask your administrator to save them with the connection.",
+        details: null,
+      },
+    });
+  };
 
   // Pointer, wheel and touch; the desktop's own cursor is drawn by the display, so the local one is hidden (CSS).
   const el = display.getElement();
@@ -131,15 +173,17 @@ export function createRemote(o: RemoteOpts): Remote {
     return player;
   };
 
-  if (o.clipboard)
-    client.onclipboard = (stream, mimetype) => {
-      // Text only (M3b-R7); the value is never logged or kept.
-      if (!mimetype.startsWith("text/")) return;
-      const reader = new Guacamole.StringReader(stream);
-      let text = "";
-      reader.ontext = (t) => void (text += t);
-      reader.onend = () => void navigator.clipboard?.writeText(text).catch(() => {});
+  client.onclipboard = (stream, mimetype) => {
+    // Text only (M3b-R7), with the switch on now; the value is never logged or kept.
+    if (!o.clipboard() || !mimetype.startsWith("text/")) return;
+    const reader = new Guacamole.StringReader(stream);
+    let text = "";
+    reader.ontext = (t) => void (text += t);
+    // Written only while the tab is on screen and the switch is still on.
+    reader.onend = () => {
+      if (o.clipboard() && o.visible()) void navigator.clipboard?.writeText(text).catch(() => {});
     };
+  };
 
   const fitBox = () => {
     const dw = display.getWidth();
@@ -159,6 +203,8 @@ export function createRemote(o: RemoteOpts): Remote {
     connect: () => client.connect(""),
     disconnect: () => {
       clearTimeout(held);
+      // The tab lets go first: no end is reported for it.
+      tunnel.release();
       client.disconnect();
     },
     fit: (w, h) => {
@@ -173,7 +219,7 @@ export function createRemote(o: RemoteOpts): Remote {
     sendKeys,
     releaseKeys: () => keyboard.reset(),
     pushClipboard: (text) => {
-      if (!o.clipboard || !text) return;
+      if (!o.clipboard() || !text) return;
       const writer = new Guacamole.StringWriter(client.createClipboardStream("text/plain"));
       writer.sendText(text);
       writer.sendEnd();

@@ -1,5 +1,5 @@
 // A remote desktop tab's session: one client per attempt, mounted in the tab, fitted to it, resized with it, and its
-// end turned into the tab's state (one automatic retry after a drop, M3b G5).
+// end turned into the tab's state (one automatic retry after a real drop, M3b G5 and its review's I1).
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
@@ -8,13 +8,15 @@ import { HINT_KEY } from "./capture";
 import { deviceSize, remoteIpc } from "./ipc";
 import { createRemote, type Remote } from "./remoteClient";
 import { isSignedIn, onGuacEvent, serverOf, useRemote } from "./store";
-import { captureOf, mutedOf, setReconnecting, useRemoteTabs } from "./tabState";
+import { captureOf, mutedOf, setReconnecting, setRetriedAt, useRemoteTabs } from "./tabState";
 import type { TunnelEnd } from "./tunnel";
 
 /** Wait after the tab's last size change before asking the desktop to match it. */
 export const RESIZE_MS = 400;
 /** How long the capture hint and the "keys are back" note stay. */
 const NOTE_MS = 6000;
+/** A drop is retried once; the next drop gets its own try only after this long since that retry (or a Reconnect). */
+export const STABLE_MS = 60_000;
 
 /** The element's content box in CSS pixels (0 × 0 while hidden). */
 function useBox(ref: RefObject<HTMLElement | null>) {
@@ -36,13 +38,37 @@ function useBox(ref: RefObject<HTMLElement | null>) {
 
 export type RemoteNote = "hint" | "released" | null;
 
-/** Why a tab can't open on its server now: the server was removed, or isn't signed in. */
+/** Why a tab can't open on its server now: the list didn't load, the server was removed, or it isn't signed in. */
 function serverBlock(remote: RemoteTarget): { kind: string; message: string } | null {
   const server = serverOf(remote.serverId);
+  if (!server && useRemote.getState().error)
+    return { kind: "ServerListFailed", message: "Couldn't load your remote desktop servers." };
   if (!server)
     return { kind: "ServerGone", message: `${remote.serverName} is no longer in Settings › Remote desktop.` };
   if (!isSignedIn(server.state)) return { kind: "SignedOut", message: `Sign in to ${server.name} to reconnect.` };
   return null;
+}
+
+/** Whether focus may move to a display that just came up: nothing visible is being typed in or asked. */
+function focusFree(): boolean {
+  const a = document.activeElement;
+  if (!a || a === document.body || !a.isConnected) return true;
+  // Left on a row of a panel that is now hidden (opened from Hosts, say): nothing to keep.
+  if (a.closest("[hidden], [inert]")) return true;
+  return !(a.matches("input, textarea, select, [contenteditable='true']") || a.closest("[role='dialog']"));
+}
+
+/** The device pixel ratio, followed as the window moves between screens (ResizeObserver doesn't see it change). */
+function useDpr() {
+  const [dpr, setDpr] = useState(() => window.devicePixelRatio || 1);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(`(resolution: ${dpr}dppx)`);
+    const on = () => setDpr(window.devicePixelRatio || 1);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [dpr]);
+  return dpr;
 }
 
 export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | null>, title: string) {
@@ -60,6 +86,9 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
   if (visible && !shown) setShown(true);
   const engine = useRef<Remote | null>(null);
   const boxNow = useRef(box);
+  const dpr = useDpr();
+  /** The size the desktop has now, in device pixels: what it opened with, then each size sent. */
+  const sent = useRef<{ width: number; height: number } | null>(null);
   // Read once per attempt: a renamed tab must not reopen its session.
   const titleNow = useRef(title);
   const [note, setNote] = useState<RemoteNote>(null);
@@ -96,15 +125,22 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
     const blocked = serverBlock(remote);
     if (blocked) return useSessions.getState().fail(id, blocked);
     const tabs = useRemoteTabs.getState();
-    const clipboard = !!serverOf(remote.serverId)?.share_clipboard;
+    // An attempt the user started (not the automatic one) gives the next drop its try back.
+    if (!tabs.reconnecting[id]) setRetriedAt(id, null);
+    // Read live, as the core's filter is: the switch can change while the session is open.
+    const sharing = () => !!serverOf(remote.serverId)?.share_clipboard;
     let wasUp = false;
     const ended = (e: TunnelEnd) => {
       const st = useSessions.getState();
-      const retrying = useRemoteTabs.getState().reconnecting[id] ?? false;
+      const now = useRemoteTabs.getState();
+      const retrying = now.reconnecting[id] ?? false;
       setReconnecting(id, false);
-      if (e.kind === "Ended" && wasUp && !retrying) {
-        // A drop: one automatic try (M3b G5); a second end stays ended.
+      const last = now.retriedAt[id];
+      const armed = last === undefined || Date.now() - last >= STABLE_MS;
+      if (e.kind === "Dropped" && wasUp && !retrying && armed) {
+        // A real drop, nobody chose it: one automatic try. Its own success doesn't re-arm it (review I1).
         setReconnecting(id, true);
+        setRetriedAt(id, Date.now());
         return st.reconnect(id);
       }
       const expired =
@@ -121,20 +157,24 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
       // Ended in the server's words (or closed): a closed tab, not a failed one, as an SSH session that ends.
       st.applyEvent(id, {
         type: "Closed",
-        data: { reason: e.kind === "Ended" ? e.message : "The session ended.", hop: null },
+        data: { reason: e.kind === "Ended" || e.kind === "Dropped" ? e.message : "The session ended.", hop: null },
       });
     };
     const r = createRemote({
       ipc: remoteIpc(remote),
-      size: () => deviceSize(boxNow.current.w, boxNow.current.h),
-      clipboard,
+      size: () => {
+        const d = deviceSize(boxNow.current.w, boxNow.current.h);
+        sent.current = { width: d.width, height: d.height };
+        return d;
+      },
+      clipboard: sharing,
+      visible: () => boxNow.current.w > 0 && boxNow.current.h > 0,
       onState: () => {
         wasUp = true;
         setReconnecting(id, false);
         useSessions.getState().markUp(id, null);
         // The open tab's display takes the keys; a tab in the background leaves focus where it is.
-        if (el.offsetParent !== null && (document.activeElement === document.body || !document.activeElement))
-          r.stage.focus();
+        if (boxNow.current.w > 0 && boxNow.current.h > 0 && focusFree()) r.stage.focus();
       },
       onEnd: ended,
       onRelease: release,
@@ -146,8 +186,8 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
     r.setMuted(mutedOf(tabs, id));
     let lastClip = "";
     const pull = () => {
-      // Only with the clipboard shared, only inside a user gesture (TB-09): this device's text to the desktop.
-      if (!clipboard) return;
+      // Only with the clipboard shared now, only inside a user gesture (TB-09): this device's text to the desktop.
+      if (!sharing()) return;
       void navigator.clipboard
         ?.readText?.()
         .then((t) => {
@@ -158,7 +198,7 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
         })
         .catch(() => {});
     };
-    if (clipboard) r.stage.addEventListener("pointerdown", pull);
+    r.stage.addEventListener("pointerdown", pull);
     r.stage.addEventListener("focus", () => {
       if (!captureOf(useRemoteTabs.getState(), id)) return;
       try {
@@ -196,12 +236,15 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
     if (!r || !visible) return;
     r.fit(box.w, box.h);
     if (!up || protocol === "vnc") return;
+    const d = deviceSize(box.w, box.h, dpr);
+    // A size the desktop already has is not sent again (each display update can make it flash).
+    if (sent.current?.width === d.width && sent.current.height === d.height) return;
     const t = setTimeout(() => {
-      const d = deviceSize(box.w, box.h);
       r.resize(d.width, d.height);
+      sent.current = { width: d.width, height: d.height };
     }, RESIZE_MS);
     return () => clearTimeout(t);
-  }, [box.w, box.h, visible, up, protocol]);
+  }, [box.w, box.h, visible, up, protocol, dpr]);
 
   return { engine, note, setNote };
 }

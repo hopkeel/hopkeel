@@ -58,6 +58,13 @@ export const isSignedIn = (st: GuacSignInState): st is Extract<GuacSignInState, 
   st.kind === "SignedIn";
 
 /** The words for how a server signs in (Settings and the signed-out folder). */
+/**
+ * What a sign-in under way waits on. Only a password round is short and in the app's own form; anything else (single
+ * sign-on, or a probe that failed) is the window, whatever the probe found (review M6).
+ */
+export const waitWords = (m: Method | undefined) =>
+  m?.kind === "Password" ? "Signing in…" : "Finish signing in in the window that opened";
+
 export function methodWords(m: Method | undefined): string | null {
   if (!m) return null;
   switch (m.kind) {

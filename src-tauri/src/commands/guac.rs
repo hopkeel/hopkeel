@@ -231,8 +231,11 @@ impl From<Connection> for GuacConnection {
 pub enum GuacTunnelEvent {
     /// The tab closed it.
     Closed,
-    /// The desktop, the server or the network ended it; a sentence for the user.
+    /// The desktop or the server chose to end it; a sentence for the user. Never retried.
     Ended { message: String },
+    /// Nobody chose to end it (the network, a quiet or failed server, an unreachable desktop); a
+    /// sentence for the user. The tab may try once more.
+    Dropped { message: String },
     /// The server no longer accepts the sign-in.
     SignInNeeded,
 }
@@ -242,6 +245,7 @@ impl From<TunnelEnd> for GuacTunnelEvent {
         match e {
             TunnelEnd::Closed => Self::Closed,
             TunnelEnd::Ended(message) => Self::Ended { message },
+            TunnelEnd::Dropped(message) => Self::Dropped { message },
             TunnelEnd::SignInNeeded => Self::SignInNeeded,
         }
     }
@@ -1225,24 +1229,6 @@ pub async fn guac_ack(
     state.guac_ack(&session_id, bytes)
 }
 
-/// Tells the desktop the tab's new display size.
-#[tauri::command]
-#[specta::specta]
-pub async fn guac_resize(
-    state: State<'_, Arc<AppState>>,
-    session_id: String,
-    width: u32,
-    height: u32,
-) -> Result<()> {
-    let (w, h, _) = display(width, height, 96)?;
-    let msg = hopkeel_core::guac::protocol::encode("size", &[&w.to_string(), &h.to_string()]);
-    let input = state.guac_input(&session_id, &msg)?;
-    input
-        .send(msg)
-        .await
-        .map_err(|_| AppError::not_found("remote desktop session"))
-}
-
 /// Closes a remote desktop session; its tab then gets `Closed`.
 #[tauri::command]
 #[specta::specta]
@@ -1375,6 +1361,34 @@ mod tests {
             json,
             r#"{"kind":"SingleSignOn","idp_host":"login.idp.example"}"#
         );
+    }
+
+    /// The main window may call exactly the guac commands the UI uses: no spare surface.
+    #[test]
+    fn the_capability_grants_only_the_guac_commands_the_ui_uses() {
+        let caps = include_str!("../../capabilities/default.json");
+        let mut granted: Vec<&str> = caps
+            .split('"')
+            .filter(|w| w.starts_with("allow-guac-"))
+            .collect();
+        granted.sort_unstable();
+        let mut want = vec![
+            "allow-guac-ack",
+            "allow-guac-add-server",
+            "allow-guac-cancel-sign-in",
+            "allow-guac-close",
+            "allow-guac-connections",
+            "allow-guac-open",
+            "allow-guac-remove-server",
+            "allow-guac-send",
+            "allow-guac-servers",
+            "allow-guac-set-server-options",
+            "allow-guac-sign-in",
+            "allow-guac-sign-in-method",
+            "allow-guac-sign-out",
+        ];
+        want.sort_unstable();
+        assert_eq!(granted, want);
     }
 
     #[derive(Default)]
@@ -1777,6 +1791,9 @@ mod tests {
         );
         let v = serde_json::to_value(GuacTunnelEvent::from(TunnelEnd::Ended("x".into()))).unwrap();
         assert_eq!(v, serde_json::json!({"kind":"Ended","message":"x"}));
+        let v =
+            serde_json::to_value(GuacTunnelEvent::from(TunnelEnd::Dropped("y".into()))).unwrap();
+        assert_eq!(v, serde_json::json!({"kind":"Dropped","message":"y"}));
         let v = serde_json::to_value(GuacTunnelEvent::from(TunnelEnd::SignInNeeded)).unwrap();
         assert_eq!(v, serde_json::json!({"kind":"SignInNeeded"}));
     }

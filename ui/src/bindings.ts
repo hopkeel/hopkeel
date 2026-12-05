@@ -401,8 +401,6 @@ export const commands = {
 	guacSend: (sessionId: string, data: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_send", { sessionId, data }, options),
 	/**  Acknowledges `bytes` of batch data the tab has handled. */
 	guacAck: (sessionId: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_ack", { sessionId, bytes }, options),
-	/**  Tells the desktop the tab's new display size. */
-	guacResize: (sessionId: string, width: number, height: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_resize", { sessionId, width, height }, options),
 	/**  Closes a remote desktop session; its tab then gets `Closed`. */
 	guacClose: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_close", { sessionId }, options),
 };
@@ -1075,8 +1073,13 @@ export type GuacSignInState = { kind: "SignedOut" } | { kind: "SigningIn" } | { 
 export type GuacTunnelEvent = 
 /**  The tab closed it. */
 { kind: "Closed" } | 
-/**  The desktop, the server or the network ended it; a sentence for the user. */
+/**  The desktop or the server chose to end it; a sentence for the user. Never retried. */
 { kind: "Ended"; message: string } | 
+/**
+ *  Nobody chose to end it (the network, a quiet or failed server, an unreachable desktop); a
+ *  sentence for the user. The tab may try once more.
+ */
+{ kind: "Dropped"; message: string } | 
 /**  The server no longer accepts the sign-in. */
 { kind: "SignInNeeded" };
 

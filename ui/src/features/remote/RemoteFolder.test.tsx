@@ -71,6 +71,13 @@ it("single sign-on in progress waits on its window, with Cancel", async () => {
   expect(cmd.guacCancelSignIn).toHaveBeenCalledWith("srv");
 });
 
+it("the window words don't depend on the probe (review M6)", () => {
+  put(server({ kind: "SigningIn" }));
+  useRemote.setState({ methods: { srv: { kind: "Unknown", error: "Couldn't reach it" } } });
+  render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Finish signing in in the window that opened");
+});
+
 it("lists a group's connections with their protocol, and its groups to open", async () => {
   put(IN, loaded);
   const go = vi.fn();

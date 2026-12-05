@@ -394,7 +394,7 @@ fn an_rdp_session_opens_through_the_app_command_path() {
         // The relay keeps its own instructions and the handshake to itself.
         assert!(!opcodes(&first).iter().any(|o| o.is_empty() || o == "ready"));
 
-        // A key and a new size from the tab, as guac_send and guac_resize send them.
+        // A key and a new size from the tab, as guac_send sends them.
         let input = |m: String| {
             let tx = st.guac_input(&sid, &m).unwrap();
             async move { tx.send(m).await.unwrap() }

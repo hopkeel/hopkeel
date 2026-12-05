@@ -41,7 +41,8 @@ function harness(over: Partial<RemoteOpts> = {}) {
   const opts: RemoteOpts = {
     ipc,
     size: () => ({ width: 800, height: 600, dpi: 96 }),
-    clipboard: false,
+    clipboard: () => false,
+    visible: () => true,
     onState: (s) => states.push(s),
     onEnd: (e) => ends.push(e),
     onRelease: released,
@@ -184,7 +185,7 @@ describe("a remote desktop client", () => {
     expect(off.sent.join("")).not.toContain("clipboard");
     off.r.disconnect();
 
-    const on = harness({ clipboard: true });
+    const on = harness({ clipboard: () => true });
     remote = on.r;
     on.r.connect();
     await flush();
@@ -210,5 +211,148 @@ describe("a remote desktop client", () => {
     h.r.setMuted(false);
     stream.onblob("c");
     expect(got).toEqual(["a", "c"]);
+  });
+
+  // C1: the server's error or disconnect instruction makes the library disconnect; Rust's end, which follows the data,
+  // must still reach the tab with the core's plain words.
+  for (const [what, ins] of [
+    ["an error", "5.error,10.Logged off,4.0519;"],
+    ["a disconnect", "10.disconnect;"],
+  ] as const)
+    for (const when of ["after the first frame", "while connecting"] as const)
+      it(`ends the tab on ${what} from the server ${when}, in the core's words`, async () => {
+        const h = harness();
+        remote = h.r;
+        h.r.connect();
+        await flush();
+        if (when === "after the first frame") h.data("4.size,1.0,3.800,3.600;4.sync,1.7;");
+        h.data(ins);
+        await flush();
+        h.end({ kind: "Ended", message: "The desktop closed the session." });
+        expect(h.ends).toEqual([{ kind: "Ended", message: "The desktop closed the session." }]);
+      });
+
+  it("never reports an end after the tab let go of the session", async () => {
+    const h = harness();
+    remote = h.r;
+    h.r.connect();
+    await flush();
+    h.r.disconnect();
+    h.end({ kind: "Closed" });
+    expect(h.ends).toEqual([]);
+  });
+
+  // C2: a key sent to the desktop does nothing else in the app (Tab never moves focus out of the display).
+  it("prevents the default of every key it sends", async () => {
+    const h = harness();
+    remote = h.r;
+    h.r.connect();
+    await flush();
+    // Keys with no character are judged on keydown.
+    for (const [key, code] of [
+      ["Tab", "Tab"],
+      ["ArrowDown", "ArrowDown"],
+      ["F5", "F5"],
+    ] as const)
+      expect(keydown(h.r.stage, key, code).defaultPrevented, key).toBe(true);
+    // A printable key is judged on the keypress a browser sends next (the library waits for it to know the
+    // character): that is what types or scrolls, and it is prevented.
+    for (const [key, code] of [
+      [" ", "Space"],
+      ["a", "KeyA"],
+    ] as const) {
+      keydown(h.r.stage, key, code);
+      const press = new KeyboardEvent("keypress", {
+        key,
+        code,
+        charCode: key.charCodeAt(0),
+        bubbles: true,
+        cancelable: true,
+      });
+      h.r.stage.dispatchEvent(press);
+      expect(press.defaultPrevented, key).toBe(true);
+    }
+    await flush();
+    expect(h.sent.join("")).toContain("3.key,5.65289,1.1;"); // Tab reached the desktop
+  });
+
+  // I2: a connection that asks for credentials Hopkeel can't send ends in plain words, never sits in Connecting.
+  it("ends a connection that asks for a user name and password, in plain words", async () => {
+    const h = harness();
+    remote = h.r;
+    h.r.connect();
+    await flush();
+    h.data("8.required,8.username,8.password;");
+    await flush();
+    expect(h.ends).toHaveLength(1);
+    const [e] = h.ends;
+    expect(e).toMatchObject({ kind: "Failed", error: { kind: "CredentialsNeeded" } });
+    expect(JSON.stringify(e)).toContain("asks for a user name and password");
+    // Rust's own end after that is not a second end.
+    h.end({ kind: "Closed" });
+    expect(h.ends).toHaveLength(1);
+  });
+
+  // I3: the clipboard follows the switch as it is now, both ways.
+  it("follows the clipboard switch live", async () => {
+    const write = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    let share = true;
+    const h = harness({ clipboard: () => share });
+    remote = h.r;
+    h.r.connect();
+    await flush();
+    share = false;
+    h.data("9.clipboard,1.0,10.text/plain;4.blob,1.0,8.aGVsbG8=;3.end,1.0;");
+    h.r.pushClipboard("secret");
+    await flush();
+    await flush();
+    expect(write).not.toHaveBeenCalled();
+    expect(h.sent.join("")).not.toContain("clipboard");
+    share = true;
+    h.data("9.clipboard,1.1,10.text/plain;4.blob,1.1,8.aGVsbG8=;3.end,1.1;");
+    await flush();
+    expect(write).toHaveBeenCalledWith("hello");
+  });
+
+  // M10: a tab in the background never overwrites this device's clipboard.
+  it("writes the desktop's clipboard here only while the tab is visible", async () => {
+    const write = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    let shown = false;
+    const h = harness({ clipboard: () => true, visible: () => shown });
+    remote = h.r;
+    h.r.connect();
+    await flush();
+    h.data("9.clipboard,1.0,10.text/plain;4.blob,1.0,8.aGVsbG8=;3.end,1.0;");
+    await flush();
+    expect(write).not.toHaveBeenCalled();
+    shown = true;
+    h.data("9.clipboard,1.1,10.text/plain;4.blob,1.1,8.aGVsbG8=;3.end,1.1;");
+    await flush();
+    expect(write).toHaveBeenCalledWith("hello");
+  });
+
+  // M2: Escape is held back: a tap sends one Escape on release; a hold releases the keyboard and sends nothing.
+  it("holds Escape back: a tap sends it once on release, a hold sends nothing and releases", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    remote = h.r;
+    h.r.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const esc = () => (h.sent.join("").match(/3\.key,5\.65307,1\.[01];/g) ?? []).length;
+    keydown(h.r.stage, "Escape", "Escape");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(esc()).toBe(0);
+    h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(esc()).toBe(2); // down and up, once
+    keydown(h.r.stage, "Escape", "Escape");
+    for (let i = 0; i < 10; i++) keydown(h.r.stage, "Escape", "Escape", { repeat: true });
+    await vi.advanceTimersByTimeAsync(1200);
+    h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.released).toHaveBeenCalledTimes(1);
+    expect(esc()).toBe(2); // nothing more
   });
 });

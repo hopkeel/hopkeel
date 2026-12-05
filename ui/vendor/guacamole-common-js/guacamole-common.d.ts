@@ -90,6 +90,8 @@ declare namespace Guacamole {
     onstatechange: ((state: number) => void) | null;
     onerror: ((status: Status) => void) | null;
     onclipboard: ((stream: InputStream, mimetype: string) => void) | null;
+    /** The server asks for connection parameters (`required`), such as a user name and password. */
+    onrequired: ((parameters: string[]) => void) | null;
     onaudio: ((stream: InputStream, mimetype: string) => AudioPlayer | null) | null;
     onsync: ((timestamp: number, frames: number) => void) | null;
     static readonly State: {

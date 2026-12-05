@@ -90,6 +90,11 @@ it("single sign-on waits on its window, and Cancel closes it", async () => {
   expect(cmd.guacCancelSignIn).toHaveBeenCalledWith("srv");
 });
 
+it("the window words don't depend on the probe: a failed probe still says where to finish (review M6)", () => {
+  setup([server({ state: { kind: "SigningIn" } })], { srv: { kind: "Unknown", error: "Couldn't reach it" } });
+  expect(screen.getByRole("status")).toHaveTextContent("Finish signing in in the window that opened");
+});
+
 it("Sign in and Sign out act on that server; a sign-in error reads in plain words", async () => {
   cmd.guacSignIn.mockRejectedValue({ kind: "AuthFailed", message: "The server refused the sign-in", details: null });
   setup([server()], { srv: SSO });

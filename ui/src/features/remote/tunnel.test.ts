@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GuacTunnelEvent } from "../../bindings";
 import { Guacamole } from "./guacamole";
-import { SEND_MAX, createTunnel, type TunnelEnd, type TunnelIpc } from "./tunnel";
+import { END_WAIT_MS, SEND_MAX, createTunnel, type TunnelEnd, type TunnelIpc } from "./tunnel";
 
 const enc = (s: string) => {
   const u = new TextEncoder().encode(s);
@@ -47,6 +47,8 @@ function fakeIpc() {
     end: (e: GuacTunnelEvent) => onEnd(e),
   };
 }
+
+afterEach(() => vi.useRealTimers());
 
 const SIZE = () => ({ width: 1280, height: 800, dpi: 192 });
 
@@ -122,7 +124,7 @@ describe("the tunnel over the app's channel", () => {
     const got: string[] = [];
     t.oninstruction = (op) => got.push(op);
     t.connect("");
-    t.disconnect();
+    t.release();
     f.open("s1");
     await flush();
     expect(f.calls).toContain("close s1");
@@ -154,5 +156,38 @@ describe("the tunnel over the app's channel", () => {
     expect(uEnds).toEqual([
       { kind: "Failed", error: { kind: "SignInNeeded", message: "Sign in again", details: null } },
     ]);
+  });
+
+  it("after the server's goodbye, waits for Rust's end, and ends by itself if none comes", async () => {
+    vi.useFakeTimers();
+    const f = fakeIpc();
+    const t = createTunnel(f.ipc, SIZE);
+    const ends: TunnelEnd[] = [];
+    t.onend = (e) => ends.push(e);
+    t.connect("");
+    f.open("s1");
+    await vi.advanceTimersByTimeAsync(0);
+    t.disconnect(); // the library, on the server's `disconnect`
+    t.sendMessage("key", 1, 1);
+    await vi.advanceTimersByTimeAsync(END_WAIT_MS - 1);
+    expect(ends).toEqual([]);
+    expect(f.calls.some((c) => c.startsWith("send"))).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ends).toEqual([{ kind: "Ended", message: "The session ended." }]);
+    expect(f.calls).toContain("close s1");
+  });
+
+  it("a tab that lets go closes the session and hears no end", async () => {
+    const f = fakeIpc();
+    const t = createTunnel(f.ipc, SIZE);
+    const ends: TunnelEnd[] = [];
+    t.onend = (e) => ends.push(e);
+    t.connect("");
+    f.open("s1");
+    await flush();
+    t.release();
+    expect(f.calls).toContain("close s1");
+    f.end({ kind: "Closed" });
+    expect(ends).toEqual([]);
   });
 });

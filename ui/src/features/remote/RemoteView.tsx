@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Icon } from "../../app/icons";
 import { useSessions } from "../../state/sessions";
 import { RemoteBar } from "./RemoteBar";
-import { signIn, useRemote } from "./store";
+import { loadServers, signIn, useRemote } from "./store";
 import { useRemoteTabs } from "./tabState";
 import { useRemoteSession, type RemoteNote } from "./useRemoteSession";
 import "./remote.css";
@@ -27,6 +27,19 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
   // Expired, or signed out (a tab restored after a restart): sign in here, then it reopens by itself.
   const expired = state === "closed" && (error?.kind === "SignInNeeded" || error?.kind === "SignedOut");
   const gone = state === "closed" && error?.kind === "ServerGone";
+  const unlisted = state === "closed" && error?.kind === "ServerListFailed";
+  const rd = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+
+  // Ended while its display had focus (or nothing had): the way back (Reconnect, Sign in, Try again) takes it.
+  // Which way back the card offers: a new one (expired after ended, say) takes focus again.
+  const endedAs = state === "closed" ? (error?.kind ?? "closed") : null;
+  useEffect(() => {
+    if (!endedAs) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && !rd.current?.contains(a)) return;
+    card.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [endedAs]);
 
   // Signed in again (here, from Hosts or Settings) while this tab waits on it: the session reopens by itself.
   useEffect(() => {
@@ -39,7 +52,7 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
   }, [expired, serverId, sessionId]);
 
   return (
-    <div className="rd" data-state={state}>
+    <div className="rd" data-state={state} ref={rd}>
       <RemoteBar sessionId={sessionId} title={title} engine={engine} />
       <div className="rd-stage" ref={host} />
       {state === "connecting" && (
@@ -52,7 +65,7 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
       )}
       {state === "closed" && (
         <div className="rd-over rd-over-dim">
-          <div className="rd-card rd-card-col">
+          <div className="rd-card rd-card-col" ref={card}>
             {expired && remote ? (
               <>
                 <p>{error?.message}</p>
@@ -67,6 +80,17 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
               </>
             ) : gone ? (
               <p role="status">{error?.message}</p>
+            ) : unlisted ? (
+              <>
+                <p role="alert">{error?.message}</p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void loadServers().then(() => useSessions.getState().reconnect(sessionId))}
+                >
+                  Try again
+                </button>
+              </>
             ) : (
               <>
                 <p role="status">{error?.message ?? reason ?? "The session ended."}</p>

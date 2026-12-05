@@ -22,6 +22,20 @@ source release, not from npm.
   `KEYS` into an empty keyring used only for this check.
 - The library uses no `eval` or `new Function`.
 
+### What each value was checked against (accepted deviation, M3b review M13)
+
+The brief asked for the SHA-512. Apache publishes none for 1.6.0, and the lead accepted that deviation.
+
+| Value | Computed here | Checked against |
+| --- | --- | --- |
+| SHA-256 of the tarball | `81f9fd5a…abdee4` (above) | Apache's `guacamole-client-1.6.0.tar.gz.sha256`, beside the tarball on archive.apache.org: equal. |
+| SHA-512 of the tarball | `7de5e1aa…a2d4a2` (above) | Nothing: Apache publishes no `.sha512` for 1.6.0. Kept as a record, so a later copy can be compared. |
+| GPG signature | good, by key `F467 E54A … E5E4 518F` | The `.asc` beside the tarball, and Apache's `KEYS` from downloads.apache.org (the key is listed there). |
+
+The signature covers the tarball's bytes, so it is what vouches for them; the SHA-256 match is a second check. The
+modules here were then compared with the release byte for byte, and their SHA-256 values are listed below (the M3b
+review recomputed all 35 and rebuilt the bundle to the same SHA-256).
+
 ## What is here
 
 The files below are copied byte for byte from the release.

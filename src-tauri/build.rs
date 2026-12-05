@@ -191,7 +191,6 @@ const COMMANDS: &[&str] = &[
     "guac_open",
     "guac_send",
     "guac_ack",
-    "guac_resize",
     "guac_close",
 ];
 

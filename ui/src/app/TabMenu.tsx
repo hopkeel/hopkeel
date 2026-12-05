@@ -64,7 +64,7 @@ export function TabMenu({
   const paneUp = useSessions((s) => savePane !== undefined && s.sessions[savePane]?.state === "up");
   const saving = useSessions((s) => savePane !== undefined && !!s.sessions[savePane]?.saving);
   const save = why("so", "Save output…", !paneUp && !saving && "Connect first.");
-  // A remote desktop tab: one pane, no shell, not restored on launch, so only the strip's own items work there.
+  // A remote desktop tab: one pane and no shell, so only Pin (it is restored like any tab) and the strip's own items.
   const remote = useSessions((s) => id !== undefined && !!s.sessions[id]?.target.remote);
   return (
     <Menu.Root
@@ -105,11 +105,11 @@ export function TabMenu({
           >
             {id !== undefined && (
               <>
+                <Menu.Item className="tab-mi" onClick={() => useSessions.getState().setPinned(id, !isPinned)}>
+                  {isPinned ? "Unpin tab" : "Pin tab"}
+                </Menu.Item>
                 {!remote && (
                   <>
-                    <Menu.Item className="tab-mi" onClick={() => useSessions.getState().setPinned(id, !isPinned)}>
-                      {isPinned ? "Unpin tab" : "Pin tab"}
-                    </Menu.Item>
                     <Menu.Item
                       className="tab-mi"
                       onClick={() => {

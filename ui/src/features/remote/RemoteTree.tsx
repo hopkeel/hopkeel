@@ -22,7 +22,8 @@ export function groupTree(paths: readonly (readonly string[])[]): Group[] {
   return sort(root);
 }
 
-export const remoteKey = (server: string, path: readonly string[]) => `remote:${server}:${path.join("/")}`;
+/** A tree item's key: JSON, so no server id or group name (which may hold "/" or ":") can collide with another. */
+export const remoteKey = (server: string, path: readonly string[]) => `remote:${JSON.stringify([server, ...path])}`;
 
 /** Hosts' tree, below the vaults (M3b G4): each remote desktop server as a top-level folder, its groups inside. */
 export function RemoteTree({

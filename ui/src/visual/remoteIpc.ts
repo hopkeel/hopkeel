@@ -8,6 +8,9 @@ import { NONE } from "./devicesIpc";
 const SCENE = new URLSearchParams(location.search).get("s") ?? "";
 export const REMOTE = SCENE.startsWith("rd-");
 const signedOut = SCENE.startsWith("rd-folder-out") || SCENE.startsWith("rd-restored");
+const signingIn = SCENE.startsWith("rd-sso");
+/** A scene's base name, without "-left". */
+const BASE = SCENE.replace(/-left$/, "");
 
 export const RD_SERVERS: GuacServer[] = [
   {
@@ -17,7 +20,11 @@ export const RD_SERVERS: GuacServer[] = [
     stay_signed_in: false,
     can_stay_signed_in: true,
     share_clipboard: false,
-    state: signedOut ? { kind: "SignedOut" } : { kind: "SignedIn", username: "sam.lee" },
+    state: signedOut
+      ? { kind: "SignedOut" }
+      : signingIn
+        ? { kind: "SigningIn" }
+        : { kind: "SignedIn", username: "sam.lee" },
   },
   {
     id: "gs-lab",
@@ -77,7 +84,8 @@ const isRecord = (a: unknown): a is Record<string, unknown> =>
 let next = 1;
 
 export function remoteResult(cmd: string, args: unknown): unknown {
-  if (!REMOTE) return NONE;
+  // Every other scene runs on a device with no remote desktop servers (the default would answer null).
+  if (!REMOTE) return cmd === "guac_servers" ? [] : NONE;
   const a = isRecord(args) ? args : {};
   switch (cmd) {
     case "guac_servers":
@@ -87,6 +95,8 @@ export function remoteResult(cmd: string, args: unknown): unknown {
         ? { kind: "Password" }
         : { kind: "SingleSignOn", idp_host: "login.microsoftonline.com" };
     case "guac_connections":
+      if (BASE === "rd-folder-error")
+        return Promise.reject({ kind: "Network", message: "Couldn't reach desktops.example.com.", details: null });
       return a.serverId === "gs-work" ? RD_CONNS : [];
     case "guac_open": {
       const data = a.onData;
@@ -96,17 +106,35 @@ export function remoteResult(cmd: string, args: unknown): unknown {
       const dpr = Number(a.dpi) / 96 || 1;
       // VITE_GUAC_REPLAY (a file the app-path IT saved with HOPKEEL_IT_GUAC_DUMP): a real desktop's batches instead.
       const replay: unknown = import.meta.env.VITE_GUAC_REPLAY;
-      if (!SCENE.startsWith("rd-connecting") && data instanceof Channel)
+      const n = next++;
+      // The reconnecting scene's retry never comes up; the connecting scene's open never draws.
+      const draws = BASE !== "rd-connecting" && !(BASE === "rd-reconnecting" && n > 1);
+      // A VNC desktop keeps its own size (1024 × 768 here): the tab letterboxes it.
+      const [dw, dh] = BASE === "rd-vnc" ? [1024, 768] : [w, h];
+      if (draws && data instanceof Channel)
         setTimeout(() => {
-          if (typeof replay !== "string" || !replay) return data.onmessage(enc.encode(desktop(w, h, dpr)).buffer);
+          if (typeof replay !== "string" || !replay) return data.onmessage(enc.encode(desktop(dw, dh, dpr)).buffer);
           void fetch(`/@fs${replay}`)
             .then((r) => r.arrayBuffer())
             .then((b) => data.onmessage(b));
         }, 60);
-      if (SCENE.startsWith("rd-ended") && end instanceof Channel)
-        // Closed, not Ended: an end after the first frame would start the tab's one automatic retry.
-        setTimeout(() => end.onmessage({ kind: "Closed" }), 300);
-      return `gt-${next++}`;
+      if (end instanceof Channel && data instanceof Channel)
+        setTimeout(() => {
+          // As the core sends an end: the server's own instruction in the last batch, then the end in plain words.
+          if (BASE === "rd-ended") {
+            data.onmessage(enc.encode(ins("error", "Opened elsewhere", 0x0209)).buffer);
+            end.onmessage({
+              kind: "Ended",
+              message: "The desktop closed the session because it was opened somewhere else.",
+            });
+          } else if (BASE === "rd-reconnecting" && n === 1)
+            end.onmessage({ kind: "Dropped", message: "Couldn't reach desktops.example.com." });
+          else if (BASE === "rd-expired") {
+            data.onmessage(enc.encode(ins("error", "Session expired", 0x0301)).buffer);
+            end.onmessage({ kind: "SignInNeeded" });
+          }
+        }, 300);
+      return `gt-${n}`;
     }
     case "guac_send":
     case "guac_ack":

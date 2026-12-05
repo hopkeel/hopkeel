@@ -60,6 +60,9 @@ it("asks for the one-time code next, sending the first answers again with it", a
   await fill();
   const code = await screen.findByLabelText("One-time code");
   expect(screen.queryByLabelText("Password")).toBeNull();
+  // The code step has no password: its note speaks of the code.
+  expect(screen.getByText("The code goes to Work desktops only and is never saved.")).toBeInTheDocument();
+  expect(screen.queryByText(/Your password goes/)).toBeNull();
   await userEvent.type(code, "123456");
   await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
   expect(cmd.guacSignIn).toHaveBeenLastCalledWith("srv", [
@@ -77,6 +80,26 @@ it("a refused sign-in says so in plain words and clears the password", async () 
   expect(await screen.findByRole("alert")).toHaveTextContent("The username or password is wrong");
   expect(screen.getByLabelText("Username")).toHaveValue("ben");
   expect(screen.getByLabelText("Password")).toHaveValue("");
+});
+
+it("a refused one-time code clears only the code; the first answers are kept for the retry (review M8)", async () => {
+  cmd.guacSignIn
+    .mockResolvedValueOnce({ kind: "Needs", fields: [CODE] })
+    .mockRejectedValueOnce({ kind: "AuthFailed", message: "That code is wrong", details: null })
+    .mockResolvedValueOnce({ kind: "SignedIn", username: "ben" });
+  render(<PasswordSignIn serverId="srv" fields={[USER, PASS]} onClose={() => {}} />);
+  await fill();
+  await userEvent.type(await screen.findByLabelText("One-time code"), "111111");
+  await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("That code is wrong");
+  expect(screen.getByLabelText("One-time code")).toHaveValue("");
+  await userEvent.type(screen.getByLabelText("One-time code"), "222222");
+  await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(cmd.guacSignIn).toHaveBeenLastCalledWith("srv", [
+    { name: "username", value: "ben" },
+    { name: "password", value: "s3cret" },
+    { name: "guac-totp", value: "222222" },
+  ]);
 });
 
 it("a code the server wants set up first is explained, not asked for", async () => {

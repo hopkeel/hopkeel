@@ -208,7 +208,6 @@
     "allow-guac-open",
     "allow-guac-send",
     "allow-guac-ack",
-    "allow-guac-resize",
     "allow-guac-close"
   ]
 }

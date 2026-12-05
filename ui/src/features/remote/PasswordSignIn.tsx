@@ -50,7 +50,9 @@ export function PasswordSignIn({
     } catch (e) {
       setBusy(false);
       setFail(errText(e));
-      // Typed again after a refusal: the secret answers go, the username stays.
+      // A refusal clears the secret answers of the step it refused: the password on the first step, the code on the
+      // code step. Answers from an earlier step (the username and password, while the code is asked) stay in this
+      // form's state only, for the retry; nothing is stored.
       setValues((x) =>
         Object.fromEntries(Object.entries(x).filter(([k]) => !fields.some((f) => f.name === k && secret(f)))),
       );
@@ -125,7 +127,9 @@ export function PasswordSignIn({
             ) : null,
           )
         )}
-        <p className="hint dim small">Your password goes to {name} only and is never saved.</p>
+        <p className="hint dim small">
+          {code ? "The code" : "Your password"} goes to {name} only and is never saved.
+        </p>
         {busy && (
           <p role="status" className="dim small">
             Signing in…

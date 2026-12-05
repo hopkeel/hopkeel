@@ -27,7 +27,12 @@ export const SEND_MAX = 256 * 1024;
 export type RemoteTunnel = Guacamole.Tunnel & {
   /** Called once when the tunnel ends, after its last instruction. */
   onend: ((e: TunnelEnd) => void) | null;
+  /** The tab lets go: the session closes and no end is reported (the library's `disconnect` still waits for one). */
+  release: () => void;
 };
+
+/** How long to wait for Rust's end after the server's own `error` or `disconnect`, before ending without it. */
+export const END_WAIT_MS = 3000;
 
 const utf8 = new TextEncoder();
 const bytes = (s: string) => utf8.encode(s).length;
@@ -43,8 +48,11 @@ export function createTunnel(ipc: TunnelIpc, size: () => DisplaySize): RemoteTun
   const decoder = new TextDecoder();
   const parser = new Guacamole.Parser();
   let id: string | null = null;
-  /** The tab let go, or the tunnel ended: nothing more is delivered or sent. */
+  /** The tab let go, the server said goodbye, or the tunnel ended: nothing more is delivered or sent. */
   let done = false;
+  /** The end was reported (or the tab let go, so none will be). */
+  let ended = false;
+  let wait: ReturnType<typeof setTimeout> | undefined;
   let unacked = 0;
   let queue: string[] = [];
   let inFlight = false;
@@ -83,8 +91,10 @@ export function createTunnel(ipc: TunnelIpc, size: () => DisplaySize): RemoteTun
   };
 
   const end = (e: TunnelEnd) => {
-    if (done && t.state === Guacamole.Tunnel.State.CLOSED) return;
+    if (ended) return;
+    ended = true;
     done = true;
+    clearTimeout(wait);
     queue = [];
     t.setState(Guacamole.Tunnel.State.CLOSED);
     t.onend?.(e);
@@ -125,11 +135,28 @@ export function createTunnel(ipc: TunnelIpc, size: () => DisplaySize): RemoteTun
     pump();
   };
 
+  const close = () => {
+    if (id) void ipc.close(id).catch(() => {});
+  };
+
+  // The library disconnects when the server sends `error` or `disconnect`: stop sending, and let Rust's end (which
+  // always follows the data, with the core's words) through. Should it never come, end without it.
   t.disconnect = () => {
     if (done) return;
     done = true;
     queue = [];
-    if (id) void ipc.close(id).catch(() => {});
+    wait = setTimeout(() => {
+      close();
+      end({ kind: "Ended", message: "The session ended." });
+    }, END_WAIT_MS);
+  };
+
+  t.release = () => {
+    clearTimeout(wait);
+    if (!ended) close();
+    done = true;
+    ended = true;
+    queue = [];
     t.setState(Guacamole.Tunnel.State.CLOSED);
   };
 

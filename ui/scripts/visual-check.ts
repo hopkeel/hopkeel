@@ -266,21 +266,33 @@ const SCENES: [string, number, number, string?][] = [
   ...["sess-run-on-connect", "sess-ask", "sess-ask-team", "sess-save-menu", "sess-saving", "sess-saving-split"].map(
     (s): [string, number, number] => [s, 1400, 820],
   ),
-  // M3b G4/G5: remote desktop, tabs on top and on the left: Settings › Remote desktop, a server's folder signed out
-  // and in, an RDP tab connecting, connected (real Guacamole instructions drawn by the client) and ended, split view.
+  // M3b G4/G5: remote desktop, tabs on top and on the left: Settings › Remote desktop, a server's folder signed out,
+  // in, signing in and failing, an RDP tab connecting, connected (real Guacamole instructions drawn by the client),
+  // reconnecting, ended by the server's own instruction, expired, restored and on a removed server, letterboxed VNC,
+  // the capture hint, split view, and the Add server, password and one-time code flyovers.
   ...[
     "rd-settings",
     "rd-folder-out",
     "rd-folder-in",
+    "rd-sso",
+    "rd-folder-error",
     "rd-connecting",
     "rd-connected",
+    "rd-reconnecting",
     "rd-ended",
+    "rd-expired",
     "rd-split",
     "rd-restored",
+    "rd-gone",
+    "rd-vnc",
+    "rd-hint",
   ].flatMap((s): [string, number, number][] => [
     [s, 1400, 820],
     [`${s}-left`, 1400, 820],
   ]),
+  // The remote desktop flyovers, tabs on top as the other flyover scenes (with tabs on the left, Hosts' own table is
+  // squeezed behind a flyover at this width: an app-wide layout, not the flyover's).
+  ...["rd-add", "rd-password", "rd-code"].map((s): [string, number, number] => [s, 1400, 820]),
   // Task 21 (M3Sessions): highlights in the terminal, Settings › Highlighting, a finished command in another tab
   // (tick and toast), progress on tabs (percent and elapsed), the busy tab's hover card; tabs on top and on the left.
   ...[
