@@ -330,6 +330,11 @@
 .sc-acts .link-btn {
   white-space: nowrap;
 }
+/* A To send row with nothing to edit: the ⋯ button's room, so the actions line up down the list. */
+.sc-more-gap {
+  width: 28px;
+  flex: none;
+}
 .sc-go {
   color: var(--accent-text);
 }

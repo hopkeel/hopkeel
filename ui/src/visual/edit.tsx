@@ -34,9 +34,19 @@ export function editScene(scene: string): Scene | null {
       focus: id,
       after: (ready) =>
         when<HTMLElement>(tab, (t) => {
-          t.focus();
-          t.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
-          when(".route-card .route-edit:focus-visible, .route-card .route-edit:focus", () => settled(ready));
+          // ArrowDown from the tab, as a person would; until the host list loads the card has no pencil to enter.
+          const press = (): void => {
+            // activeElement, not :focus: a headless page without window focus never matches :focus.
+            if (document.activeElement?.matches(".route-card .route-edit")) {
+              settled(ready);
+              return;
+            }
+            waiting("a focused pencil in the route card");
+            t.focus();
+            t.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+            requestAnimationFrame(press);
+          };
+          press();
         }),
     };
   return {

@@ -87,7 +87,12 @@ function Row({
           >
             {reachLabel("Send", i, reach.on(i, "up"))}
           </button>
-          {edits.length > 0 && <ItemMenu m={menu} items={edits} label={`More actions for ${o.text}`} />}
+          {/* A row with nothing to edit keeps the ⋯ slot, so every row's actions line up. */}
+          {edits.length > 0 ? (
+            <ItemMenu m={menu} items={edits} label={`More actions for ${o.text}`} />
+          ) : (
+            <span className="sc-more-gap" aria-hidden="true" />
+          )}
         </span>
       </div>
       {diff.body}

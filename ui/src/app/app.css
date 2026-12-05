@@ -668,8 +668,11 @@ body:has([role="dialog"][data-open]) :is(.tablist, .tov, .new-tab, .bar-actions)
   font-size: 12px;
   color: var(--text-dim);
 }
+/* 24px: hop rows are 26px apart, so neighbouring pencils never overlap (the card's own target size, WCAG 2.5.8). */
 .route-edit {
-  margin: -7px 0;
+  width: 24px;
+  height: 24px;
+  margin: -5px 0;
   opacity: 0;
 }
 .route-status:hover .route-edit,
