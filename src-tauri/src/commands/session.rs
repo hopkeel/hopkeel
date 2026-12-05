@@ -385,14 +385,14 @@ impl Credit {
     pub fn new() -> Self {
         Self(tokio::sync::watch::channel(0).0)
     }
-    fn sent(&self, n: usize) {
+    pub(crate) fn sent(&self, n: usize) {
         self.0.send_modify(|u| *u += n);
     }
     /// Clamped at zero: the count comes from the webview.
     pub fn ack(&self, n: usize) {
         self.0.send_modify(|u| *u = u.saturating_sub(n));
     }
-    async fn below_high_water(&self) {
+    pub(crate) async fn below_high_water(&self) {
         let _ = self.0.subscribe().wait_for(|u| *u <= HIGH_WATER).await;
     }
 }
@@ -1212,6 +1212,10 @@ impl Emitter for AppEmitter {
     }
     fn nearby(&self, e: &super::nearby::NearbyEvent) {
         let _ = self.0.emit(super::nearby::NEARBY_EVENT, e);
+    }
+    fn guac(&self, e: &super::guac::GuacEvent) {
+        // The main window only: never the sign-in window, whatever it is showing.
+        let _ = tauri::Emitter::emit_to(&self.0, "main", super::guac::GUAC_EVENT, e);
     }
 }
 

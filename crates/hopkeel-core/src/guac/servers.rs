@@ -1,0 +1,290 @@
+//! The remote desktop servers this device knows (M3b-R6): `<data>/remote-desktop.toml`, never in
+//! a vault. A server's sign-in is per person and its connection list comes from the server, so
+//! only the address, a name and this device's choices are kept. Nothing secret is stored here.
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::EntityId;
+use crate::{CoreError, Result};
+
+/// The file name, in the app's data directory.
+pub const FILE: &str = "remote-desktop.toml";
+
+/// One server and this device's choices for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerEntry {
+    /// Stable id (a ULID).
+    pub id: EntityId,
+    /// The name shown in Hosts.
+    pub name: String,
+    /// The server's address, `https://…`, checked when it was added.
+    pub url: String,
+    /// Keep the identity provider's cookies between sign-ins ("Stay signed in to <host>").
+    /// Off by default: the sign-in window's data is wiped when it closes.
+    #[serde(default)]
+    pub stay_signed_in: bool,
+    /// Share text on the clipboard with the remote desktop. Off by default (M3b-R7).
+    #[serde(default)]
+    pub share_clipboard: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default, rename = "server")]
+    servers: Vec<ServerEntry>,
+}
+
+/// The server list, kept in `path`.
+pub struct Servers {
+    path: PathBuf,
+}
+
+impl Servers {
+    /// The list in `dir`/[`FILE`].
+    #[must_use]
+    pub fn in_dir(dir: &Path) -> Self {
+        Servers {
+            path: dir.join(FILE),
+        }
+    }
+
+    /// Every server, in the order they were added. A missing file is an empty list.
+    ///
+    /// Errors: `Io` reading, `Parse` for a file that isn't a server list.
+    pub fn list(&self) -> Result<Vec<ServerEntry>> {
+        Ok(self.load()?.servers)
+    }
+
+    /// One server.
+    ///
+    /// Errors: `NotFound` for an unknown id.
+    pub fn get(&self, id: EntityId) -> Result<ServerEntry> {
+        self.list()?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(not_found)
+    }
+
+    /// Adds a server named `name` at `url` and returns it.
+    ///
+    /// Errors: `InvalidInput` for an empty or overlong name, or an address that isn't
+    /// `https://host[:port][/path]` without a user name or password.
+    pub fn add(&self, name: &str, url: &str) -> Result<ServerEntry> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+            return Err(CoreError::InvalidInput(
+                "a server name is 1 to 100 characters".into(),
+            ));
+        }
+        let url = check_url(url)?;
+        let entry = ServerEntry {
+            id: EntityId::new(),
+            name: name.to_string(),
+            url,
+            stay_signed_in: false,
+            share_clipboard: false,
+        };
+        let mut f = self.load()?;
+        f.servers.push(entry.clone());
+        self.save(&f)?;
+        Ok(entry)
+    }
+
+    /// Removes a server. Removing one that isn't there is not an error.
+    ///
+    /// Errors: `Io` writing.
+    pub fn remove(&self, id: EntityId) -> Result<()> {
+        let mut f = self.load()?;
+        let before = f.servers.len();
+        f.servers.retain(|s| s.id != id);
+        if f.servers.len() == before {
+            return Ok(());
+        }
+        self.save(&f)
+    }
+
+    /// Changes one server's choices with `change`.
+    ///
+    /// Errors: `NotFound` for an unknown id.
+    pub fn update(&self, id: EntityId, change: impl FnOnce(&mut ServerEntry)) -> Result<()> {
+        let mut f = self.load()?;
+        let s = f
+            .servers
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(not_found)?;
+        change(s);
+        // The id and address stay what was checked.
+        s.id = id;
+        self.save(&f)
+    }
+
+    fn load(&self) -> Result<File> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(t) => toml::from_str(&t)
+                .map_err(|e| CoreError::Parse(format!("{FILE} can't be read ({})", e.message()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(File::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Written to a fresh 0600 temp file, synced, then renamed over the list.
+    fn save(&self, f: &File) -> Result<()> {
+        let body = toml::to_string(f).map_err(|e| CoreError::Internal(e.to_string()))?;
+        let dir = self
+            .path
+            .parent()
+            .ok_or_else(|| CoreError::Internal("the server list has no folder".into()))?;
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".{FILE}.{}.tmp", ulid::Ulid::generate()));
+        let write = || -> std::io::Result<()> {
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            let mut file = o.open(&tmp)?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, &self.path)
+        };
+        write().map_err(|e| {
+            // Best effort: a failed write leaves no temp file behind.
+            let _ = std::fs::remove_file(&tmp);
+            e.into()
+        })
+    }
+}
+
+fn not_found() -> CoreError {
+    CoreError::NotFound("that remote desktop server isn't in the list".into())
+}
+
+/// The address as kept: `https://host[:port][/path]`, normalised by the URL parser, with no
+/// user name or password, query or fragment.
+fn check_url(url: &str) -> Result<String> {
+    let bad = || {
+        CoreError::InvalidInput(
+            "a remote desktop server address looks like https://desktops.example.com/".into(),
+        )
+    };
+    let u = url::Url::parse(url.trim()).map_err(|_| bad())?;
+    let ok = u.scheme() == "https"
+        && u.host_str().is_some_and(|h| !h.is_empty())
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none();
+    if !ok {
+        return Err(bad());
+    }
+    Ok(u.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list() -> (tempfile::TempDir, Servers) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Servers::in_dir(d.path());
+        (d, s)
+    }
+
+    #[test]
+    fn a_missing_file_is_an_empty_list() {
+        let (_d, s) = list();
+        assert!(s.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn servers_are_added_with_everything_off() {
+        let (_d, s) = list();
+        let a = s
+            .add("  Work desktops ", "https://desktops.example.com")
+            .unwrap();
+        assert_eq!(a.name, "Work desktops");
+        assert_eq!(a.url, "https://desktops.example.com/");
+        assert!(!a.stay_signed_in && !a.share_clipboard);
+        let b = s.add("Lab", "https://LAB.example.com:8443/guac/").unwrap();
+        assert_eq!(b.url, "https://lab.example.com:8443/guac/");
+        assert_eq!(s.list().unwrap(), vec![a.clone(), b]);
+        assert_eq!(s.get(a.id).unwrap(), a);
+    }
+
+    #[test]
+    fn only_plain_https_addresses_are_kept() {
+        let (_d, s) = list();
+        for bad in [
+            "http://desktops.example.com/",
+            "desktops.example.com",
+            "https://user:pw@desktops.example.com/",
+            "https://user@desktops.example.com/",
+            "https://desktops.example.com/?x=1",
+            "https://desktops.example.com/#x",
+            "https://",
+            "javascript:alert(1)",
+            "",
+        ] {
+            let e = s.add("x", bad).unwrap_err();
+            assert!(matches!(e, CoreError::InvalidInput(_)), "{bad}: {e}");
+        }
+        for bad in ["", "   ", "a\u{7}b", &"n".repeat(101)] {
+            assert!(s.add(bad, "https://h.example/").is_err(), "{bad:?}");
+        }
+        assert!(s.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn choices_change_and_servers_go() {
+        let (_d, s) = list();
+        let a = s.add("A", "https://a.example/").unwrap();
+        s.update(a.id, |e| {
+            e.stay_signed_in = true;
+            e.share_clipboard = true;
+        })
+        .unwrap();
+        let got = s.get(a.id).unwrap();
+        assert!(got.stay_signed_in && got.share_clipboard);
+        s.remove(a.id).unwrap();
+        s.remove(a.id).unwrap();
+        assert!(matches!(s.get(a.id), Err(CoreError::NotFound(_))));
+        assert!(matches!(
+            s.update(a.id, |_| {}),
+            Err(CoreError::NotFound(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_file_is_private_and_written_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, s) = list();
+        s.add("A", "https://a.example/").unwrap();
+        let p = d.path().join(FILE);
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // No temp file is left beside it.
+        let names: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec![FILE.to_string()]);
+    }
+
+    #[test]
+    fn a_broken_file_is_a_parse_error_not_an_empty_list() {
+        let (d, s) = list();
+        std::fs::write(d.path().join(FILE), "server = 3").unwrap();
+        assert!(matches!(s.list(), Err(CoreError::Parse(_))));
+        // And it is not overwritten by an add.
+        assert!(s.add("A", "https://a.example/").is_err());
+        assert_eq!(
+            std::fs::read_to_string(d.path().join(FILE)).unwrap(),
+            "server = 3"
+        );
+    }
+}

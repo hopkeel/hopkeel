@@ -44,6 +44,9 @@ pub struct Paths {
     pub ssh_dir: PathBuf,
     /// Private temp copies of files being edited in a local app; never inside `root`.
     pub edit: PathBuf,
+    /// The remote desktop sign-in window's data, `<server id>/<idp host>/` (M3b-R2); under
+    /// the cache directory, wiped unless the server stays signed in.
+    pub guac_signin: PathBuf,
 }
 
 pub struct Unlocked {
@@ -457,6 +460,8 @@ pub trait Emitter: Send + Sync {
     fn nearby(&self, _e: &crate::commands::nearby::NearbyEvent) {}
     /// A sync round applied another device's change to this person's recovery key.
     fn recovery_changed(&self, _e: &crate::commands::vaults::RecoveryChangedEvent) {}
+    /// A remote desktop server's sign-in changed (M3b). Never carries a token.
+    fn guac(&self, _e: &crate::commands::guac::GuacEvent) {}
     /// The emitter beneath a per-attempt wrapper, for work that outlives the attempt (a host's
     /// auto-started tunnels): its prompts must not carry the tab's attempt id. `None`: use this one.
     fn untagged(&self) -> Option<Arc<dyn Emitter>> {
@@ -511,6 +516,8 @@ pub struct AppState {
     pub pairings: crate::commands::devices::Pairings,
     /// The running nearby session and the join request kept for it (M3-R21); lock drops them.
     pub nearby: crate::commands::nearby::Nearby,
+    /// Remote desktop sign-ins and tunnels (M3b), memory only.
+    pub guac: crate::commands::guac::Guac,
     /// The latest `hopkeel://` link, parsed, waiting for the UI (behind unlock).
     pub links: crate::commands::links::Links,
     /// Host badges per vault (unverified changes waiting); lock drops them.
@@ -571,6 +578,7 @@ impl AppState {
                 known_hosts: None,
                 ssh_dir,
                 edit: root.with_extension("edit"),
+                guac_signin: root.with_extension("guac-signin"),
             },
             inner: Mutex::new(None),
             pool: Mutex::new(Arc::new(ConnectionPool::new())),
@@ -596,6 +604,7 @@ impl AppState {
             joins: Default::default(),
             pairings: Default::default(),
             nearby: Default::default(),
+            guac: Default::default(),
             links: Default::default(),
             badges: Default::default(),
             outbox_counts: Default::default(),

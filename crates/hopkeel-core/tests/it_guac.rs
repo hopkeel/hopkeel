@@ -482,3 +482,281 @@ fn saml_sign_in_ends_with_a_state_that_is_exchanged_once() {
         "{e}"
     );
 }
+
+// ---- The tunnel (G3): RDP first, then VNC and SSH ---------------------------------------------
+
+use hopkeel_core::guac::protocol;
+use hopkeel_core::guac::tunnel::{TunnelEnd, TunnelParams};
+
+/// What a test saw on a tunnel: every batch handed to the app, in order, and how it ended.
+struct Watched {
+    batches: Vec<String>,
+    end: Option<TunnelEnd>,
+}
+
+impl Watched {
+    fn all(&self) -> String {
+        self.batches.concat()
+    }
+
+    fn opcodes(&self) -> Vec<String> {
+        protocol::parse_all(&self.all())
+            .unwrap()
+            .iter()
+            .map(|i| i.opcode().to_string())
+            .collect()
+    }
+}
+
+/// Opens connection `name` as ben, answers every `sync` like a client, waits for a first
+/// frame, then runs `then` with the input side and waits for `want` in what comes back.
+fn watch_tunnel(
+    name: &str,
+    then: impl FnOnce(&tokio::sync::mpsc::Sender<String>) -> Vec<String> + Send + 'static,
+    want: impl Fn(&str) -> bool + Send + 'static,
+) -> Watched {
+    let session = password_sign_in("ben", "ben-it-password");
+    let g = server(PASSWORD);
+    let conn = by_name(&g.connections(&session).unwrap(), name).clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async move {
+        let params = TunnelParams {
+            data_source: conn.data_source.clone(),
+            connection: conn.id.clone(),
+            width: 1024,
+            height: 768,
+            dpi: 96,
+        };
+        let t = g.open_tunnel(&session, &params).await.unwrap();
+        let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+        let relay = tokio::spawn(t.run(in_rx, out_tx));
+        let mut seen = Watched {
+            batches: vec![],
+            end: None,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        let mut then = Some(then);
+        let mut after_then = String::new();
+        let mut done = false;
+        while !done {
+            let b = match tokio::time::timeout_at(deadline, out_rx.recv()).await {
+                Ok(Some(b)) => b,
+                Ok(None) => break,
+                Err(_) => panic!(
+                    "{name}: timed out; opcodes so far {:?}",
+                    seen.opcodes().iter().take(40).collect::<Vec<_>>()
+                ),
+            };
+            // Answer each frame like a client, or the desktop stops sending.
+            for i in protocol::parse_all(&b).unwrap() {
+                if i.opcode() == "sync" {
+                    let ts = i.arg(0).unwrap().to_string();
+                    let _ = in_tx.send(protocol::encode("sync", &[&ts])).await;
+                }
+            }
+            seen.batches.push(b.clone());
+            if then.is_none() {
+                after_then.push_str(&b);
+                done = want(&after_then);
+            } else if seen.all().contains("4.sync,") {
+                // The first frame is in: now the input under test.
+                for msg in (then.take().unwrap())(&in_tx) {
+                    in_tx.send(msg).await.unwrap();
+                }
+            }
+        }
+        drop(in_tx);
+        seen.end = Some(relay.await.unwrap());
+        seen
+    })
+}
+
+fn key(keysym: u32) -> Vec<String> {
+    let k = keysym.to_string();
+    vec![
+        protocol::encode("key", &[&k, "1"]),
+        protocol::encode("key", &[&k, "0"]),
+    ]
+}
+
+/// A drawing instruction and the frame it belongs to.
+fn draws_a_frame(text: &str) -> bool {
+    let ops: Vec<String> = protocol::parse_all(text)
+        .map(|v| v.iter().map(|i| i.opcode().to_string()).collect())
+        .unwrap_or_default();
+    ops.iter()
+        .any(|o| ["img", "blob", "png", "rect", "copy", "cfill", "jpeg"].contains(&o.as_str()))
+        && ops.iter().any(|o| o == "sync")
+}
+
+#[test]
+fn rdp_desktop_opens_a_tunnel_and_redraws_after_input() {
+    if !enabled() {
+        return;
+    }
+    // A key goes through, then a new display size: with display-update resizing the desktop
+    // redraws at the new size, which a key alone on an idle desktop may not do.
+    let seen = watch_tunnel(
+        "Office RDP",
+        |_| {
+            let mut v = key(0xff0d); // Return
+            v.push(protocol::encode("size", &["800", "600"]));
+            v
+        },
+        draws_a_frame,
+    );
+    let ops = seen.opcodes();
+    assert!(
+        ops.contains(&"size".to_string()),
+        "{:?}",
+        &ops[..ops.len().min(30)]
+    );
+    assert!(ops.contains(&"sync".to_string()));
+    // The tunnel's own instructions never reach the app; the web app did the handshake, so no
+    // `ready` either.
+    assert!(!ops.iter().any(|o| o.is_empty()));
+    assert!(!ops.iter().any(|o| o == "ready"));
+    assert_eq!(seen.end, Some(TunnelEnd::Closed));
+}
+
+#[test]
+fn vnc_desktop_opens_a_tunnel_and_takes_a_key() {
+    if !enabled() {
+        return;
+    }
+    // A mouse move after the key: the desktop's pointer is drawn by the server.
+    let seen = watch_tunnel(
+        "Lab VNC",
+        |_| {
+            let mut v = key(0x78); // x
+            v.push(protocol::encode("mouse", &["500", "400", "0"]));
+            v.push(protocol::encode("mouse", &["520", "420", "0"]));
+            v
+        },
+        |t| {
+            protocol::parse_all(t)
+                .map(|v| v.iter().any(|i| i.opcode() == "sync"))
+                .unwrap_or(false)
+        },
+    );
+    let ops = seen.opcodes();
+    assert!(
+        ops.contains(&"size".to_string()),
+        "{:?}",
+        &ops[..ops.len().min(30)]
+    );
+    assert!(draws_a_frame(&seen.all()));
+    assert_eq!(seen.end, Some(TunnelEnd::Closed));
+}
+
+#[test]
+fn ssh_terminal_opens_a_tunnel_and_echoes_a_key() {
+    if !enabled() {
+        return;
+    }
+    // A typed character echoes, which draws.
+    let seen = watch_tunnel("Build SSH", |_| key(0x78), draws_a_frame);
+    assert!(seen.opcodes().contains(&"sync".to_string()));
+    assert_eq!(seen.end, Some(TunnelEnd::Closed));
+}
+
+#[test]
+fn a_signed_out_token_cannot_open_a_tunnel() {
+    if !enabled() {
+        return;
+    }
+    let g = server(PASSWORD);
+    let session = password_sign_in("ben", "ben-it-password");
+    let conn = by_name(&g.connections(&session).unwrap(), "Office RDP").clone();
+    g.sign_out(&session).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let end = rt.block_on(async {
+        let params = TunnelParams {
+            data_source: conn.data_source.clone(),
+            connection: conn.id.clone(),
+            width: 1024,
+            height: 768,
+            dpi: 96,
+        };
+        match g.open_tunnel(&session, &params).await {
+            Err(e) => Err(e),
+            Ok(t) => {
+                let (_in_tx, in_rx) = tokio::sync::mpsc::channel(4);
+                let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+                let relay = tokio::spawn(t.run(in_rx, out_tx));
+                while out_rx.recv().await.is_some() {}
+                Ok(relay.await.unwrap())
+            }
+        }
+    });
+    // Either the upgrade is refused or the tunnel ends at once: both mean "sign in again".
+    match end {
+        Err(CoreError::SignInNeeded) | Ok(TunnelEnd::SignInNeeded) => {}
+        other => panic!("expected sign-in needed, got {other:?}"),
+    }
+}
+
+/// The token went over the wire (the proxy logs the tunnel URL, server side); it must appear in
+/// nothing the core hands the app: batches, endings, errors and their Debug forms.
+#[test]
+fn the_token_never_reaches_the_app() {
+    if !enabled() {
+        return;
+    }
+    let since = std::process::Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .unwrap();
+    let since = String::from_utf8(since.stdout).unwrap().trim().to_string();
+    let seen = watch_tunnel("Build SSH", |_| key(0x78), draws_a_frame);
+    let session = password_sign_in("ben", "ben-it-password");
+    let g = server(PASSWORD);
+    let bad = TunnelParams {
+        data_source: "postgresql".into(),
+        connection: "does-not-exist".into(),
+        width: 1024,
+        height: 768,
+        dpi: 96,
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut shown = vec![
+        format!("{:?}", seen.end),
+        seen.all(),
+        format!("{session:?}"),
+    ];
+    rt.block_on(async {
+        match g.open_tunnel(&session, &bad).await {
+            Err(e) => shown.push(format!("{e} {e:?}")),
+            Ok(t) => {
+                shown.push(format!("{t:?}"));
+                let (_in_tx, in_rx) = tokio::sync::mpsc::channel(4);
+                let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+                let relay = tokio::spawn(t.run(in_rx, out_tx));
+                while let Some(b) = out_rx.recv().await {
+                    shown.push(b);
+                }
+                shown.push(format!("{:?}", relay.await.unwrap()));
+            }
+        }
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let log = std::process::Command::new("docker")
+        .args(["logs", "--since", &since, "hopkeel-it-guac-tls-1"])
+        .output()
+        .unwrap();
+    let log =
+        String::from_utf8_lossy(&log.stdout).to_string() + &String::from_utf8_lossy(&log.stderr);
+    let tokens: Vec<String> = log
+        .lines()
+        .filter_map(|l| l.split("websocket-tunnel?token=").nth(1))
+        .map(|rest| rest.split(['&', ' ']).next().unwrap().to_string())
+        .filter(|t| t.len() >= 16)
+        .collect();
+    assert!(!tokens.is_empty(), "the proxy log shows no tunnel token");
+    for t in &tokens {
+        for s in &shown {
+            assert!(!s.contains(t.as_str()), "the token reached the app");
+        }
+    }
+}

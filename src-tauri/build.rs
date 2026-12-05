@@ -179,6 +179,18 @@ const COMMANDS: &[&str] = &[
     "start_nearby",
     "stop_nearby",
     "pending_deep_link",
+    "guac_servers",
+    "guac_add_server",
+    "guac_remove_server",
+    "guac_set_server_options",
+    "guac_sign_in",
+    "guac_sign_out",
+    "guac_connections",
+    "guac_open",
+    "guac_send",
+    "guac_ack",
+    "guac_resize",
+    "guac_close",
 ];
 
 fn main() {

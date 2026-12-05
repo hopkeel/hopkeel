@@ -1,0 +1,1269 @@
+//! Remote desktop through an Apache Guacamole server (M3b): the device-local server list, signing
+//! in (a form for password servers, the single sign-on window for SSO ones), and the tunnel relay.
+//!
+//! - **Token in Rust only (M3b-R1).** The auth token and the identity provider's `id_token` or
+//!   `state` never reach the webview, a log or the disk. Events and command results carry the
+//!   sign-in state and user name only.
+//! - **The sign-in window (M3b-R2, M3b-R9).** A separate window with no IPC (no capability
+//!   names its label, and its pages are remote), its own data directory, and nothing of ours
+//!   injected. Every navigation goes through [`ReturnWatch`]; the return to the server is
+//!   cancelled before it loads, so the server's page never runs, and the answer is exchanged
+//!   here. Its title names the identity provider's host.
+//! - **The tunnel (M3b-R4).** Opened in core; batches go to the tab over a raw `Channel` with
+//!   the terminal's credit flow control (`guac_ack`), so a slow tab holds the server back.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hopkeel_core::guac::servers::{ServerEntry, Servers};
+use hopkeel_core::guac::sessions::{Attempt, SignInState};
+use hopkeel_core::guac::signin::{Finish, Nav, ReturnWatch};
+use hopkeel_core::guac::tunnel::{self, TunnelEnd, TunnelParams};
+use hopkeel_core::guac::{
+    Connection, Field, FieldKind, Protocol, Server, Session, SignIn, SsoRedirect,
+};
+use hopkeel_core::model::EntityId;
+use hopkeel_core::CoreError;
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, Runtime, State};
+use tokio::sync::mpsc;
+
+use super::session::{Credit, RawBytes};
+use crate::error::{AppError, Result};
+use crate::state::{guard, parse_id, AppState, Emitter};
+
+/// The event name for [`GuacEvent`], sent to the main window only.
+pub const GUAC_EVENT: &str = "guac";
+/// A single sign-on not finished in this long is cancelled.
+pub const SIGNIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// The sign-in window's label prefix. No capability names it, so it has no IPC.
+pub const SIGNIN_LABEL: &str = "guac-signin-";
+/// Tab input waiting for the tunnel before `guac_send` waits too.
+const INPUT_QUEUE: usize = 64;
+
+/// What the app keeps for remote desktop: sign-ins and open tunnels, in memory only.
+#[derive(Default)]
+pub struct Guac {
+    sessions: hopkeel_core::guac::sessions::Sessions,
+    /// One client per server address, reused by sign-in, connection lists and tunnels.
+    clients: Mutex<HashMap<String, Arc<Server>>>,
+    tunnels: Mutex<HashMap<String, Live>>,
+    /// Tests trust the fixture CA; the app trusts what the OS trusts (M3b-R3).
+    #[cfg(test)]
+    pub(crate) test_ca: Option<String>,
+}
+
+/// An open tunnel: where tab input goes, and its unacked output.
+struct Live {
+    server: EntityId,
+    input: mpsc::Sender<String>,
+    credit: Arc<Credit>,
+}
+
+// ---- What the UI sees ----------------------------------------------------------------------
+
+/// A server's sign-in state. Holds no token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind")]
+pub enum GuacSignInState {
+    SignedOut,
+    SigningIn,
+    SignedIn {
+        username: String,
+    },
+    /// Signed in earlier, but the server no longer accepts it.
+    SignInNeeded,
+}
+
+impl From<SignInState> for GuacSignInState {
+    fn from(s: SignInState) -> Self {
+        match s {
+            SignInState::SignedOut => Self::SignedOut,
+            SignInState::SigningIn => Self::SigningIn,
+            SignInState::SignedIn { username } => Self::SignedIn { username },
+            SignInState::SignInNeeded => Self::SignInNeeded,
+        }
+    }
+}
+
+/// A server in the device-local list, with its sign-in state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct GuacServer {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub stay_signed_in: bool,
+    pub share_clipboard: bool,
+    pub state: GuacSignInState,
+}
+
+/// A server's sign-in changed (sent to the main window only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct GuacEvent {
+    pub server_id: String,
+    pub state: GuacSignInState,
+}
+
+/// A field a password server asks for. The form is the UI's (G4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct GuacField {
+    /// The name to answer with.
+    pub name: String,
+    pub kind: GuacFieldKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind")]
+pub enum GuacFieldKind {
+    Username,
+    Password,
+    /// A one-time code from an authenticator app.
+    Code,
+    /// A one-time code from a key the user hasn't added to an app yet. The key itself is not
+    /// sent here: showing it needs its own ruling (G4).
+    Enrol {
+        digits: u32,
+        period: u32,
+        issuer: Option<String>,
+    },
+}
+
+/// One answer to a [`GuacField`]. The value is wrapped in a `SecretString` on arrival.
+#[derive(Deserialize, Type)]
+pub struct GuacAnswer {
+    pub name: String,
+    pub value: String,
+}
+
+/// How a sign-in ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind")]
+pub enum GuacSignIn {
+    SignedIn {
+        username: String,
+    },
+    /// The server needs these fields (answer all of them, with those already given).
+    Needs {
+        fields: Vec<GuacField>,
+    },
+}
+
+/// A connection the signed-in user may open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct GuacConnection {
+    pub id: String,
+    pub data_source: String,
+    pub name: String,
+    /// `rdp`, `vnc`, `ssh` or the server's own name for another protocol.
+    pub protocol: String,
+    /// The connection groups above it, outermost first.
+    pub groups: Vec<String>,
+}
+
+impl From<Connection> for GuacConnection {
+    fn from(c: Connection) -> Self {
+        let protocol = match c.protocol {
+            Protocol::Rdp => "rdp".into(),
+            Protocol::Vnc => "vnc".into(),
+            Protocol::Ssh => "ssh".into(),
+            Protocol::Other(p) => p,
+        };
+        Self {
+            id: c.id,
+            data_source: c.data_source,
+            name: c.name,
+            protocol,
+            groups: c.groups,
+        }
+    }
+}
+
+/// A tunnel's end, after its last data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind")]
+pub enum GuacTunnelEvent {
+    /// The tab closed it.
+    Closed,
+    /// The desktop, the server or the network ended it; a sentence for the user.
+    Ended { message: String },
+    /// The server no longer accepts the sign-in.
+    SignInNeeded,
+}
+
+impl From<TunnelEnd> for GuacTunnelEvent {
+    fn from(e: TunnelEnd) -> Self {
+        match e {
+            TunnelEnd::Closed => Self::Closed,
+            TunnelEnd::Ended(message) => Self::Ended { message },
+            TunnelEnd::SignInNeeded => Self::SignInNeeded,
+        }
+    }
+}
+
+// ---- Errors in plain words -----------------------------------------------------------------
+
+pub(crate) fn cancelled() -> AppError {
+    AppError::new("Cancelled", "Sign-in was cancelled")
+}
+
+pub(crate) fn expired() -> AppError {
+    AppError::new("SignInExpired", "The sign-in expired. Try again.")
+}
+
+/// The single sign-on window's ending as an error, or the answer to exchange.
+fn sso_ending(f: Finish) -> std::result::Result<(String, SecretString), AppError> {
+    match f {
+        Finish::Answer { field, value } => Ok((field, value)),
+        Finish::Refused(Some(said)) => Err(AppError::new(
+            "AuthFailed",
+            format!("The identity provider refused the sign-in: {said}"),
+        )),
+        Finish::Refused(None) => Err(AppError::new(
+            "AuthFailed",
+            "The identity provider refused the sign-in.",
+        )),
+        Finish::NotAccepted => Err(AppError::new(
+            "AuthFailed",
+            "The single sign-on was not accepted.",
+        )),
+    }
+}
+
+// ---- The sign-in window --------------------------------------------------------------------
+
+/// `guac-signin-<server id>`.
+#[must_use]
+pub fn signin_label(id: EntityId) -> String {
+    format!("{SIGNIN_LABEL}{id}")
+}
+
+/// The window title: the server's name, and where the user is typing their password
+/// (M3b-R9 part 2), so a server that sends them to a look-alike host shows it.
+#[must_use]
+pub fn signin_title(server_name: &str, idp_host: &str) -> String {
+    format!("Sign in to {server_name} — at {idp_host}")
+}
+
+/// `<root>/<server id>/<idp host>`: the window's data, kept per identity provider host so
+/// "Stay signed in" never hands one host's cookies to another.
+///
+/// Errors: `InvalidInput` for a host that isn't a plain DNS name or address.
+pub fn signin_dir(root: &Path, id: EntityId, idp_host: &str) -> Result<PathBuf> {
+    let ok = !idp_host.is_empty()
+        && idp_host.len() <= 253
+        && idp_host != "."
+        && idp_host != ".."
+        && idp_host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'));
+    if !ok {
+        return Err(AppError::invalid(
+            "the single sign-on host isn't a plain host name",
+        ));
+    }
+    // ':' and brackets (an IPv6 address) are not safe in every file system.
+    let host: String = idp_host
+        .chars()
+        .map(|c| if matches!(c, '[' | ']' | ':') { '_' } else { c })
+        .collect();
+    Ok(root.join(id.to_string()).join(host))
+}
+
+/// Removes every kept sign-in folder except the hosts of servers that stay signed in.
+/// Best effort: run at startup, and after a server is removed or stops staying signed in.
+pub fn sweep(root: &Path, servers: &[ServerEntry]) {
+    let Ok(dirs) = std::fs::read_dir(root) else {
+        return;
+    };
+    for d in dirs.flatten() {
+        let keep = servers
+            .iter()
+            .any(|s| s.stay_signed_in && d.file_name().to_str() == Some(s.id.to_string().as_str()));
+        if !keep {
+            // Best effort: a folder another run still holds goes next time.
+            let _ = std::fs::remove_dir_all(d.path());
+        }
+    }
+}
+
+/// The window's navigation rule: [`ReturnWatch`] decides; a finish is handed to the waiting
+/// sign-in (the first one only) and its navigation is cancelled. Runs on the UI thread, so it
+/// only decides and hands over. Never logs the URL: it may carry the token.
+pub(crate) fn navigation_rule(
+    watch: ReturnWatch,
+    tx: mpsc::Sender<Finish>,
+) -> impl Fn(&tauri::Url) -> bool + Send + 'static {
+    let watch = Mutex::new(watch);
+    move |url| match guard(&watch).check(url) {
+        Nav::Allow => true,
+        Nav::Block => false,
+        Nav::Finish(f) => {
+            // The watch finishes once; a full channel can't happen with capacity 1.
+            let _ = tx.try_send(f);
+            false
+        }
+    }
+}
+
+/// Opens the sign-in window at the identity provider. It gets no capability (none names
+/// `guac-signin-*`), opens no new windows, downloads nothing, and keeps its data in `dir`;
+/// with "Stay signed in" off it is private browsing as well (nothing written), and `dir` is
+/// wiped on close.
+pub(crate) fn open_signin_window<R: Runtime, M: Manager<R>>(
+    m: &M,
+    entry: &ServerEntry,
+    sso: &SsoRedirect,
+    dir: PathBuf,
+    nav: impl Fn(&tauri::Url) -> bool + Send + 'static,
+) -> Result<tauri::WebviewWindow<R>> {
+    let url: tauri::Url = sso
+        .url
+        .parse()
+        .map_err(|_| AppError::new("Guac", "the single sign-on address can't be opened"))?;
+    tauri::WebviewWindowBuilder::new(m, signin_label(entry.id), tauri::WebviewUrl::External(url))
+        .title(signin_title(&entry.name, &sso.idp_host))
+        .inner_size(480.0, 680.0)
+        .min_inner_size(360.0, 480.0)
+        .center()
+        .focused(true)
+        .data_directory(dir)
+        .incognito(!entry.stay_signed_in)
+        .on_navigation(nav)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_download(|_, _| false)
+        .build()
+        .map_err(|e| AppError::new("Internal", format!("the sign-in window didn't open: {e}")))
+}
+
+// ---- AppState ------------------------------------------------------------------------------
+
+impl AppState {
+    fn guac_servers_file(&self) -> Servers {
+        Servers::in_dir(&self.paths.root)
+    }
+
+    fn guac_entry(&self, id: EntityId) -> Result<ServerEntry> {
+        Ok(self.guac_servers_file().get(id)?)
+    }
+
+    /// The client for `entry`'s address, built once.
+    fn guac_client(&self, entry: &ServerEntry) -> Result<Arc<Server>> {
+        let mut clients = guard(&self.guac.clients);
+        if let Some(c) = clients.get(&entry.url) {
+            return Ok(c.clone());
+        }
+        #[cfg(test)]
+        let s = match &self.guac.test_ca {
+            Some(ca) => Server::with_test_ca(&entry.url, ca)?,
+            None => Server::new(&entry.url)?,
+        };
+        #[cfg(not(test))]
+        let s = Server::new(&entry.url)?;
+        let s = Arc::new(s);
+        clients.insert(entry.url.clone(), s.clone());
+        Ok(s)
+    }
+
+    fn guac_emit(&self, emitter: &dyn Emitter, id: EntityId) {
+        emitter.guac(&GuacEvent {
+            server_id: id.to_string(),
+            state: self.guac.sessions.state(id).into(),
+        });
+    }
+
+    /// A REST or tunnel call said the session is gone: forget it and tell the UI.
+    fn guac_expired(&self, emitter: &dyn Emitter, id: EntityId) {
+        if self.guac.sessions.expired(id) {
+            self.guac_emit(emitter, id);
+        }
+    }
+
+    pub fn guac_list(&self) -> Result<Vec<GuacServer>> {
+        Ok(self
+            .guac_servers_file()
+            .list()?
+            .into_iter()
+            .map(|s| GuacServer {
+                id: s.id.to_string(),
+                state: self.guac.sessions.state(s.id).into(),
+                name: s.name,
+                url: s.url,
+                stay_signed_in: s.stay_signed_in,
+                share_clipboard: s.share_clipboard,
+            })
+            .collect())
+    }
+
+    pub fn guac_set_options(
+        &self,
+        id: EntityId,
+        stay_signed_in: Option<bool>,
+        share_clipboard: Option<bool>,
+    ) -> Result<()> {
+        let file = self.guac_servers_file();
+        file.update(id, |e| {
+            if let Some(v) = stay_signed_in {
+                e.stay_signed_in = v;
+            }
+            if let Some(v) = share_clipboard {
+                e.share_clipboard = v;
+            }
+        })?;
+        if stay_signed_in == Some(false) {
+            sweep(&self.paths.guac_signin, &file.list()?);
+        }
+        Ok(())
+    }
+
+    /// Closes `id`'s tunnels (their tabs get `Closed`).
+    fn guac_close_server_tunnels(&self, id: EntityId) {
+        guard(&self.guac.tunnels).retain(|_, t| t.server != id);
+    }
+
+    pub fn guac_sign_out_local(&self, id: EntityId) -> Option<Arc<Session>> {
+        self.guac_close_server_tunnels(id);
+        self.guac.sessions.sign_out(id)
+    }
+
+    pub fn guac_remove(&self, id: EntityId) -> Result<Option<(Arc<Server>, Arc<Session>)>> {
+        let file = self.guac_servers_file();
+        let entry = file.get(id).ok();
+        let session = self.guac_sign_out_local(id);
+        let out = match (entry, session) {
+            (Some(e), Some(s)) => Some((self.guac_client(&e)?, s)),
+            _ => None,
+        };
+        file.remove(id)?;
+        sweep(&self.paths.guac_signin, &file.list()?);
+        Ok(out)
+    }
+
+    /// Where `data` goes, once checked: complete, well-formed client instructions only.
+    pub fn guac_input(&self, session_id: &str, data: &str) -> Result<mpsc::Sender<String>> {
+        tunnel::check_from_app(data)?;
+        guard(&self.guac.tunnels)
+            .get(session_id)
+            .map(|t| t.input.clone())
+            .ok_or_else(|| AppError::not_found("remote desktop session"))
+    }
+
+    pub fn guac_ack(&self, session_id: &str, bytes: u32) -> Result<()> {
+        guard(&self.guac.tunnels)
+            .get(session_id)
+            .ok_or_else(|| AppError::not_found("remote desktop session"))?
+            .credit
+            .ack(bytes as usize);
+        Ok(())
+    }
+
+    /// Drops the tunnel's input; the relay then tells the server and closes. Unknown ids are
+    /// ignored (the tunnel may have ended on its own).
+    pub fn guac_close(&self, session_id: &str) {
+        guard(&self.guac.tunnels).remove(session_id);
+    }
+}
+
+/// A connection's size and density as the tunnel takes them.
+fn display(width: u32, height: u32, dpi: u32) -> Result<(u32, u32, u32)> {
+    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) {
+        return Err(AppError::invalid(
+            "a remote desktop display is 1 to 16384 pixels each way",
+        ));
+    }
+    if !(24..=1200).contains(&dpi) {
+        return Err(AppError::invalid(
+            "a remote desktop display density is 24 to 1200",
+        ));
+    }
+    Ok((width, height, dpi))
+}
+
+fn check_answers(answers: Vec<GuacAnswer>) -> Result<Vec<(String, SecretString)>> {
+    if answers.len() > 8 {
+        return Err(AppError::invalid("at most 8 sign-in answers"));
+    }
+    answers
+        .into_iter()
+        .map(|a| {
+            let name_ok = !a.name.is_empty()
+                && a.name.len() <= 64
+                && a.name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            let value = SecretString::from(a.value);
+            if !name_ok {
+                return Err(AppError::invalid("a sign-in answer has a bad field name"));
+            }
+            if secrecy::ExposeSecret::expose_secret(&value).len() > 1024 {
+                return Err(AppError::invalid("a sign-in answer is at most 1024 bytes"));
+            }
+            Ok((a.name, value))
+        })
+        .collect()
+}
+
+fn field(f: Field) -> Option<GuacField> {
+    let kind = match f.kind {
+        FieldKind::Username => GuacFieldKind::Username,
+        FieldKind::Password => GuacFieldKind::Password,
+        FieldKind::Code => GuacFieldKind::Code,
+        FieldKind::Enrol(e) => GuacFieldKind::Enrol {
+            digits: e.digits,
+            period: e.period,
+            issuer: e.issuer.clone(),
+        },
+        FieldKind::Redirect(_) => return None,
+    };
+    Some(GuacField { name: f.name, kind })
+}
+
+async fn on_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> hopkeel_core::Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::new("Internal", e.to_string()))?
+        .map_err(Into::into)
+}
+
+/// Signs in to server `id`: one round with `answers` (none to start), then either signed in,
+/// more fields for the UI's form, or the single sign-on window.
+pub(crate) async fn sign_in<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &Arc<AppState>,
+    emitter: &dyn Emitter,
+    id: EntityId,
+    answers: Vec<(String, SecretString)>,
+) -> Result<GuacSignIn> {
+    let entry = crate::state::blocking(state, move |s| s.guac_entry(id)).await?;
+    if let Some(w) = app.get_webview_window(&signin_label(id)) {
+        let _ = w.set_focus();
+        return Err(AppError::new(
+            "SignInOpen",
+            "The sign-in window is already open",
+        ));
+    }
+    let server = state.guac_client(&entry)?;
+    let attempt = state.guac.sessions.begin(id)?;
+    state.guac_emit(emitter, id);
+    let r = sign_in_round(app, state, &entry, server, answers).await;
+    match r {
+        Ok(Round::Done(session)) => {
+            let username = session.username.clone();
+            let won = state.guac.sessions.finish(attempt, session);
+            state.guac_emit(emitter, id);
+            if !won {
+                return Err(cancelled());
+            }
+            Ok(GuacSignIn::SignedIn { username })
+        }
+        Ok(Round::Needs(fields)) => {
+            abandon(state, emitter, attempt, id);
+            Ok(GuacSignIn::Needs { fields })
+        }
+        Err(e) => {
+            abandon(state, emitter, attempt, id);
+            Err(e)
+        }
+    }
+}
+
+fn abandon(state: &AppState, emitter: &dyn Emitter, a: Attempt, id: EntityId) {
+    state.guac.sessions.abandon(a);
+    state.guac_emit(emitter, id);
+}
+
+enum Round {
+    Done(Session),
+    Needs(Vec<GuacField>),
+}
+
+async fn sign_in_round<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &Arc<AppState>,
+    entry: &ServerEntry,
+    server: Arc<Server>,
+    answers: Vec<(String, SecretString)>,
+) -> Result<Round> {
+    let s = server.clone();
+    let first = on_blocking(move || {
+        let refs: Vec<(&str, &SecretString)> =
+            answers.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        s.sign_in(&refs)
+    })
+    .await?;
+    match first {
+        SignIn::Done(session) => Ok(Round::Done(session)),
+        SignIn::Needs(fields) => Ok(Round::Needs(fields.into_iter().filter_map(field).collect())),
+        SignIn::Redirect { field, sso } => {
+            let (field, value) =
+                single_sign_on(app, &state.paths.guac_signin, entry, &server, &field, &sso).await?;
+            let s = server.clone();
+            let session = on_blocking(move || match field.as_str() {
+                "id_token" => s.exchange_id_token(&value),
+                _ => s.exchange_state(&value),
+            })
+            .await
+            .map_err(|e| {
+                // The identity provider sent the user back with an answer the server refused:
+                // its nonce or state expired, or was already used.
+                if e.kind == "AuthFailed" {
+                    expired()
+                } else {
+                    e
+                }
+            })?;
+            Ok(Round::Done(session))
+        }
+    }
+}
+
+/// Runs the sign-in window to its end: the answer to exchange, or why there is none.
+async fn single_sign_on<R: Runtime>(
+    app: &AppHandle<R>,
+    root: &Path,
+    entry: &ServerEntry,
+    server: &Server,
+    field: &str,
+    sso: &SsoRedirect,
+) -> Result<(String, SecretString)> {
+    let watch = ReturnWatch::new(field, sso, server.url())?;
+    let dir = signin_dir(root, entry.id, &sso.idp_host)?;
+    let (tx, mut rx) = mpsc::channel::<Finish>(1);
+    let window = open_signin_window(app, entry, sso, dir, navigation_rule(watch, tx))?;
+    let (gone_tx, mut gone_rx) = mpsc::channel::<()>(1);
+    window.on_window_event(move |e| {
+        if matches!(e, tauri::WindowEvent::Destroyed) {
+            // The receiver may have gone already: nothing to tell.
+            let _ = gone_tx.try_send(());
+        }
+    });
+    let ending = wait_ending(&mut rx, &mut gone_rx, SIGNIN_TIMEOUT).await;
+    // Success, failure, time-out or the user's close: the window goes either way.
+    let _ = window.destroy();
+    let _ = tokio::time::timeout(Duration::from_secs(3), gone_rx.recv()).await;
+    if !entry.stay_signed_in {
+        // Best effort; the startup sweep catches what this misses.
+        let _ = std::fs::remove_dir_all(root.join(entry.id.to_string()));
+    }
+    match ending {
+        Some(f) => sso_ending(f),
+        None => Err(cancelled()),
+    }
+}
+
+/// Waits for the window's ending: its finish, or `None` when the user closed it or `limit`
+/// passed (both read "Sign-in was cancelled").
+async fn wait_ending(
+    finish: &mut mpsc::Receiver<Finish>,
+    gone: &mut mpsc::Receiver<()>,
+    limit: Duration,
+) -> Option<Finish> {
+    tokio::select! {
+        f = finish.recv() => f,
+        _ = gone.recv() => None,
+        () = tokio::time::sleep(limit) => None,
+    }
+}
+
+/// Opens a tunnel to a connection; returns the session id. Batches go to `on_data`, then
+/// exactly one `GuacTunnelEvent`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a command's arguments are its IPC signature"
+)]
+pub(crate) async fn open(
+    state: &Arc<AppState>,
+    emitter: Arc<dyn Emitter>,
+    id: EntityId,
+    data_source: String,
+    connection_id: String,
+    (width, height, dpi): (u32, u32, u32),
+    on_data: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
+    on_event: Arc<dyn Fn(GuacTunnelEvent) + Send + Sync>,
+) -> Result<String> {
+    let entry = crate::state::blocking(state, move |s| s.guac_entry(id)).await?;
+    let session = state.guac.sessions.session(id)?;
+    let server = state.guac_client(&entry)?;
+    let params = TunnelParams {
+        data_source,
+        connection: connection_id,
+        width,
+        height,
+        dpi,
+    };
+    let t = match server.open_tunnel(&session, &params).await {
+        Ok(t) => t,
+        Err(CoreError::SignInNeeded) => {
+            state.guac_expired(emitter.as_ref(), id);
+            return Err(CoreError::SignInNeeded.into());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    drop(session);
+    let session_id = EntityId::new().to_string();
+    let (in_tx, in_rx) = mpsc::channel(INPUT_QUEUE);
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(tunnel::QUEUE);
+    let credit = Arc::new(Credit::new());
+    guard(&state.guac.tunnels).insert(
+        session_id.clone(),
+        Live {
+            server: id,
+            input: in_tx,
+            credit: credit.clone(),
+        },
+    );
+    let forward = async move {
+        loop {
+            credit.below_high_water().await;
+            let Some(batch) = out_rx.recv().await else {
+                break;
+            };
+            credit.sent(batch.len());
+            on_data(batch.into_bytes());
+        }
+    };
+    let state = state.clone();
+    let sid = session_id.clone();
+    tauri::async_runtime::spawn(async move {
+        // Both end together: the relay's end closes the batch queue, which ends the forwarder
+        // after the last batch, so the end event always follows the data.
+        let (end, ()) = tokio::join!(t.run(in_rx, out_tx), forward);
+        guard(&state.guac.tunnels).remove(&sid);
+        if end == TunnelEnd::SignInNeeded {
+            state.guac_expired(emitter.as_ref(), id);
+        }
+        on_event(end.into());
+    });
+    Ok(session_id)
+}
+
+// ---- Commands ------------------------------------------------------------------------------
+
+/// The device-local server list, each with its sign-in state.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_servers(state: State<'_, Arc<AppState>>) -> Result<Vec<GuacServer>> {
+    crate::state::blocking(state.inner(), AppState::guac_list).await
+}
+
+/// Adds a server (an `https://` address with no user name or password).
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_add_server(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    url: String,
+) -> Result<GuacServer> {
+    crate::state::blocking(state.inner(), move |s| {
+        let e = s.guac_servers_file().add(&name, &url)?;
+        Ok(GuacServer {
+            id: e.id.to_string(),
+            name: e.name,
+            url: e.url,
+            stay_signed_in: e.stay_signed_in,
+            share_clipboard: e.share_clipboard,
+            state: GuacSignInState::SignedOut,
+        })
+    })
+    .await
+}
+
+/// Removes a server: signs out (here and, best effort, on the server), closes its tunnels and
+/// wipes its sign-in window data.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_remove_server(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    server_id: String,
+) -> Result<()> {
+    let id = parse_id(&server_id)?;
+    let st = state.inner().clone();
+    let out = crate::state::blocking(&st, move |s| s.guac_remove(id)).await?;
+    if let Some((server, session)) = out {
+        // Best effort: the server forgets the session on its own when it expires.
+        let _ = on_blocking(move || server.sign_out(&session)).await;
+    }
+    st.guac_emit(&super::session::AppEmitter(app), id);
+    Ok(())
+}
+
+/// Changes a server's choices; a `null` leaves one as it is. Turning "Stay signed in" off
+/// wipes the kept identity provider cookies.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_set_server_options(
+    state: State<'_, Arc<AppState>>,
+    server_id: String,
+    stay_signed_in: Option<bool>,
+    share_clipboard: Option<bool>,
+) -> Result<()> {
+    let id = parse_id(&server_id)?;
+    crate::state::blocking(state.inner(), move |s| {
+        s.guac_set_options(id, stay_signed_in, share_clipboard)
+    })
+    .await
+}
+
+/// Signs in to a server. With no answers: a password server answers `Needs` with its fields; a
+/// single sign-on server opens the sign-in window and answers once it is done. Errors in plain
+/// words: `Cancelled` (closed or timed out), `AuthFailed` (refused), `SignInExpired`.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_sign_in(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    server_id: String,
+    answers: Vec<GuacAnswer>,
+) -> Result<GuacSignIn> {
+    let id = parse_id(&server_id)?;
+    let answers = check_answers(answers)?;
+    let emitter = super::session::AppEmitter(app.clone());
+    sign_in(&app, state.inner(), &emitter, id, answers).await
+}
+
+/// Signs out of a server, here and on the server; its tunnels close.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_sign_out(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    server_id: String,
+) -> Result<()> {
+    let id = parse_id(&server_id)?;
+    let st = state.inner().clone();
+    let entry = crate::state::blocking(&st, move |s| s.guac_entry(id)).await?;
+    let session = st.guac_sign_out_local(id);
+    st.guac_emit(&super::session::AppEmitter(app), id);
+    if let Some(session) = session {
+        let server = st.guac_client(&entry)?;
+        on_blocking(move || server.sign_out(&session)).await?;
+    }
+    Ok(())
+}
+
+/// The connections the signed-in user may open on a server.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_connections(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    server_id: String,
+) -> Result<Vec<GuacConnection>> {
+    let id = parse_id(&server_id)?;
+    let st = state.inner().clone();
+    let entry = crate::state::blocking(&st, move |s| s.guac_entry(id)).await?;
+    let session = st.guac.sessions.session(id)?;
+    let server = st.guac_client(&entry)?;
+    match on_blocking(move || server.connections(&session)).await {
+        Err(e) if e.kind == "SignInNeeded" => {
+            st.guac_expired(&super::session::AppEmitter(app), id);
+            Err(e)
+        }
+        r => Ok(r?.into_iter().map(Into::into).collect()),
+    }
+}
+
+/// Opens a remote desktop session: instruction batches arrive on `on_data` (UTF-8 text in an
+/// `ArrayBuffer`; ack each with `guac_ack`), then one `GuacTunnelEvent` on `on_event`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a command's arguments are its IPC signature"
+)]
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_open(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    server_id: String,
+    data_source: String,
+    connection_id: String,
+    width: u32,
+    height: u32,
+    dpi: u32,
+    on_data: Channel<RawBytes>,
+    on_event: Channel<GuacTunnelEvent>,
+) -> Result<String> {
+    let id = parse_id(&server_id)?;
+    let size = display(width, height, dpi)?;
+    open(
+        state.inner(),
+        Arc::new(super::session::AppEmitter(app)),
+        id,
+        data_source,
+        connection_id,
+        size,
+        Arc::new(move |b| {
+            let _ = on_data.send(RawBytes(b));
+        }),
+        Arc::new(move |e| {
+            let _ = on_event.send(e);
+        }),
+    )
+    .await
+}
+
+/// Sends instructions from the tab: complete, well-formed client instructions only, at most
+/// 256 KiB. Waits while the tunnel's input queue is full.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_send(
+    state: State<'_, Arc<AppState>>,
+    session_id: String,
+    data: String,
+) -> Result<()> {
+    let input = state.guac_input(&session_id, &data)?;
+    input
+        .send(data)
+        .await
+        .map_err(|_| AppError::not_found("remote desktop session"))
+}
+
+/// Acknowledges `bytes` of batch data the tab has handled.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_ack(
+    state: State<'_, Arc<AppState>>,
+    session_id: String,
+    bytes: u32,
+) -> Result<()> {
+    state.guac_ack(&session_id, bytes)
+}
+
+/// Tells the desktop the tab's new display size.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_resize(
+    state: State<'_, Arc<AppState>>,
+    session_id: String,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    let (w, h, _) = display(width, height, 96)?;
+    let msg = hopkeel_core::guac::protocol::encode("size", &[&w.to_string(), &h.to_string()]);
+    let input = state.guac_input(&session_id, &msg)?;
+    input
+        .send(msg)
+        .await
+        .map_err(|_| AppError::not_found("remote desktop session"))
+}
+
+/// Closes a remote desktop session; its tab then gets `Closed`.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_close(state: State<'_, Arc<AppState>>, session_id: String) -> Result<()> {
+    state.guac_close(&session_id);
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "guac_it.rs"]
+mod guac_it;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hopkeel_core::guac::signin::ReturnWatch;
+
+    fn entry(stay: bool) -> ServerEntry {
+        ServerEntry {
+            id: EntityId::new(),
+            name: "Work desktops".into(),
+            url: "https://desktops.example/".into(),
+            stay_signed_in: stay,
+            share_clipboard: false,
+        }
+    }
+
+    fn sso() -> SsoRedirect {
+        SsoRedirect {
+            url: "https://login.idp.example/authorize?nonce=n&redirect_uri=https%3A%2F%2Fdesktops.example%2F".into(),
+            idp_host: "login.idp.example".into(),
+            return_to: Some("https://desktops.example/".into()),
+        }
+    }
+
+    // ---- No IPC in the sign-in window ------------------------------------------------------
+
+    /// A command named like one of the app's own, so the real ACL applies to it.
+    #[tauri::command]
+    fn app_status() -> &'static str {
+        "ok"
+    }
+
+    fn invoke(
+        w: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+        cmd: &str,
+        url: &str,
+    ) -> std::result::Result<(), String> {
+        tauri::test::get_ipc_response(
+            w,
+            tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: url.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn the_sign_in_window_has_no_ipc() {
+        // The app's real capabilities (generate_context reads them), on the mock runtime.
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![app_status])
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let main = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let e = entry(false);
+        let w = open_signin_window(&app, &e, &sso(), d.path().join("w"), |_| true).unwrap();
+        assert_eq!(w.label(), format!("guac-signin-{}", e.id));
+
+        // Control: the same call from the main window's own origin is allowed, so a refusal
+        // below is the ACL's doing and not a broken test.
+        let local = main.url().unwrap().to_string();
+        invoke(&main, "app_status", &local).expect("the main window may call app commands");
+
+        // From the identity provider's page, and even if the window were on the app's origin:
+        // the app's commands and the core and plugin ones are all refused.
+        for url in ["https://login.idp.example/authorize", &local] {
+            for cmd in [
+                "app_status",
+                "plugin:event|listen",
+                "plugin:event|emit",
+                "plugin:window|close",
+                "plugin:webview|create_webview_window",
+                "plugin:notification|notify",
+                "plugin:dialog|open",
+                "plugin:opener|open_url",
+            ] {
+                let e = invoke(&w, cmd, url).expect_err(cmd);
+                assert!(
+                    e.contains("not allowed") || e.contains("denied"),
+                    "{cmd} from {url}: {e}"
+                );
+            }
+        }
+    }
+
+    // ---- The window's navigation rule --------------------------------------------------------
+
+    #[test]
+    fn the_navigation_rule_hands_over_the_first_finish_only() {
+        let watch = ReturnWatch::new("id_token", &sso(), "https://desktops.example/").unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let rule = navigation_rule(watch, tx);
+        let u = |s: &str| -> tauri::Url { s.parse().unwrap() };
+        assert!(rule(&u("https://login.idp.example/authorize")));
+        assert!(!rule(&u("http://login.idp.example/")));
+        // The return is cancelled (false) and handed over.
+        assert!(!rule(&u("https://desktops.example/#id_token=tok-1")));
+        assert!(!rule(&u("https://desktops.example/#id_token=tok-2")));
+        let Ok(Finish::Answer { field, value }) = rx.try_recv() else {
+            panic!("expected the answer")
+        };
+        assert_eq!(field, "id_token");
+        assert_eq!(secrecy::ExposeSecret::expose_secret(&value), "tok-1");
+        assert!(rx.try_recv().is_err(), "only the first return");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_window_ends_on_its_finish_on_close_or_after_five_minutes() {
+        let finish = || Finish::Answer {
+            field: "id_token".into(),
+            value: SecretString::from("t".to_string()),
+        };
+        // A finish.
+        let (ftx, mut frx) = mpsc::channel(1);
+        let (_gtx, mut grx) = mpsc::channel::<()>(1);
+        ftx.try_send(finish()).unwrap();
+        assert!(matches!(
+            wait_ending(&mut frx, &mut grx, SIGNIN_TIMEOUT).await,
+            Some(Finish::Answer { .. })
+        ));
+        // The user closes the window.
+        let (_ftx, mut frx) = mpsc::channel::<Finish>(1);
+        let (gtx, mut grx) = mpsc::channel(1);
+        gtx.try_send(()).unwrap();
+        assert!(wait_ending(&mut frx, &mut grx, SIGNIN_TIMEOUT)
+            .await
+            .is_none());
+        // Nothing for five minutes: not a moment before.
+        let (_ftx, mut frx) = mpsc::channel::<Finish>(1);
+        let (_gtx, mut grx) = mpsc::channel::<()>(1);
+        let started = tokio::time::Instant::now();
+        assert!(wait_ending(&mut frx, &mut grx, SIGNIN_TIMEOUT)
+            .await
+            .is_none());
+        assert_eq!(started.elapsed(), Duration::from_secs(300));
+    }
+
+    #[test]
+    fn endings_read_in_plain_words() {
+        let e = sso_ending(Finish::Refused(Some("AADSTS50105: not assigned".into()))).unwrap_err();
+        assert_eq!(e.kind, "AuthFailed");
+        assert_eq!(
+            e.message,
+            "The identity provider refused the sign-in: AADSTS50105: not assigned"
+        );
+        let e = sso_ending(Finish::Refused(None)).unwrap_err();
+        assert_eq!(e.message, "The identity provider refused the sign-in.");
+        let e = sso_ending(Finish::NotAccepted).unwrap_err();
+        assert_eq!(e.message, "The single sign-on was not accepted.");
+        assert_eq!(cancelled().message, "Sign-in was cancelled");
+        assert_eq!(expired().message, "The sign-in expired. Try again.");
+    }
+
+    // ---- The window's data -------------------------------------------------------------------
+
+    #[test]
+    fn the_window_data_is_kept_per_server_and_identity_provider_host() {
+        let root = Path::new("/r");
+        let id = EntityId::new();
+        assert_eq!(
+            signin_dir(root, id, "login.idp.example").unwrap(),
+            root.join(id.to_string()).join("login.idp.example")
+        );
+        assert_eq!(
+            signin_dir(root, id, "[::1]").unwrap(),
+            root.join(id.to_string()).join("___1_")
+        );
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "x y",
+            "é.example",
+            &"a".repeat(254),
+        ] {
+            assert!(signin_dir(root, id, bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            signin_title("Work desktops", "login.idp.example"),
+            "Sign in to Work desktops — at login.idp.example"
+        );
+    }
+
+    #[test]
+    fn the_sweep_keeps_only_servers_that_stay_signed_in() {
+        let d = tempfile::tempdir().unwrap();
+        let (keep, drop_, gone) = (entry(true), entry(false), EntityId::new());
+        for id in [keep.id, drop_.id, gone] {
+            std::fs::create_dir_all(d.path().join(id.to_string()).join("h")).unwrap();
+        }
+        sweep(d.path(), &[keep.clone(), drop_.clone()]);
+        assert!(d.path().join(keep.id.to_string()).exists());
+        assert!(!d.path().join(drop_.id.to_string()).exists());
+        assert!(!d.path().join(gone.to_string()).exists());
+    }
+
+    #[test]
+    fn turning_stay_signed_in_off_wipes_the_kept_cookies() {
+        let (d, mut s) = crate::state::test_support::state();
+        s.paths.guac_signin = d.path().join("guac-signin");
+        let e = s
+            .guac_servers_file()
+            .add("A", "https://a.example/")
+            .unwrap();
+        s.guac_set_options(e.id, Some(true), None).unwrap();
+        let kept = s.paths.guac_signin.join(e.id.to_string()).join("idp");
+        std::fs::create_dir_all(&kept).unwrap();
+        s.guac_set_options(e.id, None, Some(true)).unwrap();
+        assert!(kept.exists(), "only turning it off wipes");
+        s.guac_set_options(e.id, Some(false), None).unwrap();
+        assert!(!kept.exists());
+        let listed = &s.guac_list().unwrap()[0];
+        assert!(!listed.stay_signed_in && listed.share_clipboard);
+        assert_eq!(listed.state, GuacSignInState::SignedOut);
+    }
+
+    // ---- Arguments ---------------------------------------------------------------------------
+
+    #[test]
+    fn answers_and_sizes_are_checked() {
+        let a = |n: &str, v: &str| GuacAnswer {
+            name: n.into(),
+            value: v.into(),
+        };
+        assert!(check_answers(vec![a("username", "ana"), a("guac-totp", "123456")]).is_ok());
+        assert!(check_answers(vec![a("", "x")]).is_err());
+        assert!(check_answers(vec![a("user name", "x")]).is_err());
+        assert!(check_answers(vec![a("p", &"x".repeat(1025))]).is_err());
+        assert!(check_answers((0..9).map(|i| a(&format!("f{i}"), "x")).collect()).is_err());
+        assert!(display(1280, 800, 96).is_ok());
+        for (w, h, dpi) in [
+            (0, 800, 96),
+            (1280, 0, 96),
+            (20000, 800, 96),
+            (1280, 800, 0),
+        ] {
+            assert!(display(w, h, dpi).is_err(), "{w}x{h}@{dpi}");
+        }
+    }
+
+    #[test]
+    fn tunnel_calls_check_their_session_and_input() {
+        let (_d, s) = crate::state::test_support::state();
+        let e = s.guac_input("nope", "3.key,5.65307,1.1;").unwrap_err();
+        assert_eq!(e.kind, "NotFound");
+        let e = s.guac_input("nope", "0.,4.ping,1.1;").unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert_eq!(s.guac_ack("nope", 1).unwrap_err().kind, "NotFound");
+        s.guac_close("nope");
+    }
+
+    // ---- What crosses to the webview ---------------------------------------------------------
+
+    #[test]
+    fn an_enrolment_field_never_carries_the_key() {
+        // Built through the core's own parser path is private; mirror what `field` keeps.
+        let f = GuacField {
+            name: "guac-totp".into(),
+            kind: GuacFieldKind::Enrol {
+                digits: 6,
+                period: 30,
+                issuer: Some("x".into()),
+            },
+        };
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"name":"guac-totp","kind":{"kind":"Enrol","digits":6,"period":30,"issuer":"x"}})
+        );
+    }
+
+    #[test]
+    fn states_and_endings_serialise_without_secrets() {
+        let v = serde_json::to_value(GuacEvent {
+            server_id: "S".into(),
+            state: SignInState::SignedIn {
+                username: "ana".into(),
+            }
+            .into(),
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"server_id":"S","state":{"kind":"SignedIn","username":"ana"}})
+        );
+        let v = serde_json::to_value(GuacTunnelEvent::from(TunnelEnd::Ended("x".into()))).unwrap();
+        assert_eq!(v, serde_json::json!({"kind":"Ended","message":"x"}));
+        let v = serde_json::to_value(GuacTunnelEvent::from(TunnelEnd::SignInNeeded)).unwrap();
+        assert_eq!(v, serde_json::json!({"kind":"SignInNeeded"}));
+    }
+}
