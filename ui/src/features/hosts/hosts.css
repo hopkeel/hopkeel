@@ -482,12 +482,20 @@ textarea {
 .flyover-foot {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
   padding: 12px 20px;
   border-top: 1px solid var(--line);
 }
 .flyover-foot .btn {
   white-space: nowrap;
+}
+/* Why the action is greyed (BlockedHint): takes the free space before Cancel, right-aligned beside the buttons, and
+   wraps rather than squeezing them. */
+.flyover-foot .hint {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
 }
 /* 380–60% wide: the folder editor's inheritance aside goes below its form. */
 .flyover .editor-split {

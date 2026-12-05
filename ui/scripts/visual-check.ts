@@ -206,6 +206,8 @@ const SCENES: [string, number, number, string?][] = [
     "link-nohost",
     "share-keys",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  // Owner screenshot 2026-12-05: Join team vault empty, the flyover at 467 px in a 1198×1391 window.
+  ["join-empty", 1198, 1391],
   // Task 15u (M3Devices A, B; M3Pairing both sides; M3Recovery 1–8): Settings › Devices, its menu, Revoke… and its
   // result, Rename…, Regenerate… and the show-once key; Add device found, wrong, expired and added; Pair this device's
   // code, reverse check, done and expired; recovery's question and confirm (online, offline); the recovered team

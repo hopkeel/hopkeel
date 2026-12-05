@@ -7,17 +7,10 @@
   color: var(--text-dim);
   font-size: 12.5px;
 }
+/* Fill, border, padding and font come from the flyover's field rule (hosts.css), as every other flyover input. */
 .j-text {
   box-sizing: border-box;
   width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--input-bg);
-  color: var(--text);
-  font-size: 12.5px;
-  line-height: 18px;
-  resize: vertical;
   overflow-wrap: anywhere;
 }
 .j-valid {

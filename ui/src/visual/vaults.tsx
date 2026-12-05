@@ -1,7 +1,7 @@
 // Task 10b: harness scenes for the team-vault screens (M3AddVault, M3NewTeamVault, M3VaultHome, M3VaultSettings,
 // M3RemoveVault, and the Hosts nav with a team section), checked by scripts/visual-check.ts. The mocked backend is
 // in ipc.ts (VS); each scene drives the real UI to the board's state and calls `ready`.
-import { requestEditor } from "../state/ui";
+import { requestEditor, setActive, useUi } from "../state/ui";
 import { openVault, showVault, type VaultSection } from "../features/vaults/store";
 import { useHosts } from "../state/hosts";
 
@@ -16,7 +16,7 @@ import { useNotices } from "../features/notify/store";
 import { ACTIVITY_LINK } from "./reviewIpc";
 import { onReencrypt } from "../features/vaults/members/reencrypt";
 import type { JoinEvent, ReencryptEvent } from "../bindings";
-import { useUi } from "../state/ui";
+import { KEYCHAIN } from "../app/Tabs";
 import { onJoin } from "../features/vaults/join/JoinHost";
 import { openJoin } from "../features/vaults/join/JoinVault";
 import { VISUAL_INVITE_TEXT } from "./ipc";
@@ -352,6 +352,14 @@ function joinScene(scene: string): Scene {
       if (scene === "join-waiting" || scene === "join-declined") {
         openJoin({ vaultId: "t1" });
         return when(".flyover .j-steps", () => settled(ready));
+      }
+      // Owner screenshot 2026-12-05: the empty flyover at 467 px in a 1198×1391 window (footer hint, even edges, one
+      // fill). The Keychain behind it: Hosts' own table squeezes at this width, an app-wide layout, not the flyover's.
+      if (scene === "join-empty") {
+        setActive(KEYCHAIN);
+        useUi.setState({ flyoverWidth: 467 });
+        openJoin();
+        return when(".flyover .j-text", () => settled(ready));
       }
       openJoin({ text: VISUAL_INVITE_TEXT });
       when(".flyover .j-valid", () =>
