@@ -17,27 +17,28 @@ export function SnippetsTab() {
   const sel = snippets.find((s) => s.id === selId) ?? null;
   // The open editor's unsaved name ("uptime", "the new snippet"), or null while it has no changes.
   const [dirty, setDirty] = useState<string | null>(null);
-  // "Edit snippet…" from elsewhere (a change in the Sync center, Activity): select it as the request arrives (each
-  // request is a new object), then the request is done. Unsaved changes to another snippet ask first, with the host
-  // editor's own words (review I1); `pending` is the snippet waiting on that answer.
+  // Every switch away from the open snippet (a row, New snippet, a row's Edit… or Delete…, "Edit snippet…" from
+  // elsewhere) goes through `go`: unsaved changes ask first, with the host editor's own words (review I1). `pending`
+  // is the switch waiting on that answer: which snippet (null: a new one), and whether to ask to delete it.
+  type Switch = { id: string | null; del: boolean };
+  const [pending, setPending] = useState<Switch | null>(null);
+  const apply = (to: Switch) => {
+    setSelId(to.id);
+    setAsking(to.del);
+  };
+  const go = (to: Switch) => (dirty !== null && to.id !== selId ? setPending(to) : apply(to));
+  // "Edit snippet…" from elsewhere (a change in the Sync center, Activity): handled as the request arrives (each
+  // request is a new object), then the request is done.
   const asked = useUi((s) => (s.itemFocus?.kind === "snippet" ? s.itemFocus : null));
   const [took, setTook] = useState<typeof asked>(null);
-  const [pending, setPending] = useState<string | null>(null);
   if (asked && asked !== took) {
     setTook(asked);
-    if (dirty !== null && asked.id !== selId) setPending(asked.id);
-    else {
-      setSelId(asked.id);
-      setAsking(false);
-    }
+    go({ id: asked.id, del: false });
   }
   useEffect(() => {
     if (asked) useUi.setState({ itemFocus: null });
   }, [asked]);
-  const pick = (id: string | null) => {
-    setSelId(id);
-    setAsking(false);
-  };
+  const pick = (id: string | null) => go({ id, del: false });
   // A snippet row's context menu: what its click and its editor offer (A-09).
   const menu = useItemMenu();
   const items = (id: string): MenuItem[] => [
@@ -47,10 +48,7 @@ export function SnippetsTab() {
       label: "Delete…",
       danger: true,
       sep: true,
-      onClick: () => {
-        setSelId(id);
-        setAsking(true);
-      },
+      onClick: () => go({ id, del: true }),
     },
   ];
   return (
@@ -87,7 +85,8 @@ export function SnippetsTab() {
         <SnippetEditor
           key={sel?.id ?? "new"}
           snippet={sel}
-          onDone={pick}
+          // After a save or delete there is nothing left unsaved: no ask.
+          onDone={(id) => apply({ id, del: false })}
           asking={asking}
           setAsking={setAsking}
           onDirty={setDirty}
@@ -101,11 +100,13 @@ export function SnippetsTab() {
           cancel="Keep editing"
           onConfirm={async () => {
             setDirty(null);
-            pick(pending);
+            apply(pending);
             setPending(null);
             return null;
           }}
           onClose={() => setPending(null)}
+          // Back into the editor either way (what opened the confirm may be a closed menu or another tab).
+          finalFocus={() => document.querySelector<HTMLElement>(".keychain form.editor input") ?? true}
         />
       )}
     </div>
