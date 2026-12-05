@@ -975,15 +975,6 @@ textarea {
   color: var(--danger);
   vertical-align: -2px;
 }
-/* An unverified change waits for review (M3Signing): the amber shield beside the name, its tooltip on hover/focus. */
-.ibtn.ht-unv,
-.ibtn.ht-unv:hover:not(:disabled) {
-  width: 20px;
-  height: 20px;
-  margin-left: 6px;
-  color: var(--warning);
-  vertical-align: -4px;
-}
 
 /* Copy to… / Move to… (owner R3, board OwnerCopyMove): fill and spacing, no outlines. */
 .cm-mode {

@@ -30,10 +30,7 @@ const vault: VaultSummaryDto = {
   attention: null,
   joining: null,
   ready_to_send: 0,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
 };
 const id = (s: string) => s + "0".repeat(40 - s.length);
 const group = (short: string, text: string, over: Partial<ActivityGroupDto> = {}): ActivityGroupDto => ({

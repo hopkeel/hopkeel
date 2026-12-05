@@ -6,24 +6,14 @@ import { osName } from "../features/os/osGlyph";
 import { useFocused } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
 import { duration, finishedLine, percentWords, taskFace, useTasks } from "../features/session/finished";
-import { Icon } from "./icons";
 import { HostPen, IdentityLine, staysWithCard, useHopHost } from "./RouteEdit";
 import type { ChainProgressDto } from "../bindings";
-import {
-  hopStatus,
-  hopText,
-  isDirect,
-  routeLine,
-  unverifiedLine,
-  useChainHops,
-  useProgramTitle,
-  useUnverified,
-} from "./tabInfo";
+import { hopStatus, hopText, isDirect, routeLine, useChainHops, useProgramTitle } from "./tabInfo";
 
 /** Where a leave or blur went (the card stays when it went between the tab and its card). */
 export type Leave = { readonly relatedTarget: EventTarget | null };
 
-/** Hover/focus card for a session tab: status line, the OS once detected, the unverified-change line (M3Signing), then (multi-hop only) hop line and one row per hop, from the session's progress, then the identity line. A split tab shows its focused pane's.
+/** Hover/focus card for a session tab: status line, the OS once detected, then (multi-hop only) hop line and one row per hop, from the session's progress, then the identity line. A split tab shows its focused pane's.
  * A saved host's names carry a pencil (owner, 2026-12-05): the card stays while the pointer or focus is in it
  * (`onLeave` decides), and Esc in it goes back to the tab. */
 export function RouteCard({
@@ -49,7 +39,6 @@ export function RouteCard({
   const cached = useHostOs(s?.hostId);
   const localOs = useLocalInfo((x) => x.info?.os ?? null);
   const program = useProgramTitle(sessionId);
-  const unverified = useUnverified(s?.hostId);
   const running = useTasks((st) => !!(st.tasks[sessionId]?.run || st.tasks[sessionId]?.progress));
   const ref = useRef<HTMLDivElement>(null);
   // Inside the window: a card that would run past the bottom moves up (measured after each render: its lines change).
@@ -88,12 +77,6 @@ export function RouteCard({
       </span>
       {os && <span className="route-os">{osName(os)}</span>}
       {program && !running && <span className="route-run">Running: {program}</span>}
-      {unverified > 0 && (
-        <span className="route-unv">
-          <Icon name="shieldAlert" />
-          {unverifiedLine(unverified)}
-        </span>
-      )}
       {route.length > 0 && (
         <span className="route-line" aria-hidden="true">
           {route.map((p, i) => (

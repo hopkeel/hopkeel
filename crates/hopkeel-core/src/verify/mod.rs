@@ -13,13 +13,12 @@ use sha2::Digest;
 use crate::change::{extract, Kind, Signed};
 use crate::merge::{merge3, Merged};
 use crate::model::EntityId;
-use crate::policy::{creator_of, may_write, Device, Member, Policy, Role, Tree};
+use crate::policy::{may_write, Device, Member, Policy, Role, Tree};
 use crate::store::{ChangeId, VaultStore};
-use crate::vault::paths::{
-    HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR, KNOWN_HOSTS_DIR, SECRETS_DIR, TUNNELS_DIR,
-};
+use crate::vault::paths::{HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR, KNOWN_HOSTS_DIR, TUNNELS_DIR};
 use crate::Result;
 
+pub(crate) use trust::advance_marked;
 pub use trust::{
     accept, accept_all, accept_one, accept_up_to, advance, endorse_refusal, first_use, Advance,
     FirstUse, SignedBy, TeamView, TrustState,
@@ -94,8 +93,6 @@ pub(crate) struct Judge<'a> {
     vault: Option<EntityId>,
     /// Every policy handed in stays alive here, so its address is a stable cache key.
     held: RefCell<Vec<Rc<Policy>>>,
-    /// (policy address, before change, secret) → its creator.
-    creators: RefCell<HashMap<(usize, ChangeId, EntityId), Option<EntityId>>>,
     /// (a, b) → the policy if a were merged with b.
     merged: RefCell<HashMap<(ChangeId, ChangeId), Rc<Policy>>>,
     /// Change → every device age key a members file listed up to it (review M4).
@@ -170,7 +167,6 @@ impl<'a> Judge<'a> {
             store,
             vault,
             held: RefCell::default(),
-            creators: RefCell::default(),
             merged: RefCell::default(),
             ages: RefCell::default(),
         }
@@ -212,24 +208,16 @@ impl<'a> Judge<'a> {
         Ok((m, d))
     }
 
-    /// The secret's creator, judged at `before` (never at the change being verified).
-    fn creator(
-        &self,
-        p: &Rc<Policy>,
-        before: Option<&ChangeId>,
-        secret: EntityId,
-    ) -> Option<EntityId> {
-        let at = before?;
-        let key = (Rc::as_ptr(p) as usize, at.clone(), secret);
-        if let Some(c) = self.creators.borrow().get(&key) {
-            return *c;
-        }
-        // A creator that cannot be established (unreadable manifest, store error) is none:
-        // the secret then stays admins-only, which fails closed.
-        let path = format!("{SECRETS_DIR}/{secret}.age");
-        let c = creator_of(p, self.store, at, &path).ok().flatten();
-        self.creators.borrow_mut().insert(key, c);
-        c
+    /// The name of the member of `p` whose listed device signed change `id` (signature checked).
+    pub(crate) fn member_signer(
+        store: &dyn VaultStore,
+        p: &Policy,
+        id: &ChangeId,
+    ) -> Result<Option<String>> {
+        let Some(Ok(s)) = extract(&store.message(id)?) else {
+            return Ok(None);
+        };
+        Ok(Judge::signer(p, &s).ok().map(|(m, _)| m.name.clone()))
     }
 
     /// Whether a members file listed device age key `age` in the history up to `before`.
@@ -270,10 +258,9 @@ impl<'a> Judge<'a> {
             store: self.store,
             at: Some(after),
         };
-        let creator = |secret: EntityId| Ok(self.creator(p, before, secret));
         let retired = |age: &str| self.retired(before, age);
         for path in paths {
-            if !may_write(p, member, device, path, &b, &a, &creator, &retired)? {
+            if !may_write(p, member, device, path, &b, &a, &retired)? {
                 let admin = p.member(member.id).is_some_and(|m| m.role == Role::Admin);
                 return Ok(Err(if is_policy_path(path) && !admin {
                     Reason::PolicyByNonAdmin
@@ -324,8 +311,20 @@ impl<'a> Judge<'a> {
         };
         let m = &signed.manifest;
         let parents = store.parents(id)?;
+        // A mismatch no member signed (judged under a trusted parent's policy) is an unsigned
+        // change, whichever check fires first; a member's mismatch keeps its own reason (N1).
+        let mismatch = |r: Reason| -> Result<Verdict> {
+            let mut why = r.clone();
+            for p in parents.iter().filter(|p| trusted(p)) {
+                match Self::signer(&*policy_at(p)?, &signed) {
+                    Ok(_) => return Ok(Verdict::Unverified(r)),
+                    Err(e) => why = e,
+                }
+            }
+            Ok(Verdict::Unverified(why))
+        };
         if !m.parents.iter().eq(parents.iter().map(|p| &p.0)) {
-            return Ok(Verdict::Unverified(Reason::ParentsMismatch));
+            return mismatch(Reason::ParentsMismatch);
         }
         let shape_ok = m.format == 1
             && self.vault.is_none_or(|v| v == m.vault)
@@ -337,7 +336,7 @@ impl<'a> Judge<'a> {
             }
             && Self::listed(&signed).is_some();
         if !shape_ok {
-            return Ok(Verdict::Unverified(Reason::ManifestMismatch));
+            return mismatch(Reason::ManifestMismatch);
         }
         let ok = Verdict::Verified {
             person: m.person,

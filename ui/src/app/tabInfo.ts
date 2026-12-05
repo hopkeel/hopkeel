@@ -46,14 +46,6 @@ export const chainHops = (host: Pick<HostSummary, "chain_labels"> | null | undef
 export const useChainHops = (hostId: string | null | undefined) =>
   useHosts((h) => chainHops(hostId ? h.hosts.find((x) => x.id === hostId) : undefined));
 
-/** How many unverified changes waiting for review touch a saved host (board M3Signing); 0 when none or unknown. */
-export const useUnverified = (hostId: string | null | undefined) =>
-  useHosts((h) => (hostId ? (h.hosts.find((x) => x.id === hostId)?.unverified_waiting ?? 0) : 0));
-
-/** The route card's line for them: "Using the trusted version · 1 unverified change waiting". */
-export const unverifiedLine = (n: number) =>
-  `Using the trusted version · ${n} unverified change${n === 1 ? "" : "s"} waiting`;
-
 /** One hop (or none known): a direct connection, which never shows a hop line (owner, 2026-11-18). */
 export const isDirect = (s: Pick<Session, "progress">, hops: number) => Math.max(hops, s.progress.length) <= 1;
 

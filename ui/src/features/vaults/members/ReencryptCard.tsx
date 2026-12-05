@@ -119,7 +119,7 @@ export function ReencryptView({ ev }: Readonly<{ ev: ReencryptEvent }>) {
         <button
           type="button"
           className="btn btn-sm"
-          onClick={() => openDeepLink({ vault: { id: ev.vault_id, section: "changes" } })}
+          onClick={() => openDeepLink({ vault: { id: ev.vault_id, section: "activity" } })}
         >
           Show log
         </button>

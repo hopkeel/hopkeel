@@ -104,6 +104,19 @@ impl SyncProvider for Local {
     }
 }
 
+/// Why nothing in a team vault is accepted or endorsed (owner, 2026-11-23).
+pub const NO_REVIEW: &str =
+    "A team vault has nothing to review: a change from outside the vault is refused.";
+
+/// Refused (`Forbidden`, [`NO_REVIEW`]) for a team vault: members' changes apply on their own and
+/// anything else is refused, never accepted or endorsed. Personal vaults keep their review.
+pub fn review_allowed(v: &Vault) -> Result<()> {
+    if v.is_team() {
+        return Err(CoreError::Forbidden(NO_REVIEW.into()));
+    }
+    Ok(())
+}
+
 /// Accept `u` on this device only and apply what that makes trusted (the trusted head moves; the
 /// local branch follows, merging this device's own changes). Nothing is committed for the accept
 /// itself and nothing is pushed. The caller saves `trust`.
@@ -114,6 +127,7 @@ pub fn accept_change(
     signer: &dyn Signer,
     conflicts_dir: &Path,
 ) -> Result<SyncOutcome> {
+    review_allowed(v)?;
     known(v.repo_mut()?, u)?;
     if let Some((_, path)) = too_large(v, trust)? {
         return Err(CoreError::Forbidden(format!(
@@ -173,6 +187,7 @@ pub fn endorse_check(
     u: &ChangeId,
     signer: &dyn Signer,
 ) -> Result<Option<Reason>> {
+    review_allowed(v)?;
     if v.read_only() {
         return Ok(Some(Reason::UnknownDevice));
     }

@@ -47,14 +47,6 @@ pub struct HostSummary {
     pub totp: bool,
     /// Resolved startup snippet (the host's, else the nearest folder's); run after the shell's first output.
     pub startup_snippet: Option<String>,
-    /// An unverified change waiting for review touches this host: the badge's tooltip text
-    /// (board M3Signing). Never a secret value; names a member only as the team's verifier does.
-    pub unverified_change: Option<String>,
-    /// How many waiting changes touch it (the route card's "1 unverified change waiting").
-    pub unverified_waiting: u32,
-    /// The host holds a sealed value of its own (one-time-code key, proxy password, sealed
-    /// variable): deleting it removes one, which the admin-only rule keeps from members.
-    pub holds_secrets: bool,
 }
 
 /// What an ssh_config export wrote; counts are `u32` (TypeScript `number`).
@@ -922,13 +914,11 @@ impl AppState {
     }
 
     pub fn list_hosts(&self) -> Result<Vec<HostSummary>> {
-        let waiting = self.waiting();
         self.with(|u| {
             Ok(u.vaults
                 .iter()
                 .flat_map(|o| o.vault.hosts().map(move |(f, h)| (&o.vault, f, h)))
                 .map(|(v, f, h)| {
-                    let badge = waiting.get(&v.id()).and_then(|b| b.get(&h.id.to_string()));
                     let mut jumps = vec![];
                     chain(v, h.id, &mut jumps);
                     // An unresolvable host (dangling ref) lists without login details.
@@ -967,9 +957,6 @@ impl AppState {
                         terminal,
                         totp,
                         startup_snippet,
-                        unverified_waiting: badge.map_or(0, |b| b.waiting),
-                        unverified_change: badge.map(|b| b.text.clone()),
-                        holds_secrets: !h.secret_ids().is_empty(),
                     }
                 })
                 .collect())

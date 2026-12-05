@@ -5,7 +5,7 @@ import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
-import { deleteBlock, useAdminOnlyProbes, useHosts } from "../../state/hosts";
+import { useHosts } from "../../state/hosts";
 import { browseFiles } from "../files/register";
 import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
@@ -15,7 +15,6 @@ import { useShallow } from "zustand/shallow";
 import { runningByHost, useTunnels } from "../tunnels/store";
 import { openRunDialog } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
-import { InfoTip } from "../../app/InfoTip";
 import { useConflicts } from "../vaults/conflicts/store";
 import { CUT_DESC, clipItems, clipKey, type HostClipboard } from "./clipboard";
 import { FolderRow, type SubFolders } from "./FolderRow";
@@ -71,7 +70,6 @@ export function guardExternalDrops(doc: Document) {
 }
 
 /** The badge's name and its tooltip's heading. */
-export const UNVERIFIED = "Unverified change waiting";
 
 export const route = (h: HostSummary) => [...h.chain_labels, h.hostname].join(" › ");
 
@@ -79,7 +77,6 @@ const NONE: ReadonlySet<string> = new Set();
 
 export function HostTable(p: Props) {
   const { hosts, view, connected, connecting = NONE, onSelectionChange } = p;
-  const vaults = useHosts((s) => s.vaults);
   const osCache = useOsCache((s) => s.entries);
   const running = useTunnels(useShallow((s) => runningByHost(s.rows)));
   const byVault = useConflicts((s) => s.byVault);
@@ -210,11 +207,6 @@ export function HostTable(p: Props) {
   const selected = [...sel];
   /** What a row's action covers: the whole selection when the row is in it, else the row alone. */
   const picked = (id: string) => (sel.has(id) ? selected : [id]);
-  // The admin-only rule, judged by core for what the open menu would delete (re-review N3).
-  const menuHost = menu.openFor ? hosts.find((x) => x.id === menu.openFor) : undefined;
-  const delWhy =
-    useAdminOnlyProbes(menuHost?.vault_id, menuHost ? [{ type: "DeleteHosts", ids: picked(menuHost.id) }] : [])[0] ??
-    null;
   // The row is the grid's tab stop when focused there, or when there is no host row to hold it.
   const local = {
     tabIndex: preTab(first),
@@ -242,7 +234,7 @@ export function HostTable(p: Props) {
   const rowProps = (h: HostSummary, i: number) => ({
     role: "row",
     ref: keep("rows", i),
-    "aria-label": `${h.label}, ${route(h)}${conflicted.has(h.id) ? ", conflict waits" : ""}${h.unverified_change ? `, ${UNVERIFIED.toLowerCase()}` : ""}${p.movingTo?.(h) ? `, moving to ${p.movingTo(h)}` : ""}`,
+    "aria-label": `${h.label}, ${route(h)}${conflicted.has(h.id) ? ", conflict waits" : ""}${p.movingTo?.(h) ? `, moving to ${p.movingTo(h)}` : ""}`,
     "data-host": h.id,
     "aria-selected": sel.has(h.id),
     // The rail's host when nothing is checked: drawn like a selected row.
@@ -299,13 +291,6 @@ export function HostTable(p: Props) {
         <Icon name="warn" />
       </span>
     ) : null;
-  // An unverified change waits for review (board M3Signing): the shield, its tooltip on hover and focus.
-  const unverified = (h: HostSummary) =>
-    h.unverified_change ? (
-      <InfoTip label={UNVERIFIED} icon="shieldAlert" className="ht-unv" stopClick>
-        {h.unverified_change}
-      </InfoTip>
-    ) : null;
   const tunnels = (h: HostSummary) => {
     const n = running[h.id];
     return n ? (
@@ -355,13 +340,6 @@ export function HostTable(p: Props) {
         keys: "Delete",
         danger: true,
         sep: true,
-        disabled:
-          deleteBlock(
-            vaults,
-            hosts.filter((x) => picked(h.id).includes(x.id)),
-          ) ??
-          (menu.openFor === h.id ? delWhy : null) ??
-          undefined,
         onClick: () => p.onDelete(picked(h.id)),
       },
     ];
@@ -432,7 +410,6 @@ export function HostTable(p: Props) {
                     </span>
                     {moving(h)}
                     {conflict(h)}
-                    {unverified(h)}
                     {tunnels(h)}
                   </span>
                 </td>
@@ -457,7 +434,6 @@ export function HostTable(p: Props) {
                   {h.label}
                   {moving(h)}
                   {conflict(h)}
-                  {unverified(h)}
                   {tunnels(h)}
                 </span>
                 {actions(h)}

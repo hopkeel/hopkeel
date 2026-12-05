@@ -10,21 +10,18 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use hopkeel_core::invite::{self, Invite, InviteCode, InviteGrant, InviteText, Match};
+use hopkeel_core::invite::{self, Invite, InviteCode, InviteText, Match};
 use hopkeel_core::keybundle::KeyBundle;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Role;
 use hopkeel_core::store as history;
 use hopkeel_core::sync::{self as engine, SyncProvider};
-use hopkeel_core::vault::access_area;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
 
-use super::members::{
-    bundle_devices, my_bundle, rules_of, AccessRuleDto, BundleDeviceDto, ReencryptPlanDto,
-};
+use super::members::{bundle_devices, my_bundle, BundleDeviceDto, ReencryptPlanDto};
 use super::session::AppEmitter;
 use super::vaults::{AddVaultForm, AuthDto, VaultSummaryDto};
 use crate::error::{AppError, Result};
@@ -212,7 +209,6 @@ pub struct JoinRequestDto {
 pub struct InviteDto {
     pub id: String,
     pub vault_id: String,
-    pub rules: Vec<AccessRuleDto>,
     pub created: u32,
     pub expires: u32,
     pub state: InviteState,
@@ -263,15 +259,6 @@ fn request_dto(name: &str, b: &KeyBundle) -> JoinRequestDto {
         devices: bundle_devices(b),
         recovery: b.recovery_fingerprint(),
     }
-}
-
-fn rules_dto(g: &[InviteGrant]) -> Vec<AccessRuleDto> {
-    g.iter()
-        .map(|g| AccessRuleDto {
-            area: g.area.clone(),
-            level: g.level.into(),
-        })
-        .collect()
 }
 
 /// After a sync round of `o`. For a joiner waiting on approval: a member now is Approved; a
@@ -538,22 +525,10 @@ impl AppState {
         }
     }
 
-    /// A new invite to team vault `vault_id` with folder access `rules` (as a member). Only an
-    /// admin (checked in the core). The code and text come back once and are never stored.
-    pub fn create_invite(
-        &self,
-        vault_id: &str,
-        rules: &[AccessRuleDto],
-    ) -> Result<InviteCreatedDto> {
+    /// A new invite to team vault `vault_id` (the joiner becomes a member). Only an admin
+    /// (checked in the core). The code and text come back once and are never stored.
+    pub fn create_invite(&self, vault_id: &str) -> Result<InviteCreatedDto> {
         let id = parse_id(vault_id)?;
-        let mut grants = vec![];
-        for (area, level) in rules_of(rules) {
-            let area = access_area(&area)?;
-            if grants.iter().any(|g: &InviteGrant| g.area == area) {
-                return Err(AppError::invalid(format!("{area} has two rules")));
-            }
-            grants.push(InviteGrant { area, level });
-        }
         let entry = Registry::load(&self.paths.registry)?
             .get(id)
             .cloned()
@@ -587,7 +562,7 @@ impl AppState {
                 })
         })?;
         let code = InviteCode::generate();
-        let inv = Invite::new(id, &code, grants, now())?;
+        let inv = Invite::new(id, &code, now())?;
         let out = InviteCreatedDto {
             id: inv.id.to_string(),
             code: code.shown().expose_secret().to_owned(),
@@ -621,7 +596,6 @@ impl AppState {
             .map(|i| InviteDto {
                 id: i.id.to_string(),
                 vault_id: i.vault.to_string(),
-                rules: rules_dto(&i.grants),
                 created: secs(i.created),
                 expires: secs(i.expires),
                 state: if i.used {
@@ -726,15 +700,11 @@ impl AppState {
             inv.joiner = Some(chosen.1.person);
             Ok((inv.clone(), true))
         });
-        let inv = match reserved {
-            Ok(inv) => inv,
-            Err(e) => {
-                self.joins.put_back(held);
-                return Err(e);
-            }
-        };
-        let rules = rules_dto(&inv.grants);
-        match self.add_person_bundle(emitter.clone(), vault, &chosen.1, Role::Member, &rules) {
+        if let Err(e) = reserved {
+            self.joins.put_back(held);
+            return Err(e);
+        }
+        match self.add_person_bundle(emitter.clone(), vault, &chosen.1, Role::Member) {
             Ok(plan) => {
                 // The invite's other requests are no longer offered.
                 for (n, h) in held.iter().filter(|(n, _)| *n != name) {
@@ -874,9 +844,8 @@ impl AppState {
 pub async fn create_invite(
     state: State<'_, Arc<AppState>>,
     vault_id: String,
-    rules: Vec<AccessRuleDto>,
 ) -> Result<InviteCreatedDto> {
-    blocking(state.inner(), move |s| s.create_invite(&vault_id, &rules)).await
+    blocking(state.inner(), move |s| s.create_invite(&vault_id)).await
 }
 
 #[tauri::command]
@@ -953,7 +922,6 @@ pub async fn join_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::members::LevelDto;
     use crate::commands::prompt::PromptRequest;
     use crate::commands::vaults::tests::{app, bare, emitter, form};
     use crate::commands::vaults::JoinStatus;
@@ -1060,7 +1028,7 @@ mod tests {
             .await
             .unwrap();
         let id = parse_id(&v.id).unwrap();
-        let made = a.create_invite(&v.id, &[]).unwrap();
+        let made = a.create_invite(&v.id).unwrap();
         let admin_fp = fp_of(&a);
         let mut joiners = vec![];
         for _ in 0..n {
@@ -1121,8 +1089,8 @@ mod tests {
             .await
             .unwrap();
         let id = parse_id(&v.id).unwrap();
-        let made = a.create_invite(&v.id, &[]).unwrap();
-        let other = a.create_invite(&v.id, &[]).unwrap();
+        let made = a.create_invite(&v.id).unwrap();
+        let other = a.create_invite(&v.id).unwrap();
         let (_db, b) = app().await;
         b.join_vault(
             emitter(),
@@ -1203,11 +1171,7 @@ mod tests {
             .await
             .unwrap();
         let id = parse_id(&v.id).unwrap();
-        let rules = [AccessRuleDto {
-            area: "prod".into(),
-            level: LevelDto::Viewer,
-        }];
-        let made = a.create_invite(&v.id, &rules).unwrap();
+        let made = a.create_invite(&v.id).unwrap();
         assert_eq!((made.code.len(), &made.code[5..6]), (11, "-"));
         assert!(made.text.starts_with("hopkeel://join?v=1&url="));
         assert!(made.text.ends_with(&made.code.replace('-', "")));
@@ -1225,7 +1189,6 @@ mod tests {
         }
         let listed = a.list_invites(&v.id).unwrap();
         assert_eq!((listed.len(), listed[0].state), (1, InviteState::Pending));
-        assert_eq!(listed[0].rules[0].area, "prod/");
         assert!(listed[0].requests.is_empty());
         let admin_fp = fp_of(&a);
         assert!(made.text.contains(
@@ -1320,7 +1283,7 @@ mod tests {
         let ben = b.with(|u| Ok(u.keys.person())).unwrap();
         let members = a.list_members(&v.id).unwrap().members;
         let m = members.iter().find(|m| m.id == ben.to_string()).unwrap();
-        assert_eq!(m.rules[0].area, "prod/");
+        assert_eq!(m.role, crate::commands::vaults::VaultRole::Member);
         // The round pushes the approval; the request stays until the approval is the trusted
         // head (the next round), then goes.
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
@@ -1335,11 +1298,11 @@ mod tests {
         assert_eq!(mine.joining, None);
         assert_eq!(brec.count(|e| matches!(e, JoinEvent::Approved { .. })), 1);
         // Revoke removes an invite; a member can't make one.
-        let other = a.create_invite(&v.id, &[]).unwrap();
+        let other = a.create_invite(&v.id).unwrap();
         a.revoke_invite(&other.id).unwrap();
         assert_eq!(a.list_invites(&v.id).unwrap().len(), 1);
         assert_eq!(a.revoke_invite(&other.id).unwrap_err().kind, "NotFound");
-        let Err(e) = b.create_invite(&v.id, &[]) else {
+        let Err(e) = b.create_invite(&v.id) else {
             panic!("a member made an invite");
         };
         assert!(
@@ -1579,7 +1542,7 @@ mod tests {
         // (Revoke itself dropped the card: the UI made that change.)
         assert!(w.a.list_invites(&w.vid).unwrap().is_empty());
         // More than 64 refs: the read fails, told once.
-        let _ = w.a.create_invite(&w.vid, &[]).unwrap();
+        let _ = w.a.create_invite(&w.vid).unwrap();
         for i in 0..65 {
             git(
                 &w.url,
@@ -1615,7 +1578,7 @@ mod tests {
             .unwrap()
             .clone();
         let bundle = b.with(|u| my_bundle(u)).unwrap();
-        w.a.add_person_bundle(emitter(), w.id, &bundle, Role::Member, &[])
+        w.a.add_person_bundle(emitter(), w.id, &bundle, Role::Member)
             .unwrap();
         let e = approve(&w.a, &w.vid, &w.inv, &rb).unwrap_err();
         assert_eq!(e.kind, "Conflict", "{e:?}");
@@ -1672,7 +1635,7 @@ mod tests {
         );
         // Committed and pushed: now it goes.
         let bundle = b.with(|u| my_bundle(u)).unwrap();
-        w.a.add_person_bundle(emitter(), w.id, &bundle, Role::Member, &[])
+        w.a.add_person_bundle(emitter(), w.id, &bundle, Role::Member)
             .unwrap();
         round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
         round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();

@@ -8,15 +8,13 @@ import {
   errText,
   mutate,
   personalVaultId,
-  secretBlock,
   useCreateTarget,
   useCreateVault,
   useHosts,
   useInView,
-  useSecretBlock,
 } from "../../state/hosts";
 import { useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
-import { BlockedHint, Confirm, Modal, SavedIn, isKeyType, pickFile } from "./common";
+import { Confirm, Modal, SavedIn, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
@@ -38,12 +36,7 @@ function age(created: string, now = Date.now()) {
 type KeyDialog = "rotate" | "install" | "pass" | "delete";
 
 /** A key's actions, for the detail's ⋯ menu and the key row's context menu alike; a greyed item says why (P88). */
-function keyItems(
-  k: KeySummary,
-  usedBy: readonly string[],
-  open: (d: KeyDialog) => void,
-  secretWhy: string | null,
-): MenuItem[] {
+function keyItems(k: KeySummary, usedBy: readonly string[], open: (d: KeyDialog) => void): MenuItem[] {
   const inUse =
     usedBy.length === 1
       ? `Can't delete while identity ${usedBy[0]} uses it.`
@@ -52,11 +45,10 @@ function keyItems(
     {
       id: "rotate",
       label: "Rotate…",
-      disabled:
-        secretWhy ?? (k.hosts === 0 ? "No host signs in with this key, so there is nothing to rotate." : undefined),
+      disabled: k.hosts === 0 ? "No host signs in with this key, so there is nothing to rotate." : undefined,
       onClick: () => open("rotate"),
     },
-    { id: "pass", label: "Change passphrase…", disabled: secretWhy ?? undefined, onClick: () => open("pass") },
+    { id: "pass", label: "Change passphrase…", onClick: () => open("pass") },
     // One identity signs in with it: its editor is one click away (owner, 2026-12-05).
     ...identityEditItem(k.used_by.length === 1 ? k.used_by[0] : undefined),
     {
@@ -64,7 +56,7 @@ function keyItems(
       label: "Delete…",
       danger: true,
       sep: true,
-      disabled: secretWhy ?? (usedBy.length ? inUse : undefined),
+      disabled: usedBy.length ? inUse : undefined,
       onClick: () => open("delete"),
     },
   ];
@@ -75,11 +67,8 @@ export function KeysPanel() {
   const inView = useInView();
   const keys = useHosts((s) => s.keys).filter(inView);
   const identities = useHosts((s) => s.identities);
-  const vaults = useHosts((s) => s.vaults);
-  const { id: target, block: createBlock } = useCreateVault();
-  // Keys are secrets: a member is held back by the admin-only rule (owner R2 I2).
-  const secretWhy = useSecretBlock(target);
-  const block = createBlock ?? secretWhy;
+  const { block: createBlock } = useCreateVault();
+  const block = createBlock;
   const [selId, setSelId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"generate" | "import" | null>(null);
   const [report, setReport] = useState<ImportReportDto | null>(null);
@@ -149,7 +138,6 @@ export function KeysPanel() {
         >
           Import file
         </button>
-        {!createBlock && <BlockedHint reason={secretWhy} />}
       </div>
       {err && (
         <p role="alert" className="err">
@@ -220,7 +208,7 @@ export function KeysPanel() {
         <ItemMenu
           m={menu}
           id={menuKey.id}
-          items={keyItems(menuKey, usedBy(menuKey), opener(menuKey.id), secretBlock(vaults, menuKey.vault_id))}
+          items={keyItems(menuKey, usedBy(menuKey), opener(menuKey.id))}
           menuLabel={`Actions for key ${menuKey.label}`}
         />
       )}
@@ -261,7 +249,6 @@ function KeyDetail({ k, usedBy, onDialog }: { k: KeySummary; usedBy: string[]; o
   const [note, setNote] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const menu = useItemMenu();
-  const secretWhy = useSecretBlock(k.vault_id);
   const a = age(k.created);
   useEffect(() => {
     commands.publicKey(k.id).then(setPub, (e) => setErr(errText(e)));
@@ -287,7 +274,7 @@ function KeyDetail({ k, usedBy, onDialog }: { k: KeySummary; usedBy: string[]; o
           <InlineRename name={k.label} kind="key" onSave={(next) => mutate(() => commands.renameKey(k.id, next))} />
         </h3>
         {/* The detail header's ⋯ (A-08 More actions): the same list as the key row's context menu. */}
-        <ItemMenu m={menu} items={keyItems(k, usedBy, onDialog, secretWhy)} label={`More actions for key ${k.label}`} />
+        <ItemMenu m={menu} items={keyItems(k, usedBy, onDialog)} label={`More actions for key ${k.label}`} />
       </div>
       <p className="dim">
         {k.key_type} · created {k.created}

@@ -64,9 +64,6 @@ const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "host
   vault_id: "v",
   totp: false,
   startup_snippet: null,
-  unverified_change: null,
-  unverified_waiting: 0,
-  holds_secrets: false,
   username: null,
   identity: null,
   auth: null,
@@ -207,9 +204,6 @@ const TOTP_RESULTS: Record<string, unknown> = {
     jump: null,
     env: {},
     startup_snippet: null,
-    unverified_change: null,
-    unverified_waiting: 0,
-    holds_secrets: false,
     tags: ["postgres", "eu-west", "prod"],
     terminal: null,
   },
@@ -512,9 +506,6 @@ const M2_RESULTS: Record<string, unknown> = {
     jump: null,
     env: null,
     startup_snippet: null,
-    unverified_change: null,
-    unverified_waiting: 0,
-    holds_secrets: false,
     terminal: null,
   },
   list_tunnels: TUNNELS.map((t) => ({
@@ -575,6 +566,7 @@ const VS =
   SCENE.startsWith("link-") ||
   SCENE === "share-keys" ||
   SCENE === "hosts-team" ||
+  SCENE.startsWith("simple-") ||
   SCENE.startsWith("owner-") ||
   REVIEW ||
   SUMMARY ||
@@ -616,9 +608,6 @@ const SYNC_FOR: Record<string, string> = {
 };
 /** Task 18 (M3Conflicts): the Resolve conflict flyover over Hosts, whole host and conflicts only. */
 const CONFLICT = SCENE.startsWith("sync-conflict-");
-// Owner R2 (OwnerVaultFocus): what waits to be sent (now the Sync center), the admin-only rule, the credential-helper sign-in.
-const R2 = SCENE.startsWith("owner-r2-");
-const R2_RULE = R2 && (SCENE.endsWith("-member") || SCENE === "owner-r2-settings");
 // Owner R3 (OwnerCopyMove): copy and move between vaults; the team vault gets a view-only staging/.
 const R3 = SCENE.startsWith("owner-r3-");
 /** What a move of Personal's prod/ into Platform team › prod would bring (the preview and the move alike). */
@@ -655,11 +644,17 @@ const TEAM = {
         ? "declined"
         : null,
   ready_to_send: SCENE === "owner-r2-ready" ? 2 : SCENE === "owner-r3-d1" || SCENE === "owner-r3-d2" ? 1 : 0,
-  admin_only_secrets: R2_RULE,
   helper_sign_in: SCENE === "owner-r2-helper",
-  secret_folders: [],
-  admin_only_outdated: false,
   ...(SCENE === "recovered-team" ? RECOVERED_TEAM : {}),
+  ...(SCENE === "simple-folder-access"
+    ? {
+        read_only: true,
+        read_only_reason: {
+          type: "FolderAccess",
+          message: "This vault was made with a test build of Hopkeel that had folder access. Create it again.",
+        },
+      }
+    : {}),
 };
 const FIRST_USE = {
   vault_id: "t2",
@@ -788,10 +783,7 @@ const V_RESULTS: Record<string, unknown> = {
       read_only: false,
       attention: null,
       ready_to_send: 0,
-      admin_only_secrets: false,
       helper_sign_in: false,
-      secret_folders: [],
-      admin_only_outdated: false,
     },
     TEAM,
   ],
@@ -879,26 +871,17 @@ const FP = {
   marco: "SHA256:Pq6s Jd0w 3nLx Bv7r",
   desk: "SHA256:Lk2P 0vNa 8sGe qW5c",
 };
-const member = (
-  id: string,
-  name: string,
-  role: string,
-  devices: number,
-  fingerprint: string,
-  rules: unknown[] = [],
-) => ({
+const member = (id: string, name: string, role: string, devices: number, fingerprint: string) => ({
   id,
   name,
   role,
   you: id === "m-you",
   devices,
   fingerprint,
-  rules,
+  fingerprints: Array.from({ length: devices }, (_, i) =>
+    i === 0 ? fingerprint : `${fingerprint.slice(0, -4)}${i}x7Q`,
+  ),
 });
-const MARCO_RULES = [
-  { area: "prod/", level: "viewer" },
-  { area: "staging/", level: "editor" },
-];
 // The boards' Add person and Invite… frames show the list before Marco is in it.
 const WITH_MARCO = !["members-add", "members-invite", "members-invite-created"].includes(SCENE);
 const MARCO_BUNDLE = {
@@ -932,6 +915,8 @@ const ROT_DONE_BY_YOU = {
   changed_by_you: true,
   changed_at: Math.floor(Date.now() / 1000),
 };
+/** Board M3SimpleTeam (owner 2026-11-23): the minimal team vault's scenes. */
+const SIMPLE = SCENE.startsWith("simple-");
 const ROTATION_LISTS = SCENE.startsWith("members-rotate")
   ? [
       {
@@ -953,31 +938,36 @@ const ROTATION_LISTS = SCENE.startsWith("members-rotate")
         ],
       },
     ]
-  : [];
+  : SCENE === "simple-rotate"
+    ? [
+        {
+          removal: "r1",
+          name: "Marco",
+          device: null,
+          at: Math.floor(new Date(2026, 10, 22, 12).getTime() / 1000),
+          left: 3,
+          items: [
+            rotItem("s-key", "DigitalOcean-Generic", "SshKey", { key_id: "k-do", hosts: 4 }),
+            rotItem("s-db", "prod-db", "Password"),
+            rotItem("s-px", "bastion-eu", "ProxyPassword"),
+          ],
+        },
+      ]
+    : [];
 const M_RESULTS: Record<string, unknown> = {
   rotation_lists: ROTATION_LISTS,
   list_members: {
     members: [
       member("m-priya", "Priya", "admin", 2, FP.priya),
-      member("m-you", "You", MEMBER ? "member" : "admin", 2, FP.you, MEMBER ? MARCO_RULES : []),
-      ...(WITH_MARCO
-        ? [
-            member(
-              "m-marco",
-              "Marco",
-              "member",
-              1,
-              FP.marco,
-              SCENE === "members-edit" ? MARCO_RULES.slice(0, 1) : MARCO_RULES,
-            ),
-          ]
-        : []),
+      member("m-you", "You", MEMBER ? "member" : "admin", 2, FP.you),
+      // The rotation board's Marco has left.
+      ...(WITH_MARCO && SCENE !== "simple-rotate" ? [member("m-marco", "Marco", "member", 1, FP.marco)] : []),
+      ...(SIMPLE ? [member("m-ana", "Ana", "member", 3, "SHA256:Tq8v Nn3k 2HsW 9cLp")] : []),
     ],
     can_edit: !MEMBER,
-    access_toml: '[[grant]]\nperson = "m-marco"\narea = "prod/"\nlevel = "viewer"\n',
   },
   list_invites: SCENE.startsWith("approve-confirm")
-    ? [{ id: "i1", vault_id: "t1", rules: MARCO_RULES, created: 0, expires: 0, state: "pending", requests: [] }]
+    ? [{ id: "i1", vault_id: "t1", created: 0, expires: 0, state: "pending", requests: [] }]
     : [],
   preview_access: { secrets: SCENE.startsWith("approve-") ? 46 : 12 },
   preview_remove: {
@@ -1192,29 +1182,7 @@ mockIPC(
     }
     // Board 7: prod-db's editor at its Tunnels section.
     if (location.search.includes("s=tunnels-editor") && cmd === "get_host") return TOTP_RESULTS.get_host;
-    // The admin-only rule: a member's host editor, its stored proxy password and sealed variable greyed.
-    if (SCENE === "owner-r2-editor-member" && cmd === "get_host")
-      return {
-        ...(TOTP_RESULTS.get_host as object),
-        id: "h-team-api",
-        label: "api-1",
-        hostname: "10.1.0.5",
-        folder: ["prod"],
-        vault_id: "t1",
-        proxy: {
-          kind: "socks5",
-          host: "proxy.example.com",
-          port: 1080,
-          username: "deploy",
-          password: null,
-          has_password: true,
-        },
-        env: { API_TOKEN: { value: null, sealed: true, keep: "s-api", unseal: false }, REGION: plain("eu-west") },
-      };
-    if (
-      (TOTP || location.search.includes("s=tunnels-editor") || SCENE === "owner-r2-editor-member") &&
-      cmd === "get_folder_settings"
-    ) {
+    if ((TOTP || location.search.includes("s=tunnels-editor")) && cmd === "get_folder_settings") {
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";
       return {
@@ -1225,13 +1193,12 @@ mockIPC(
         jump: null,
         env: null,
         startup_snippet: null,
-        unverified_change: null,
-        unverified_waiting: 0,
-        holds_secrets: false,
         terminal: null,
       };
     }
     if (TOTP && cmd in TOTP_RESULTS) return TOTP_RESULTS[cmd];
+    // The Sync center's From the team reads the activity log: none here.
+    if (cmd === "list_activity") return { rounds: [] };
     if (cmd === "change_passphrase") {
       // Task 30: "wrong" as the current passphrase shows the wrong-current state.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};

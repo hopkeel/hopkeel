@@ -6,6 +6,7 @@ import { errText, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { openDeepLink } from "../notify/deepLink";
 import { openResolve } from "./conflicts/store";
+import { openSyncCenter } from "./center/store";
 import { brief, notify, useNotices } from "../notify/store";
 
 type SyncUi = {
@@ -61,7 +62,10 @@ export async function runSyncNow(id: string): Promise<void> {
 }
 
 /** The failed round's `Sync now` takes the user to the vault's changes; Review and Resolve… land on the same section. */
-const toChanges = (id: string) => () => openDeepLink({ vault: { id, section: "changes" } });
+const toChanges = (id: string) => () =>
+  useHosts.getState().vaults.find((v) => v.id === id)?.role === "owner"
+    ? openDeepLink({ vault: { id, section: "changes" } })
+    : openSyncCenter(id);
 
 const UNRELATED = /unrelated history/;
 /** More change groups than this in one round get one notice for the lot. */
@@ -104,6 +108,7 @@ export function onSyncEvent(ev: SyncEvent) {
     signin: `sync-signin:${id}`,
     history: `sync-history:${id}`,
     refused: `sync-refused:${id}`,
+    outside: `sync-outside:${id}`,
   };
   const toOverview = () => openDeepLink({ vault: { id, section: "overview" } });
   if (ev.state.type === "WaitingForReview")
@@ -163,6 +168,17 @@ export function onSyncEvent(ev: SyncEvent) {
       actions: [{ label: "Sync now", primary: true, run: () => void runSyncNow(id) }],
     });
   else clear(k.signin);
+  // A team vault refused a change from outside it (owner 2026-11-23): said once, Show opens the Sync center there.
+  if (ev.action === "Refused")
+    notify.post({
+      ...base,
+      key: k.outside,
+      kind: "notice",
+      title: brief(ev.detail),
+      link: { tab: "tool:sync" },
+      place: "Sync center",
+      actions: [{ label: "Show", primary: true, run: () => openSyncCenter(id) }],
+    });
   const err = ev.attention?.type === "Error" ? `sync-error:${id}:${ev.attention.message}` : null;
   for (const n of useNotices.getState().items)
     if (n.key?.startsWith(`sync-error:${id}:`) && n.key !== err) notify.resolve(n.id);

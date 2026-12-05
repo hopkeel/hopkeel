@@ -76,7 +76,7 @@ function RotationList({
       </h3>
       <p className="m-rot-intro">
         {leftText(list)}. {list.device ? "It" : "They"} can still read these from the vault's history, so change them.
-        Everyone in this vault sees this list until each one is done.
+        Any member can rotate a key or mark a password changed.
       </p>
       <ul className="m-rot-l">
         {list.items.map((i) => (

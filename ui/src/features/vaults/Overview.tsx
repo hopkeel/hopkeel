@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { commands, type VaultOverviewDto, type VaultSummaryDto } from "../../bindings";
-import { errText, useHosts } from "../../state/hosts";
+import type { VaultOverviewDto, VaultSummaryDto } from "../../bindings";
 import { requestEditor } from "../../state/ui";
 import { Confirm } from "../hosts/common";
 import { openJoin } from "./join/JoinVault";
@@ -64,6 +63,7 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
   const { summary: s } = o;
   return (
     <div className="v-cards">
+      {s.read_only_reason?.type === "FolderAccess" && <NoticeRow>{s.read_only_reason.message}</NoticeRow>}
       <Recovered s={s} />
       {s.replace_remote && <ReplaceRemote s={s} />}
       {s.joining && (
@@ -86,12 +86,11 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
       {o.not_shared > 0 && (
         <Card title="Not shared with this device yet">
           <span className="dim small">
-            {`${o.not_shared === 1 ? "1 saved password or key isn't" : `${o.not_shared} saved passwords and keys aren't`} shared with ${o.device_name} yet. An admin's Hopkeel can share them.`}
+            {`${o.not_shared === 1 ? "1 saved password or key isn't" : `${o.not_shared} saved passwords and keys aren't`} shared with ${o.device_name} yet. Another member's Hopkeel can share them.`}
           </span>
         </Card>
       )}
       <ToRotate s={s} />
-      {s.admin_only_outdated && s.role === "admin" && <OlderRule s={s} />}
       {s.unverified > 0 && (
         <Card
           title="Needs review"
@@ -216,39 +215,6 @@ function ReplaceRemote({ s }: Readonly<{ s: VaultSummaryDto }>) {
           onClose={() => setAsk(false)}
           onConfirm={() => pushMine(s.id)}
         />
-      )}
-    </Card>
-  );
-}
-
-/** A v1 admin-only rule (re-review N6): admins are told what it doesn't cover, and update it in one click. */
-function OlderRule({ s }: Readonly<{ s: VaultSummaryDto }>) {
-  const [err, setErr] = useState<string | null>(null);
-  return (
-    <Card
-      title="Admin-only rule"
-      action={
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={() =>
-            void commands.setAdminOnlySecrets(s.id, true).then(
-              () => useHosts.getState().refresh(),
-              (e: unknown) => setErr(errText(e)),
-            )
-          }
-        >
-          Update the rule
-        </button>
-      }
-    >
-      <span className="dim small">
-        This vault uses the older admin-only rule: members can still change and remove saved passwords and keys.
-      </span>
-      {err && (
-        <p role="alert" className="err">
-          {err}
-        </p>
       )}
     </Card>
   );

@@ -4,13 +4,10 @@ import { commands, type HostSummary, type ViewForm } from "../../bindings";
 import {
   bulk,
   createVaultId,
-  deleteBlock,
   inVault,
-  secretBlock,
   mutate,
   personalVaultId,
   teamIds,
-  useAdminOnlyProbes,
   useCreateVault,
   useHosts,
 } from "../../state/hosts";
@@ -342,54 +339,10 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         ? { hosts: [], folders: [path] }
         : null;
   useClipActions(clip, marked, path);
-  // The admin-only rule: a member deletes no host or folder holding a key or password (greyed, Del included).
-  const hostsBlock = (ids: readonly string[]) =>
-    deleteBlock(
-      vaults,
-      hosts.filter((h) => ids.includes(h.id)),
-    );
-  // The admin-only rule, judged by core for each folder in view (re-review N2/N3): renaming it (any new name loses the
-  // grants its name carries) and deleting it with what it holds.
-  const navFolders = [
-    ...new Set(
-      hosts
-        .filter((h) => inVault(h, curVault, teams))
-        .flatMap((h) => h.folder.map((_, i) => h.folder.slice(0, i + 1).join("/")))
-        .concat((vaults.find((x) => x.id === curVault)?.secret_folders ?? []).map((p) => p.join("/"))),
-    ),
-  ]
-    .filter(Boolean)
-    .sort();
-  const folderAnswers = useAdminOnlyProbes(
-    curVault,
-    navFolders.flatMap((k) => {
-      const at = k.split("/");
-      const to = [...at.slice(0, -1), `${at[at.length - 1]}-renamed`];
-      return [
-        { type: "MoveFolder" as const, from: at, to },
-        { type: "DeleteFolder" as const, folder: at },
-      ];
-    }),
-  );
-  const folderProbe = (folder: string[], v: string | undefined, which: 0 | 1) =>
-    v === curVault ? (folderAnswers[navFolders.indexOf(folder.join("/")) * 2 + which] ?? null) : null;
-  const folderBlock = (folder: string[], v?: string) =>
-    deleteBlock(
-      vaults,
-      hosts.filter((h) => inVault(h, v, teams) && within(h.folder, folder)),
-    ) ??
-    // A folder (or one inside it) whose own settings hold one.
-    (vaults.find((x) => x.id === v)?.secret_folders.some((p) => within(p, folder)) ? secretBlock(vaults, v) : null) ??
-    folderProbe(folder, v, 1);
-  const folderMoveBlock = (folder: string[], v?: string) => folderProbe(folder, v, 0);
   const folderActs: Omit<FolderActions, "onRename"> = {
     onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
     onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
-    onDelete: (folder, v) => {
-      if (!folderBlock(folder, v)) setDlg({ k: "delfolder", path: folder, vault: v });
-    },
-    deleteBlock: folderBlock,
-    moveBlock: folderMoveBlock,
+    onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v }),
   };
   // The open folder's subfolders head the list (folders first, as a file manager), while no filter narrows it.
   const subs: SubFolders | undefined =
@@ -412,9 +365,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
               {
                 ...folderActs,
                 onRename: () => {},
-                onDelete: (folder, v) => {
-                  if (!folderBlock(folder, v)) setDlg({ k: "delfolder", path: folder, vault: v, fromList: true });
-                },
+                onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v, fromList: true }),
               },
               clip,
               curVault,
@@ -559,15 +510,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           }
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
           onExport={(ids) => setDlg({ k: "export", ids })}
-          onDelete={(ids) => {
-            if (hostsBlock(ids)) return;
-            if (!secretBlock(vaults, curVault)) return setDlg({ k: "delete", ids });
-            // Del under the admin-only rule: core says first whether this delete would be refused (N3).
-            void commands.adminOnlyProbe(curVault ?? "", { type: "DeleteHosts", ids }).then(
-              (why) => (why ? setNotice(why) : setDlg({ k: "delete", ids })),
-              () => setDlg({ k: "delete", ids }),
-            );
-          }}
+          onDelete={(ids) => setDlg({ k: "delete", ids })}
         />
         <p className="hint dim small">
           Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more

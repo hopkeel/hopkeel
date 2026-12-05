@@ -84,7 +84,9 @@ export function SyncFooter() {
   const asked = vaults.find((v) => v.id === ask?.id);
   const menuVault = vaults.find((v) => v.id === menu.openFor);
   const press = (v: VaultSummaryDto, b: LoudButton["id"], el: HTMLElement) => {
-    if (b === "review") openVault(v.id, "changes");
+    // A team vault has no Changes section (owner 2026-11-23): its review and refusals are the Sync center's.
+    if (b === "review" && v.role === "owner") openVault(v.id, "changes");
+    else if (b === "review" || b === "refused") openSyncCenter(v.id);
     else if (b === "resolve") void openResolve(v.id);
     else if (b === "signin") void runSyncNow(v.id);
     else if (b === "discard") setAsk({ id: v.id, kind: "discard" });

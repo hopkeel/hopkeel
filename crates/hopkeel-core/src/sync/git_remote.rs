@@ -266,10 +266,78 @@ impl SyncProvider for GitRemote {
         head: &ChangeId,
         force_with_lease: Option<&ChangeId>,
     ) -> Result<PushOutcome> {
+        self.push_with(s, head, force_with_lease, None)
+    }
+
+    fn push_keeping(
+        &self,
+        s: &dyn VaultStore,
+        head: &ChangeId,
+        lease: &ChangeId,
+        keep: &str,
+    ) -> Result<PushOutcome> {
+        if !keep.starts_with("refs/hopkeel/") || keep == INCOMING {
+            return Err(CoreError::InvalidInput(format!(
+                "not a Hopkeel ref: {keep:?}"
+            )));
+        }
+        self.push_with(s, head, Some(lease), Some(keep))
+    }
+
+    fn clone_into(&self, dir: &Path) -> Result<Box<dyn VaultStore>> {
+        self.clone_into_dir(dir)
+    }
+
+    fn is_empty(&self) -> Result<bool> {
+        self.is_empty_remote()
+    }
+
+    fn push_ref(&self, s: &dyn VaultStore, name: &str, bytes: &[u8]) -> Result<()> {
+        self.push_ref_bytes(s, name, bytes)
+    }
+
+    fn fetch_refs(&self, s: &mut dyn VaultStore, prefix: &str) -> Result<Vec<super::RefPayload>> {
+        self.fetch_ref_payloads(s, prefix)
+    }
+
+    fn delete_ref(&self, name: &str) -> Result<()> {
+        self.delete_remote_ref(name)
+    }
+}
+
+impl GitRemote {
+    /// `push`, also sending `+<lease>:<keep>` in the same push when `keep` is given (see
+    /// [`SyncProvider::push_keeping`]).
+    fn push_with(
+        &self,
+        s: &dyn VaultStore,
+        head: &ChangeId,
+        force_with_lease: Option<&ChangeId>,
+        keep: Option<&str>,
+    ) -> Result<PushOutcome> {
         let repo = git(s)?.repo();
         let head = git_oid(head)?;
         let lease = force_with_lease.map(git_oid).transpose()?;
+        // The replaced tip, kept under `keep` on its own push first (N2): receive-pack updates
+        // refs one by one, so `main` moves only once the server has the keep ref.
+        let keep_spec: Option<String> = match (keep, lease) {
+            (Some(k), Some(l)) => Some(format!("+{l}:{k}")),
+            _ => None,
+        };
         let out = self.call(|url| {
+            if let Some(k) = &keep_spec {
+                let mut r = repo.remote_anonymous(url)?;
+                let refused = match Self::push_on(&mut r, std::slice::from_ref(k)) {
+                    Ok(None) => None,
+                    Ok(Some(m)) | Err(CoreError::Store(m)) | Err(CoreError::Conflict(m)) => Some(m),
+                    Err(e) => return Err(e),
+                };
+                if let Some(m) = refused {
+                    return Ok(PushOutcome::Rejected(format!(
+                        "the server didn't keep the changes this would replace, so nothing was sent ({m})"
+                    )));
+                }
+            }
             // One connection for the check and the push: libgit2 sends the advertised id as the
             // old value, so receive-pack refuses if `main` moved in between (compare-and-swap).
             // A local-path remote gets the same guarantee through `local_cas`.
@@ -302,7 +370,8 @@ impl SyncProvider for GitRemote {
             if let RemoteUrl::Local(path) = &self.ctx.url {
                 // Objects go over under a temporary ref; `main` then moves by compare-and-swap.
                 let tmp = format!("refs/hopkeel/push/{}", ulid::Ulid::generate());
-                if let Some(m) = Self::push_on(&mut remote, &[format!("+{head}:{tmp}")])? {
+                let specs = vec![format!("+{head}:{tmp}")];
+                if let Some(m) = Self::push_on(&mut remote, &specs)? {
                     return Ok(PushOutcome::Rejected(m));
                 }
                 let moved = local_cas(path, tip, head);
@@ -342,7 +411,7 @@ impl SyncProvider for GitRemote {
         Ok(out)
     }
 
-    fn clone_into(&self, dir: &Path) -> Result<Box<dyn VaultStore>> {
+    fn clone_into_dir(&self, dir: &Path) -> Result<Box<dyn VaultStore>> {
         let existed = dir.exists();
         let r = GitStore::init(dir).and_then(|mut s| {
             self.fetch(&mut s)?;
@@ -355,11 +424,11 @@ impl SyncProvider for GitRemote {
         r
     }
 
-    fn is_empty(&self) -> Result<bool> {
+    fn is_empty_remote(&self) -> Result<bool> {
         self.call(|url| Ok(Self::main_now(url)?.is_none()))
     }
 
-    fn push_ref(&self, s: &dyn VaultStore, name: &str, bytes: &[u8]) -> Result<()> {
+    fn push_ref_bytes(&self, s: &dyn VaultStore, name: &str, bytes: &[u8]) -> Result<()> {
         check_ref(name)?;
         if bytes.len() > MAX_REF_BYTES {
             return Err(CoreError::InvalidInput(format!(
@@ -382,7 +451,11 @@ impl SyncProvider for GitRemote {
         }
     }
 
-    fn fetch_refs(&self, s: &mut dyn VaultStore, prefix: &str) -> Result<Vec<super::RefPayload>> {
+    fn fetch_ref_payloads(
+        &self,
+        s: &mut dyn VaultStore,
+        prefix: &str,
+    ) -> Result<Vec<super::RefPayload>> {
         let s = git_mut(s)?;
         if !prefix.ends_with('/') {
             return Err(CoreError::InvalidInput(format!(
@@ -433,7 +506,7 @@ impl SyncProvider for GitRemote {
         Ok(out)
     }
 
-    fn delete_ref(&self, name: &str) -> Result<()> {
+    fn delete_remote_ref(&self, name: &str) -> Result<()> {
         check_ref(name)?;
         let (_scratch, repo) = Scratch::new()?;
         let spec = format!(":{name}");

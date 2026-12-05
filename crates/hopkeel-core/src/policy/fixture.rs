@@ -77,27 +77,16 @@ pub(crate) struct World {
     pub tree: BTreeMap<String, Vec<u8>>,
     pub policy: Policy,
     pub admin: Member,
-    /// Editor on `prod/`, viewer on `prod/databases/`.
+    /// Members (git team vaults have no folder rules).
     pub prod: Member,
     pub prod_key: PrivateKey,
-    /// Editor on `staging/`.
     pub staging: Member,
-    /// Viewer on `prod/`, none on `prod/secret/`.
     pub viewer: Member,
-    /// Editor on `snippets/`.
     pub snippets: Member,
-    pub identity_prod: EntityId,
     pub path_of_identity_prod: String,
     pub prod_key_secret: EntityId,
-    pub prod_totp_secret: EntityId,
-    pub stg_secret: EntityId,
-    /// Secrets nothing references, made by the prod and the staging editor.
+    /// A secret nothing references.
     pub orphan_of_prod: EntityId,
-    pub orphan_of_staging: EntityId,
-    /// An identity nothing references, with `orphan_of_prod` as its password.
-    pub orphan_identity: EntityId,
-    /// Secret → the person who made it.
-    pub creators: BTreeMap<EntityId, EntityId>,
 }
 
 impl World {
@@ -108,19 +97,6 @@ impl World {
         let staging = member("staging", Role::Member, &ssh_key_pair());
         let viewer = member("viewer", Role::Member, &ssh_key_pair());
         let snippets = member("snippets", Role::Member, &ssh_key_pair());
-        let grant = |m: &Member, area: &str, level| Grant {
-            person: m.id,
-            area: area.into(),
-            level,
-        };
-        let grants = vec![
-            grant(&prod, "prod/", Level::Editor),
-            grant(&prod, "prod/databases/", Level::Viewer),
-            grant(&staging, "staging/", Level::Editor),
-            grant(&viewer, "prod/", Level::Viewer),
-            grant(&viewer, "prod/secret/", Level::None),
-            grant(&snippets, "snippets/", Level::Editor),
-        ];
         let (prod_key_secret, prod_totp_secret, stg_secret) =
             (EntityId::new(), EntityId::new(), EntityId::new());
 
@@ -191,7 +167,6 @@ impl World {
                 m.to_toml().unwrap(),
             );
         }
-        put(ACCESS_FILE.into(), access::access_toml(&grants).unwrap());
         put("hosts/prod/web.toml".into(), ser(&web));
         put("hosts/prod/_folder.toml".into(), ser(&prod_folder));
         put("hosts/staging/app.toml".into(), ser(&app));
@@ -211,7 +186,6 @@ impl World {
         ] {
             put(format!("secrets/{s}.age"), "sealed".into());
         }
-        let creators = BTreeMap::from([(orphan_of_prod, prod.id), (orphan_of_staging, staging.id)]);
         let policy = Policy::load(&tree).unwrap();
         assert!(policy.errors.is_empty(), "{:?}", policy.errors);
         World {
@@ -223,21 +197,10 @@ impl World {
             staging,
             viewer,
             snippets,
-            identity_prod: id_prod.id,
             path_of_identity_prod: "identities/prod.toml".into(),
             prod_key_secret,
-            prod_totp_secret,
-            stg_secret,
             orphan_of_prod,
-            orphan_of_staging,
-            orphan_identity: id_orphan.id,
-            creators,
         }
-    }
-
-    /// `creators` as `may_write`'s lookup.
-    pub(crate) fn creator(&self) -> impl Fn(EntityId) -> Result<Option<EntityId>> + '_ {
-        |s| Ok(self.creators.get(&s).copied())
     }
 }
 

@@ -15,6 +15,16 @@ vi.mock("../../../bindings", () => ({
     sendChanges: vi.fn(async () => ({ type: "UpToDate" })),
     discardWaiting: vi.fn(async () => null),
     acceptUpTo: vi.fn(async () => 3),
+    listActivity: vi.fn(async () => ({ rounds: [] })),
+    dismissRefused: vi.fn(async () => null),
+    previewRemoveRefused: vi.fn(async () => ({
+      tip: "b".repeat(40),
+      changes: [
+        { id: "b".repeat(40), short: "bbbbbbb", by: "Marco", why: "Marco's access changed since this was made", at: 1 },
+        { id: "c".repeat(40), short: "ccccccc", by: null, why: "Holds a file too large for a vault", at: 2 },
+      ],
+    })),
+    removeRefusedChanges: vi.fn(async () => ({ type: "UpToDate" })),
     changeDiff: vi.fn(async () => ({
       change: { id: "x", short: "aaaaaaa" },
       parents: [{ short: "1234567", trusted: true }],
@@ -60,13 +70,12 @@ const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   attention: null,
   joining: null,
   ready_to_send: 0,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
   ...over,
 });
 const personal = vault({ id: "p", name: "Personal", role: "owner", remote: null, state: { type: "LocalOnly" } });
+/** A vault that reviews what came in: since 2026-11-23 only a personal vault with a server does. */
+const reviewed = (over: Partial<VaultSummaryDto> = {}) => vault({ role: "owner", ...over });
 const outgoing: OutgoingDto[] = [
   { id: A, text: "You changed the password of prod-db", detail: "Sealed value changed", time: NOW - 3 * 3600 },
   { id: B, text: "You added host ARIA-Utility-ATL2", detail: "198.51.100.31", time: NOW - 2 * 3600 },
@@ -217,7 +226,7 @@ it("discard_lights_row_and_below_and_confirm_counts", async () => {
 
 it("accept_up_to_here_accepts_the_chain_in_one_step", async () => {
   vi.mocked(commands.listChanges).mockResolvedValue(changesDto(incoming));
-  show([personal, vault({ unverified: 3, state: { type: "WaitingForReview", unverified: 3 } })], "t1");
+  show([personal, reviewed({ unverified: 3, state: { type: "WaitingForReview", unverified: 3 } })], "t1");
   await screen.findByText("infra/build-runner-3 · added");
   // Review alone is not a problem (board "Changes that came in"): the rows lead.
   expect(screen.queryByRole("region", { name: "Sync problem" })).toBeNull();
@@ -267,7 +276,7 @@ it("a_blocked_row_disables_every_accept_below_it_and_says_why", async () => {
   const [c, b, a] = incoming as [ChangeDto, ChangeDto, ChangeDto];
   const big = { ...b, too_large: true, can_accept: false, accept_reason: "It holds a file too large for a vault." };
   vi.mocked(commands.listChanges).mockResolvedValue(changesDto([c, big, a]));
-  show([personal, vault({ unverified: 3 })], "t1");
+  show([personal, reviewed({ unverified: 3 })], "t1");
   await screen.findByText("infra/build-runner-3 · added");
   const rows = rowsOf("Came in");
   const accepts = rows.map((r) => within(r).getByRole("button", { name: /^Accept/ }));
@@ -285,7 +294,7 @@ it("a_row_with_no_named_signer_says_why_instead", async () => {
   const [c, b, a] = incoming as [ChangeDto, ChangeDto, ChangeDto];
   const unsigned = { ...a, who: null, reason: "Not signed by a member" };
   vi.mocked(commands.listChanges).mockResolvedValue(changesDto([c, b, unsigned]));
-  show([personal, vault({ unverified: 3 })], "t1");
+  show([personal, reviewed({ unverified: 3 })], "t1");
   await screen.findByText("infra/build-runner-3 · added");
   const first = rowsOf("Came in")[0] as HTMLElement;
   expect(first).toHaveTextContent("Not signed by a member");
@@ -295,7 +304,7 @@ it("a_row_with_no_named_signer_says_why_instead", async () => {
 it("ignored_changes_stay_in_the_chain_so_nothing_is_skipped", async () => {
   const [c, b, a] = incoming as [ChangeDto, ChangeDto, ChangeDto];
   vi.mocked(commands.listChanges).mockResolvedValue(changesDto([c, { ...b, ignored: true }, a]));
-  show([personal, vault({ unverified: 3 })], "t1");
+  show([personal, reviewed({ unverified: 3 })], "t1");
   await screen.findByText("infra/build-runner-3 · added");
   expect(commands.listChanges).toHaveBeenCalledWith("t1", true);
   const rows = rowsOf("Came in");
@@ -413,19 +422,6 @@ it("an_unreadable_time_shows_no_time", async () => {
   expect(li.textContent).not.toMatch(/1970|Jan 1|· $/);
 });
 
-it("nothing_waiting_names_the_last_teammate_never_you", async () => {
-  const mineDone = change("1".repeat(40), "infra/web · added", NOW - 60, {
-    kind: "verified",
-    who: "Sam · desk",
-    mine: true,
-  });
-  const theirs = change("2".repeat(40), "infra/db · tags", NOW - 3600, { kind: "verified", who: "Priya · laptop" });
-  vi.mocked(commands.listChanges).mockResolvedValue(changesDto([mineDone, theirs]));
-  show([personal, vault()], "t1");
-  expect(await screen.findByText(/The last change from the team arrived .*, from Priya\./)).toBeInTheDocument();
-  expect(screen.queryByText(/from Sam/)).toBeNull();
-});
-
 it("one_refused_change_reads_in_the_singular", () => {
   show([personal, vault({ state: { type: "LocalChangesRefused", count: 1, reason: "no write access" } })], "t1");
   expect(screen.getByRole("region", { name: "Sync problem" })).toHaveTextContent("1 of your changes wasn't accepted.");
@@ -434,15 +430,18 @@ it("one_refused_change_reads_in_the_singular", () => {
 it("escape_in_a_confirm_or_menu_stays_on_the_page", async () => {
   useUi.setState({ active: "tool:sync" });
   vi.mocked(commands.listChanges).mockResolvedValue(changesDto(incoming));
-  show([personal, vault({ ready_to_send: 3, unverified: 3 })], "t1");
+  const r = show([personal, vault({ ready_to_send: 3 })], "t1");
   useSyncCenter.setState({ back: "s-1" });
-  await screen.findByText("infra/build-runner-3 · added");
   await screen.findByText("You moved 2 hosts to ARIA / Staging");
   await userEvent.click(within(rowsOf("To send")[0] as HTMLElement).getByRole("button", { name: /^Discard/ }));
   await screen.findByRole("dialog");
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(useUi.getState().active).toBe("tool:sync");
+  r.unmount();
+  show([personal, reviewed({ unverified: 3 })], "t1");
+  useSyncCenter.setState({ back: "s-1" });
+  await screen.findByText("infra/build-runner-3 · added");
   await userEvent.click(within(rowsOf("Came in")[0] as HTMLElement).getByRole("button", { name: /^More actions/ }));
   await screen.findByRole("menu");
   await userEvent.keyboard("{Escape}");
@@ -511,8 +510,7 @@ it("every_row_shows_when_it_was_made", async () => {
   vi.setSystemTime(Date.now());
   onTestFinished(() => void vi.useRealTimers());
   vi.mocked(commands.listChanges).mockResolvedValue(changesDto(incoming));
-  show([personal, vault({ ready_to_send: 3, unverified: 3 })], "t1");
-  await screen.findByText("infra/build-runner-3 · added");
+  const r = show([personal, vault({ ready_to_send: 3 })], "t1");
   await screen.findByText("You moved 2 hosts to ARIA / Staging");
   const now = Date.now();
   const sent = rowsOf("To send");
@@ -521,6 +519,9 @@ it("every_row_shows_when_it_was_made", async () => {
     expect(row).toHaveTextContent(stamp(o.time, now));
     expect(row).toHaveAccessibleName(expect.stringContaining(stamp(o.time, now)));
   });
+  r.unmount();
+  show([personal, reviewed({ unverified: 3 })], "t1");
+  await screen.findByText("infra/build-runner-3 · added");
   const came = rowsOf("Came in");
   [...incoming].reverse().forEach((c, i) => {
     const row = came[i] as HTMLElement;
@@ -631,23 +632,203 @@ it("row_buttons_wait_while_a_send_runs_and_view_diff_opens_in_place", async () =
   );
 });
 
-it("a To send or Came in row whose change touched a host still there edits it from the row's menu", async () => {
-  const { host } = await import("../../../extensions/testManifest");
+/** Board M3SimpleTeam 3: a team vault reviews nothing. No Came in, no Accept; what members changed is listed as it
+ * arrives, newest first, each with when. */
+it("a_team_vault_lists_what_came_from_the_team_and_reviews_nothing", async () => {
+  vi.mocked(commands.listActivity).mockResolvedValue({
+    rounds: [
+      {
+        at: NOW - 3600,
+        groups: [
+          {
+            id: "g1",
+            short: "1111111",
+            kind: "verified",
+            text: "Ana added host build-runner-3",
+            time: NOW - 3600,
+            items: [],
+            security: 0,
+            folder: null,
+          },
+        ],
+      },
+      {
+        at: NOW - 720,
+        groups: [
+          {
+            id: "g2",
+            short: "2222222",
+            kind: "verified",
+            text: "Priya changed the address of db-primary",
+            time: NOW - 720,
+            items: [],
+            security: 0,
+            folder: null,
+          },
+        ],
+      },
+    ],
+  });
+  show([personal, vault()], "t1");
+  const team = await screen.findByRole("list", { name: "From the team" });
+  expect(screen.getByText("Changes from members apply on their own; there is nothing to review.")).toBeInTheDocument();
+  const rows = within(team).getAllByRole("listitem");
+  expect(rows.map((r) => r.textContent)).toEqual([
+    `Priya changed the address of db-primary · ${stamp(NOW - 720, Date.now())}`,
+    `Ana added host build-runner-3 · ${stamp(NOW - 3600, Date.now())}`,
+  ]);
+  expect(screen.queryByRole("list", { name: "Came in" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Accept/ })).toBeNull();
+  expect(commands.listChanges).not.toHaveBeenCalled();
+});
+
+/** A change from outside the team is refused and said plainly: what, why it's safe, who to tell; details on request;
+ * Dismiss hides it on this device. */
+it("a_refused_change_is_said_with_details_and_dismiss", async () => {
+  const refused = {
+    kind: "outside" as const,
+    changes: [
+      {
+        id: A,
+        short: "aaaaaaa",
+        kind: "outside" as const,
+        why: "Signed by a device this vault doesn't list",
+        at: NOW - 60,
+        removed: true,
+      },
+    ],
+    waiting: false,
+  };
+  show([personal, vault({ refused })], "t1");
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  expect(block).toHaveTextContent("A change from someone outside this vault was refused");
+  expect(block).toHaveTextContent(
+    "It was signed by a key that isn't a member's, so nothing in your vault changed. Someone with access to git.aria.example may be trying to add changes; tell an admin.",
+  );
+  await userEvent.click(within(block).getByText("Show details"));
+  expect(block).toHaveTextContent(
+    `aaaaaaa · Signed by a device this vault doesn't list · ${stamp(NOW - 60, Date.now())}`,
+  );
+  await userEvent.click(within(block).getByRole("button", { name: "Dismiss" }));
+  expect(commands.dismissRefused).toHaveBeenCalledWith("t1");
+});
+
+it("a_members_change_by_a_non_admin_is_said_in_its_own_words", async () => {
+  const refused = {
+    kind: "not_admin" as const,
+    changes: [{ id: A, short: "aaaaaaa", kind: "not_admin" as const, why: "x", at: NOW, removed: true }],
+    waiting: false,
+  };
+  show([personal, vault({ refused })], "t1");
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  expect(block).toHaveTextContent("A change to who is in this vault, by someone who isn't an admin, was refused");
+  expect(block).toHaveTextContent("Nothing in your vault changed.");
+});
+
+const waiting = {
+  kind: "stale" as const,
+  changes: [
+    { id: A, short: "bbbbbbb", kind: "stale" as const, why: "Marco's access changed since this was made", at: NOW },
+    { id: "c".repeat(40), short: "ccccccc", kind: "waiting" as const, why: "Builds on a refused change", at: NOW },
+  ],
+  waiting: true,
+};
+
+/** Review I5: every refused change the footer counts is listed with why, a change signed before its signer's access
+ * changed and one built on it included; an admin removes them after a confirm that shows who and when, leased on the
+ * tip shown; nothing is dismissed while they still block. */
+it("an_admin_removes_refused_changes_after_a_confirm", async () => {
+  show([personal, vault({ refused: waiting, state: { type: "ChangesRefused", refused: 2 } })], "t1");
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  expect(block).toHaveTextContent("Nothing after it applies until it's removed from the server.");
+  await userEvent.click(within(block).getByText("Show details"));
+  expect(block).toHaveTextContent("bbbbbbb · Marco's access changed since this was made");
+  expect(block).toHaveTextContent("ccccccc · Builds on a refused change");
+  expect(within(block).queryByRole("button", { name: "Dismiss" })).toBeNull();
+  await userEvent.click(within(block).getByRole("button", { name: "Remove refused changes…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Remove 2 refused changes from git.aria.example?" });
+  expect(dlg).toHaveTextContent("bbbbbbb · Marco · Marco's access changed since this was made");
+  expect(dlg).toHaveTextContent("ccccccc · no member · Holds a file too large for a vault");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove" }));
+  expect(commands.removeRefusedChanges).toHaveBeenCalledWith("t1", "b".repeat(40), true);
+});
+
+/** N5: a long list shows its first 20 and says how many more, never silently fewer than the footer counts. */
+it("a_long_refused_list_says_how_many_more", async () => {
+  const changes = Array.from({ length: 23 }, (_, i) => ({
+    id: String(i).padStart(40, "0"),
+    short: String(i).padStart(7, "0"),
+    kind: "outside" as const,
+    why: "x",
+    at: NOW,
+  }));
+  show([personal, vault({ refused: { kind: "outside", changes, waiting: true } })], "t1");
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  await userEvent.click(within(block).getByText("Show details"));
+  expect(within(block).getAllByRole("listitem")).toHaveLength(20);
+  expect(block).toHaveTextContent("and 3 more.");
+});
+
+it("a_member_is_told_to_ask_an_admin_to_remove_refused_changes", async () => {
+  show([personal, vault({ role: "member", refused: waiting })], "t1");
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  expect(block).toHaveTextContent("Ask an admin to remove them.");
+  expect(within(block).queryByRole("button", { name: "Remove refused changes…" })).toBeNull();
+  expect(commands.previewRemoveRefused).not.toHaveBeenCalled();
+});
+
+/** The state and the refused list together say it once: the Refused block, not a second problem block. */
+it("a_refused_state_shows_one_block_and_its_row_says_show", async () => {
+  const refused = {
+    kind: "not_allowed" as const,
+    changes: [{ id: A, short: "aaaaaaa", kind: "not_allowed" as const, why: "x", at: NOW }],
+    waiting: true,
+  };
+  show([personal, vault({ refused, state: { type: "ChangesRefused", refused: 1 } })], "all");
+  const nav = screen.getByRole("navigation", { name: "Sync center" });
+  await userEvent.click(within(nav).getByRole("button", { name: /^ARIA Team Vault/ }));
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  expect(block).toHaveTextContent("A change no member may make was refused");
+  expect(screen.queryByRole("region", { name: "Sync problem" })).toBeNull();
+});
+
+it("a To send or From the team row whose change touched a host still there edits it from the row's menu", async () => {
   vi.mocked(commands.readyToSend).mockResolvedValue([
     { ...outgoing[1]!, edits: [{ kind: "host", id: "h1", label: "ARIA-Utility-ATL2" }] },
     outgoing[2]!,
   ]);
-  vi.mocked(commands.listChanges).mockResolvedValue(
-    changesDto([
-      change(A, "infra/db-primary · address", NOW - 800, { edits: [{ kind: "host", id: "h2", label: "db-primary" }] }),
-    ]),
-  );
+  vi.mocked(commands.listActivity).mockResolvedValue({
+    rounds: [
+      {
+        at: NOW - 720,
+        groups: [
+          {
+            id: "g2",
+            short: "2222222",
+            kind: "verified",
+            text: "Priya changed the address of db-primary",
+            time: NOW - 720,
+            items: [],
+            security: 0,
+            folder: null,
+            edits: [{ kind: "host", id: "h2", label: "db-primary" }],
+          },
+          {
+            id: "g3",
+            short: "3333333",
+            kind: "verified",
+            text: "Priya removed host old-box",
+            time: NOW - 800,
+            items: [],
+            security: 0,
+            folder: null,
+          },
+        ],
+      },
+    ],
+  });
   useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
-  show(
-    [personal, vault({ ready_to_send: 2, unverified: 1, state: { type: "WaitingForReview", unverified: 1 } })],
-    "t1",
-  );
-  useHosts.setState({ hosts: [host({ id: "h1", vault_id: "t1" }), host({ id: "h2", vault_id: "t1" })] });
+  show([personal, vault({ ready_to_send: 2 })], "t1");
   const [first, second] = await waitFor(() => {
     const r = rowsOf("To send");
     expect(r).toHaveLength(2);
@@ -658,6 +839,30 @@ it("a To send or Came in row whose change touched a host still there edits it fr
   expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
   // A row with nothing to edit has no menu.
   expect(within(second as HTMLElement).queryByRole("button", { name: /^More actions for / })).toBeNull();
+  const team = await waitFor(() => rowsOf("From the team"));
+  await userEvent.click(within(team[0] as HTMLElement).getByRole("button", { name: /^More actions for / }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host db-primary…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h2", folder: [] });
+  expect(within(team[1] as HTMLElement).queryByRole("button", { name: /^More actions for / })).toBeNull();
+});
+
+it("a personal vault's Came in row edits the host its change touched", async () => {
+  vi.mocked(commands.readyToSend).mockResolvedValue([]);
+  vi.mocked(commands.listChanges).mockResolvedValue(
+    changesDto([
+      change(A, "db-primary · address", NOW - 800, { edits: [{ kind: "host", id: "h2", label: "db-primary" }] }),
+    ]),
+  );
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
+  const mine = vault({
+    id: "p",
+    name: "Personal",
+    role: "owner",
+    remote: "git@git.example.com:me/vault.git",
+    unverified: 1,
+    state: { type: "WaitingForReview", unverified: 1 },
+  });
+  show([mine], "p");
   const came = await waitFor(() => rowsOf("Came in"));
   await userEvent.click(within(came[0] as HTMLElement).getByRole("button", { name: /^More actions for / }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host db-primary…" }));

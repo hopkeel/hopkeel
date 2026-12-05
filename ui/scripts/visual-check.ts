@@ -188,7 +188,6 @@ const SCENES: [string, number, number, string?][] = [
     "members-admin",
     "members-member",
     "members-menu",
-    "members-edit",
     "members-add",
     "members-remove",
     "members-invite",
@@ -261,10 +260,7 @@ const SCENES: [string, number, number, string?][] = [
   // Task 17 (M3Summaries A–B): the notification panel after a sync (one row per change group, the security-relevant
   // count in amber) and Vault › Activity deep-linked to a group.
   ...["summary-notices", "summary-activity"].map((s): [string, number, number] => [s, 1400, 820]),
-  // Task 19 (M3Signing): prod-db's shield with its tooltip open (pointer over it), a session tab's route card with the
-  // unverified line, and Settings › Security › Commit signing.
-  ["signing-badge", 1400, 820, "pointer:.ht-unv"],
-  ["signing-route", 1400, 820, "pointer:.tab-wrap[data-active=true] [role=tab]"],
+  // Task 19 (M3Signing): Settings › Security › Commit signing.
   ["signing-security", 1400, 820],
   // Task 20 (M3Sessions): Run on connect, the ask card, Save output… in the tab menu, Saving alone and in a split pane.
   ...["sess-run-on-connect", "sess-ask", "sess-ask-team", "sess-save-menu", "sess-saving", "sess-saving-split"].map(
@@ -308,8 +304,6 @@ const SCENES: [string, number, number, string?][] = [
     "owner-r2-came-in",
     "owner-r2-settings",
     "owner-r2-settings-member",
-    "owner-r2-keychain-member",
-    "owner-r2-editor-member",
     "owner-r2-helper",
     "owner-r2-palette",
   ].map((s): [string, number, number] => [s, 1400, 820]),
@@ -326,6 +320,13 @@ const SCENES: [string, number, number, string?][] = [
     "owner-sc-header",
     "owner-sc-edit",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  ["simple-members", 1400, 820],
+  ["simple-member-menu", 1400, 820],
+  ["simple-sync-refused", 1400, 820],
+  ["simple-remove-refused", 1400, 820],
+  ["simple-rotate", 1400, 820],
+  ["simple-settings", 1400, 820],
+  ["simple-folder-access", 1400, 820],
   // Edit everywhere (owner, 2026-12-05): the tab menu's edit group on top and in the left bar; the route card with
   // its first pencil focused from the keyboard (ArrowDown from the tab).
   ...["edit-tab-menu", "edit-tab-menu-left", "edit-route"].map((s): [string, number, number] => [s, 1400, 820]),

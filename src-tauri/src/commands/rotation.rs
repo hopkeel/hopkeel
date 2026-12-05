@@ -178,7 +178,12 @@ impl AppState {
                     .collect::<Result<Vec<_>>>()?;
                 out.push(RotationListDto {
                     removal: l.removal.to_string(),
-                    name: l.name,
+                    // The vault's own name for the person (review I1): a list's text is never
+                    // shown for someone still listed; a removed person's is the list's.
+                    name: v
+                        .policy()
+                        .member(l.person)
+                        .map_or(l.name, |m| m.name.clone()),
                     device: l.device,
                     at: secs(l.at),
                     left: u32::try_from(items.iter().filter(|i| !i.done).count())
@@ -238,7 +243,7 @@ mod tests {
 
     use super::*;
     use crate::commands::hosts::{AuthType, IdentityForm};
-    use crate::commands::members::{my_bundle, AccessRuleDto, LevelDto};
+    use crate::commands::members::my_bundle;
     use crate::commands::vaults::tests::{app, bare, emitter, form, host, send};
     use crate::sync_service::{round, Op};
 
@@ -266,13 +271,9 @@ mod tests {
         let (dm, marco) = app().await;
         let cb = cara.with(|u| my_bundle(u)).unwrap();
         let mb = marco.with(|u| my_bundle(u)).unwrap();
-        a.add_person_bundle(emitter(), tid, &cb, Role::Admin, &[])
+        a.add_person_bundle(emitter(), tid, &cb, Role::Admin)
             .unwrap();
-        let viewer = AccessRuleDto {
-            area: "gpu/".into(),
-            level: LevelDto::Viewer,
-        };
-        a.add_person_bundle(emitter(), tid, &mb, Role::Member, &[viewer])
+        a.add_person_bundle(emitter(), tid, &mb, Role::Member)
             .unwrap();
         let ops = a
             .save_identity(IdentityForm {
@@ -353,6 +354,37 @@ mod tests {
                 .kind,
             "InvalidInput"
         );
+    }
+
+    /// Review I1: a list's own name text is never shown for someone the vault still lists: the
+    /// vault's name for that person is (a list can't say someone else left).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_list_shows_the_vaults_name_for_a_person_it_still_lists() {
+        let t = team().await;
+        let vid = t.tid.to_string();
+        let dir =
+            t.a.with(|u| Ok(u.vaults.get(t.tid).unwrap().path.clone()))
+                .unwrap();
+        let rel = hopkeel_core::policy::rotation_list_path(EntityId::new());
+        let text = format!(
+            "at = 1\nperson = \"{}\"\nname = \"Priya\"\ndevice = \"old\"\n\n[[items]]\nsecret = \"{}\"\nlabel = \"ops\"\nkind = \"password\"\nhosts = 1\n",
+            t.marco,
+            EntityId::new()
+        );
+        std::fs::create_dir_all(dir.join(".hopkeel/rotate")).unwrap();
+        std::fs::write(dir.join(&rel), text).unwrap();
+        let lists = t.a.rotation_lists(&vid).unwrap();
+        let l = lists.iter().find(|l| rel.contains(&l.removal)).unwrap();
+        let marco =
+            t.a.list_members(&vid)
+                .unwrap()
+                .members
+                .into_iter()
+                .find(|m| m.id == t.marco.to_string())
+                .unwrap()
+                .name;
+        assert_eq!(l.name, marco);
+        assert_ne!(l.name, "Priya");
     }
 
     #[tokio::test(flavor = "multi_thread")]

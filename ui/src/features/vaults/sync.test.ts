@@ -36,10 +36,7 @@ const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   attention: null,
   joining: null,
   ready_to_send: 0,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
   ...over,
 });
 const ev = (over: Partial<SyncEvent>): SyncEvent => ({
@@ -283,4 +280,32 @@ it("host badges reload when what waits for review may have changed, though nothi
   forgetReview("t1");
   onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 2 }, review: "b" }));
   expect(list).toHaveBeenCalledTimes(5);
+});
+
+/** Minimal team vaults: a round that refused a change from outside the vault says so once, as a notice whose action
+ * opens the Sync center at that vault. */
+it("a_refused_outside_change_is_one_notice_that_opens_the_sync_center", async () => {
+  const { useSyncCenter } = await import("./center/store");
+  const openTool = vi.fn();
+  useUi.setState({ openTool, active: "hosts" });
+  const refused = ev({ action: "Refused", detail: "A change from someone outside Platform team was refused" });
+  onSyncEvent(refused);
+  onSyncEvent(refused);
+  expect(items()).toHaveLength(1);
+  const n = items()[0];
+  expect(n).toMatchObject({ kind: "notice", title: "A change from someone outside Platform team was refused" });
+  n?.actions?.[0]?.run();
+  expect(openTool).toHaveBeenCalledWith("tool:sync");
+  expect(useSyncCenter.getState().view).toBe("t1");
+});
+
+/** A team vault has no Changes section: its Review opens the Sync center at that vault. */
+it("a_team_vaults_review_opens_the_sync_center", async () => {
+  const { useSyncCenter } = await import("./center/store");
+  const openTool = vi.fn();
+  useUi.setState({ openTool, active: "hosts" });
+  onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 1 }, detail: "1 change waits" }));
+  items()[0]?.actions?.[0]?.run();
+  expect(openTool).toHaveBeenCalledWith("tool:sync");
+  expect(useSyncCenter.getState().view).toBe("t1");
 });

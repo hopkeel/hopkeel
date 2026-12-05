@@ -42,10 +42,7 @@ const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   attention: null,
   joining: null,
   ready_to_send: 0,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
   ...over,
 });
 const personal = vault({
@@ -117,7 +114,8 @@ it("untrusted_and_conflict_rows_are_loud_boxes_with_buttons", async () => {
       name: "Review 2 unverified changes in Platform team",
     }),
   );
-  expect(useVaultTab.getState().tab.id).toBe("t1");
+  // A team vault has no Changes section (owner 2026-11-23): Review opens the Sync center there.
+  expect(useSyncCenter.getState().view).toBe("t1");
   r.unmount();
   show({ type: "Conflicts", paths: ["hosts/prod/db-1.toml"] });
   const resolve = screen.getByRole("button", { name: "Resolve the conflict in db-1" });

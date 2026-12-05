@@ -1,8 +1,10 @@
 //! Vault › Changes (§6.5, P114; boards M3Review A–C): the outside changes waiting for review and
 //! the recent trusted ones; a change's field-by-field diff; accept for me only (device-local),
-//! endorse for the team (a signed empty change, refused in core when the team would not verify
-//! it) and keep ignoring (device-local, until a newer change arrives). No secret value or
-//! ciphertext ever reaches the webview: the core's diff reads "sealed" / "changed".
+//! endorse (a signed empty change, refused in core when peers would not verify it) and keep
+//! ignoring (device-local, until a newer change arrives). A team vault reviews nothing (owner,
+//! 2026-11-23): its changes from outside are refused, so every review action is refused for one
+//! here as in core. No secret value or ciphertext ever reaches the webview: the core's diff reads
+//! "sealed" / "changed".
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +12,7 @@ use std::sync::Arc;
 use hopkeel_core::change::{extract, summary, Kind, Signer};
 use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::model::EntityId;
-use hopkeel_core::policy::{Level, Policy, Role};
+use hopkeel_core::policy::{Policy, Role};
 use hopkeel_core::store::{ChangeId, VaultStore};
 use hopkeel_core::sync::review::{self, Endorsed, FileChange, FileDiff};
 use hopkeel_core::sync::INCOMING;
@@ -337,30 +339,11 @@ fn endorse_text(r: &Reason, p: &Policy, me: EntityId) -> String {
     }
 }
 
-/// "You · admin" or "You · viewer of prod/, editor of staging/".
+/// "You · admin" or "You · member".
 fn me_line(p: &Policy, me: EntityId) -> String {
     match p.member(me) {
         Some(m) if m.role == Role::Admin => "You · admin".into(),
-        Some(_) => {
-            let rules: Vec<String> = p
-                .grants
-                .iter()
-                .filter(|g| g.person == me)
-                .map(|g| {
-                    let level = match g.level {
-                        Level::Editor => "editor of",
-                        Level::Viewer => "viewer of",
-                        Level::None => "no access to",
-                    };
-                    format!("{level} {}", g.area)
-                })
-                .collect();
-            if rules.is_empty() {
-                "You · member".into()
-            } else {
-                format!("You · {}", rules.join(", "))
-            }
-        }
+        Some(_) => "You · member".into(),
         None => "You · not a member".into(),
     }
 }
@@ -700,6 +683,7 @@ impl AppState {
                 .vaults
                 .get_mut(id)
                 .ok_or_else(|| AppError::invalid("unknown vault"))?;
+            review::review_allowed(&o.vault)?;
             let trust = o
                 .trust
                 .as_mut()
@@ -973,6 +957,7 @@ impl AppState {
         let c = change_id(change)?;
         let tip = self.with(|u| {
             let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
+            review::review_allowed(&o.vault)?;
             let trust = o
                 .trust
                 .as_ref()
@@ -1097,7 +1082,6 @@ mod tests {
     use super::*;
     use crate::commands::vaults::tests::{app, bare, emitter, form, host};
     use crate::commands::vaults::SyncStateDto;
-    use crate::state::guard;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
@@ -1125,6 +1109,8 @@ mod tests {
         git(&c, &["rev-parse", "HEAD"])
     }
 
+    /// The personal vault with a remote: review stays for it (a team vault reviews nothing,
+    /// owner 2026-11-23).
     async fn setup() -> (
         tempfile::TempDir,
         tempfile::TempDir,
@@ -1134,201 +1120,282 @@ mod tests {
     ) {
         let (r, url) = bare();
         let (d, s) = app().await;
+        let p = crate::state::test_support::pv(&s);
+        s.save_host(host(&p, "db")).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        let id = parse_id(&p).unwrap();
+        assert_eq!(
+            round(&s, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        (r, d, s, p, url)
+    }
+
+    /// Ana's team vault "Platform" with Ben, a member, both in step, and host db.
+    async fn team_pair() -> (
+        Vec<tempfile::TempDir>,
+        Arc<AppState>,
+        Arc<AppState>,
+        String,
+        String,
+    ) {
+        let (r, url) = bare();
+        let (da, a) = app().await;
+        let v = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        a.save_host(host(&v.id, "db")).unwrap();
+        let id = parse_id(&v.id).unwrap();
+        let (db, b) = app().await;
+        let file = db.path().join("ben.hopkeel-keys");
+        let file = file.to_str().unwrap().to_owned();
+        b.export_my_keys(&file, None).unwrap();
+        a.add_person(
+            emitter(),
+            &v.id,
+            &file,
+            crate::commands::members::MemberRole::Member,
+        )
+        .unwrap();
+        assert_eq!(sync(&a, &v.id).await, SyncStateDto::UpToDate);
+        b.add_team_vault(emitter(), form(&url)).await.unwrap();
+        b.trust_first_use(v.id.clone()).unwrap();
+        assert_eq!(
+            round(&b, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        (vec![r, da, db], a, b, v.id, url)
+    }
+
+    /// Activity (§6.5) lists what rounds applied, in words: a change from outside the team is
+    /// refused and never appears, a member's appears; removing the vault removes the log
+    /// (review I2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn activity_lists_applied_rounds_never_refused_and_goes_with_the_vault() {
+        let (_d, a, b, vid, url) = team_pair().await;
+        let id = parse_id(&vid).unwrap();
+        let before = a.list_activity(&vid).unwrap().rounds.len();
+        let u = outside(&url, "db.example.com", "evil.example.com");
+        let r = a.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        assert!(r.groups.is_empty(), "refused: no notice of a change {r:?}");
+        let listed = serde_json::to_string(&a.list_activity(&vid).unwrap()).unwrap();
+        assert!(!listed.contains(&u) && !listed.contains("evil.example.com"));
+        assert_eq!(a.list_activity(&vid).unwrap().rounds.len(), before);
+        // Ben's edit applies on Ana's device and is listed.
+        let _ = round(&b, emitter(), id, Op::SyncNow).await.unwrap();
+        let mut f = host(&vid, "db");
+        f.hostname = "db2.example.com".into();
+        f.id = Some(
+            b.list_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.label == "db")
+                .unwrap()
+                .id,
+        );
+        b.save_host(f).unwrap();
+        assert_eq!(
+            round(&b, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        let r = a.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        assert_eq!(r.groups.len(), 1, "{r:?}");
+        let act = a.list_activity(&vid).unwrap();
+        let text = serde_json::to_string(&act).unwrap();
+        assert!(text.contains("db2.example.com"), "{text}");
+        // Its group offers "Edit host…" on the host it touched, which still exists here.
+        let db = a.list_hosts().unwrap().into_iter().find(|h| h.label == "db");
+        assert_eq!(
+            act.rounds[0].groups[0].edits,
+            vec![super::super::targets::EditRefDto::Host {
+                id: db.unwrap().id,
+                label: "db".into()
+            }]
+        );
+        assert!(!text.contains("evil.example.com"));
+        let log = super::super::activity::log_path(&a.paths.trust, id);
+        assert!(log.exists());
+        a.remove_vault(vid.clone()).unwrap();
+        assert!(!log.exists(), "the log goes with the vault");
+    }
+
+    /// I-1: when only the push was offline, the round keeps what it fetched and applied (a
+    /// member's change), and no second, local pass replaces it (review I2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_only_offline_round_still_reports_what_it_applied() {
+        let (_d, a, b, vid, url) = team_pair().await;
+        let id = parse_id(&vid).unwrap();
+        b.save_host(host(&vid, "from-ben")).unwrap();
+        assert_eq!(
+            round(&b, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        a.save_host(host(&vid, "local")).unwrap();
+        let back = std::sync::Mutex::new(None);
+        let url2 = url.clone();
+        let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            crate::state::guard(&back).replace(unplug(&url2));
+        });
+        *crate::state::guard(&a.hooks.before_push) = Some(hook.clone());
+        let r = a.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        *crate::state::guard(&a.hooks.before_push) = None;
+        assert!(
+            matches!(r.state, SyncStateDto::Offline { .. }),
+            "{:?}",
+            r.state
+        );
+        assert!(
+            r.applied >= 1,
+            "Ben's change it applied is reported: {}",
+            r.applied
+        );
+        let restore = std::path::PathBuf::from(format!("{url}.away"));
+        std::fs::rename(restore, &url).unwrap();
+        drop(hook);
+        assert_eq!(sync(&a, &vid).await, SyncStateDto::UpToDate);
+    }
+
+    /// Review I5: a file too large for a vault freezes a team vault until an admin removes it:
+    /// a member can't (not even see the confirm), the admin sees what goes, and a stale tip is
+    /// refused; then the change is kept under a ref and the vault moves on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_admin_removes_refused_changes_and_a_member_cant() {
+        let (_d, a, b, vid, url) = team_pair().await;
+        let id = parse_id(&vid).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let c = tmp.path().join("c");
+        git(tmp.path(), &["clone", "-q", &url, c.to_str().unwrap()]);
+        std::fs::create_dir_all(c.join("snippets")).unwrap();
+        std::fs::write(
+            c.join("snippets/big.toml"),
+            vec![b'a'; hopkeel_core::store::MAX_FILE_BYTES + 1],
+        )
+        .unwrap();
+        let who = ["-c", "user.name=web", "-c", "user.email=web@example.com"];
+        git(&c, &["add", "snippets/big.toml"]);
+        git(&c, &[&who[..], &["commit", "-qm", "big"]].concat());
+        git(&c, &["push", "-q", "origin", "HEAD:main"]);
+        let u = git(&c, &["rev-parse", "HEAD"]);
+        for s in [&a, &b] {
+            assert_eq!(
+                round(s, emitter(), id, Op::SyncNow).await.unwrap(),
+                SyncStateDto::ChangesRefused { refused: 1 }
+            );
+        }
+        let row = |s: &AppState| {
+            s.list_vaults()
+                .unwrap()
+                .into_iter()
+                .find(|x| x.id == vid)
+                .unwrap()
+                .refused
+                .unwrap()
+        };
+        assert!(row(&b).waiting);
+        assert_eq!(
+            b.preview_remove_refused(&vid).unwrap_err().kind,
+            "Forbidden"
+        );
+        let e = b
+            .remove_refused_changes(emitter(), &vid, &u, true)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        let p = a.preview_remove_refused(&vid).unwrap();
+        assert_eq!(p.tip, u);
+        assert_eq!(p.changes.len(), 1);
+        assert_eq!(
+            (p.changes[0].by.clone(), p.changes[0].why.as_str()),
+            (None, "Holds a file too large for a vault")
+        );
+        let e = a
+            .remove_refused_changes(emitter(), &vid, &u, false)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput", "needs the confirm");
+        assert_eq!(
+            a.remove_refused_changes(emitter(), &vid, &u, true)
+                .await
+                .unwrap(),
+            SyncStateDto::UpToDate
+        );
+        let kept = format!("{}{u}", hopkeel_core::sync::REFUSED_PREFIX);
+        assert_eq!(
+            git(Path::new(&url), &["rev-parse", &kept]),
+            u,
+            "kept on the remote"
+        );
+        assert!(!row(&a).waiting);
+        a.save_host(host(&vid, "after")).unwrap();
+        assert_eq!(sync(&a, &vid).await, SyncStateDto::UpToDate);
+        assert_eq!(
+            round(&b, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert!(b.list_hosts().unwrap().iter().any(|h| h.label == "after"));
+    }
+
+    /// A team vault reviews nothing: a change from outside it is refused, said in the Sync
+    /// center until Dismiss, and every review action is refused here as in core.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn team_vault_refuses_outside_changes_and_every_review_action() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
         let v = s
             .create_team_vault(emitter(), "Platform team".into(), form(&url))
             .await
             .unwrap();
         s.save_host(host(&v.id, "db")).unwrap();
         let id = parse_id(&v.id).unwrap();
-        assert_eq!(
-            round(&s, emitter(), id, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
-        (r, d, s, v.id, url)
-    }
-
-    /// Sync center tiny round (N1): an ignored change that stops waiting without being accepted
-    /// (a signed child trusted once its parent is accepted) never hides one that still waits.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_ignored_change_trusted_through_its_parent_hides_nothing_still_waiting() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let id = parse_id(&vid).unwrap();
-        // Cara, an admin, joins.
-        let (_dc, cara) = app().await;
-        let b = cara
-            .with(|u| crate::commands::members::my_bundle(u))
-            .unwrap();
-        s.add_person_bundle(emitter(), id, &b, hopkeel_core::policy::Role::Admin, &[])
-            .unwrap();
-        assert_eq!(sync(&s, &vid).await, SyncStateDto::UpToDate);
-        cara.add_team_vault(emitter(), form(&url)).await.unwrap();
-        cara.trust_first_use(vid.clone()).unwrap();
-        // P: from an unknown device. C: Cara's signed change on top of P. X: unsigned, on C.
-        let p = outside(&url, "db.example.com", "p.example.com");
-        let _ = sync(&cara, &vid).await;
-        cara.accept_change_flow(emitter(), &vid, &p).await.unwrap();
-        cara.save_host(host(&vid, "web")).unwrap();
-        let _ = sync(&cara, &vid).await;
-        let c = git(Path::new(&url), &["rev-parse", "main"]);
-        assert_ne!(c, p, "Cara's change went out");
-        let x = outside(&url, "p.example.com", "x.example.com");
-        assert_eq!(
-            sync(&s, &vid).await,
-            SyncStateDto::WaitingForReview { unverified: 3 }
-        );
-        s.keep_ignoring(&vid, &c).unwrap();
-        s.accept_change_flow(emitter(), &vid, &p).await.unwrap();
-        let l = s.list_changes(&vid, true).unwrap();
-        let waiting: Vec<_> = l
-            .changes
-            .iter()
-            .filter(|ch| ch.kind == ChangeKind::Unverified)
-            .map(|ch| ch.id.clone())
-            .collect();
-        assert_eq!(waiting, [x], "only X still waits");
-        let v = s
-            .list_vaults()
+        assert_eq!(sync(&s, &v.id).await, SyncStateDto::UpToDate);
+        let u = outside(&url, "db.example.com", "evil.example.com");
+        let r = s.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        assert_eq!(r.refused_new, 1, "said once");
+        assert_eq!(r.state, SyncStateDto::UpToDate);
+        let row = |s: &AppState| {
+            s.list_vaults()
+                .unwrap()
+                .into_iter()
+                .find(|x| x.id == v.id)
+                .unwrap()
+        };
+        let shown = row(&s).refused.unwrap();
+        assert_eq!(shown.kind, crate::commands::refused::RefusedKind::Outside);
+        assert_eq!(shown.changes[0].id, u);
+        assert_eq!(shown.changes[0].why, "File edited outside Hopkeel");
+        assert_eq!(row(&s).unverified, 0, "nothing waits for review");
+        let host_now = s
+            .list_hosts()
             .unwrap()
             .into_iter()
-            .find(|v| v.id == vid)
+            .find(|h| h.label == "db")
             .unwrap();
-        assert_eq!((v.unverified, v.ignored), (1, 0), "X still counts");
+        assert_eq!(host_now.hostname, "db.example.com", "never applied");
+        let e = s
+            .accept_up_to_flow(emitter(), &v.id, Some(&u))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        let e = s
+            .accept_up_to_flow(emitter(), &v.id, None)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        let e = s
+            .endorse_change_flow(emitter(), &v.id, &u)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        assert_eq!(s.keep_ignoring(&v.id, &u).unwrap_err().kind, "Forbidden");
+        s.dismiss_refused(&v.id).unwrap();
+        assert!(row(&s).refused.is_none());
     }
 
     async fn sync(s: &Arc<AppState>, vid: &str) -> SyncStateDto {
         round(s, emitter(), parse_id(vid).unwrap(), Op::SyncNow)
             .await
             .unwrap()
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn accept_is_local_moves_the_head_and_survives_lock_unlock() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let u = outside(&url, "db.example.com", "evil.example.com");
-        assert_eq!(
-            sync(&s, &vid).await,
-            SyncStateDto::WaitingForReview { unverified: 1 }
-        );
-        let l = s.list_changes(&vid, false).unwrap();
-        assert_eq!(l.waiting, 1);
-        let card = &l.changes[0];
-        assert_eq!(
-            (card.id.as_str(), card.kind),
-            (u.as_str(), ChangeKind::Unverified)
-        );
-        assert_eq!(card.reason.as_deref(), Some("File edited outside Hopkeel"));
-        assert_eq!(card.security, vec!["address changed".to_string()]);
-        assert_eq!(card.values.len(), 1);
-        let v = &card.values[0];
-        assert_eq!(
-            (
-                v.file.as_str(),
-                v.field.as_str(),
-                v.before.as_str(),
-                v.after.as_str()
-            ),
-            ("db", "address", "db.example.com", "evil.example.com")
-        );
-        assert!(
-            card.can_endorse && card.endorse_reason.is_none(),
-            "{card:?}"
-        );
-        assert!(card.note.is_some());
-        assert_eq!(l.me, "You · admin");
-        assert!(l.changes[1..]
-            .iter()
-            .all(|c| c.kind == ChangeKind::Verified));
-
-        s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
-        let clone = s.paths.teams.join(&vid);
-        assert_eq!(
-            git(&clone, &["rev-parse", "HEAD"]),
-            u,
-            "no commit of its own"
-        );
-        assert_eq!(
-            git(Path::new(&url), &["rev-parse", "main"]),
-            u,
-            "nothing pushed"
-        );
-        let l = s.list_changes(&vid, false).unwrap();
-        assert_eq!(
-            (l.waiting, l.trusted.clone()),
-            (0, Some(u[..7].to_string()))
-        );
-        assert_eq!(l.changes[0].kind, ChangeKind::Accepted);
-        assert!(s
-            .accept_change_flow(emitter(), &vid, &"0".repeat(40))
-            .await
-            .is_err());
-        assert_eq!(
-            sync(&s, &vid).await,
-            SyncStateDto::UpToDate,
-            "the engine goes on from U"
-        );
-
-        s.lock().await.unwrap();
-        s.unlock("correct horse battery".into()).unwrap();
-        let l = s.list_changes(&vid, false).unwrap();
-        assert_eq!(l.changes[0].kind, ChangeKind::Accepted, "{l:?}");
-        assert_eq!(l.trusted, Some(u[..7].to_string()));
-    }
-
-    /// Activity (§6.5) lists what rounds applied, in words, newest round first; an unverified
-    /// change never appears, an accepted one is tagged; the round's event carries one group per
-    /// change for its notice; removing the vault removes the log.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn activity_lists_applied_rounds_never_unverified_and_goes_with_the_vault() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let id = parse_id(&vid).unwrap();
-        assert!(s.list_activity(&vid).unwrap().rounds.is_empty());
-        let u = outside(&url, "db.example.com", "evil.example.com");
-        let r = s.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
-        assert!(r.groups.is_empty(), "unverified: no notice {r:?}");
-        assert!(s.list_activity(&vid).unwrap().rounds.is_empty());
-        s.review_act(id, |_, trust, _, _| {
-            verify::accept(trust, &ChangeId(u.clone()));
-            Ok(())
-        })
-        .unwrap();
-        let r = s.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
-        assert_eq!(r.groups.len(), 1, "{r:?}");
-        let g = &r.groups[0];
-        assert_eq!(
-            (g.change.as_str(), g.text.as_str(), g.security),
-            (u.as_str(), "Someone changed host db", 1)
-        );
-        let a = s.list_activity(&vid).unwrap();
-        assert_eq!(a.rounds.len(), 1, "{a:?}");
-        let g = &a.rounds[0].groups[0];
-        assert_eq!((g.id.as_str(), g.kind), (u.as_str(), ChangeKind::Accepted));
-        assert_eq!(g.folder, Some(vec![]));
-        assert_eq!(g.items.len(), 1);
-        let i = &g.items[0];
-        assert_eq!(
-            (i.file.as_str(), i.text.as_str(), i.security),
-            ("db", "address db.example.com → evil.example.com", true)
-        );
-        let text = serde_json::to_string(&a).unwrap();
-        assert!(!text.contains("sealed") && !text.contains("age-encryption"));
-        // The card's summary is the human one too.
-        let card = s.list_changes(&vid, false).unwrap().changes.remove(0);
-        assert_eq!(
-            card.summary,
-            vec!["db · address db.example.com → evil.example.com"]
-        );
-        // Both rows offer "Edit host…" on the host it touched, which still exists here.
-        let db = s.list_hosts().unwrap().remove(0);
-        let edit = vec![super::super::targets::EditRefDto::Host {
-            id: db.id.clone(),
-            label: "db".into(),
-        }];
-        assert_eq!(card.edits, edit);
-        assert_eq!(g.edits, edit);
-        let log = super::super::activity::log_path(&s.paths.trust, id);
-        assert!(log.exists());
-        s.remove_vault(vid.clone()).unwrap();
-        assert!(!log.exists(), "the log goes with the vault");
     }
 
     /// A card names a signer only when the change verifies in its own right: an accepted change
@@ -1480,6 +1547,15 @@ mod tests {
         assert_eq!((team(&s).unverified, team(&s).ignored), (1, 1));
         let shown = s.list_changes(&vid, true).unwrap();
         assert!(shown.changes.iter().any(|c| c.id == u1 && c.ignored));
+        // The card offers "Edit host…" on the host it touched, which still exists here.
+        let db = s.list_hosts().unwrap().remove(0);
+        assert_eq!(
+            shown.changes.iter().find(|c| c.id == u1).map(|c| c.edits.clone()),
+            Some(vec![super::super::targets::EditRefDto::Host {
+                id: db.id,
+                label: "db".into()
+            }])
+        );
         // Only a waiting change can be ignored.
         let trusted = l.changes[0].id.clone();
         assert!(s.keep_ignoring(&vid, &trusted).is_err());
@@ -1539,88 +1615,6 @@ mod tests {
         let (from, to) = (PathBuf::from(url), PathBuf::from(format!("{url}.away")));
         std::fs::rename(&from, &to).unwrap();
         move || std::fs::rename(&to, &from).unwrap()
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn offline_accept_takes_effect_from_the_last_fetch() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let u = outside(&url, "db.example.com", "off.example.com");
-        let _ = sync(&s, &vid).await;
-        let back = unplug(&url);
-        s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
-        let clone = s.paths.teams.join(&vid);
-        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), u, "applied, offline");
-        let l = s.list_changes(&vid, false).unwrap();
-        assert_eq!((l.waiting, l.trusted), (0, Some(u[..7].to_string())));
-        assert!(matches!(
-            s.list_vaults().unwrap()[1].state,
-            SyncStateDto::Offline { .. }
-        ));
-        back();
-        assert_eq!(sync(&s, &vid).await, SyncStateDto::UpToDate);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn offline_endorse_commits_and_is_queued_until_the_server_is_back() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let u = outside(&url, "db.example.com", "off.example.com");
-        let _ = sync(&s, &vid).await;
-        let back = unplug(&url);
-        let e = s.endorse_change_flow(emitter(), &vid, &u).await.unwrap();
-        let clone = s.paths.teams.join(&vid);
-        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), e);
-        let l = s.list_changes(&vid, false).unwrap();
-        let card = l.changes.iter().find(|c| c.id == u).unwrap();
-        assert_eq!(
-            card.kind,
-            ChangeKind::Endorsed,
-            "not Verified before the team has it"
-        );
-        assert_eq!(
-            card.note.as_deref(),
-            Some("Endorsed. It reaches the team at the next sync.")
-        );
-        assert!(l.accepted.is_empty(), "endorsed, not accepted-only");
-        back();
-        assert_eq!(sync(&s, &vid).await, SyncStateDto::UpToDate);
-        assert_eq!(git(Path::new(&url), &["rev-parse", "main"]), e);
-        let l = s.list_changes(&vid, false).unwrap();
-        let card = l.changes.iter().find(|c| c.id == u).unwrap();
-        assert_eq!((card.kind, card.note.clone()), (ChangeKind::Verified, None));
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn review_actions_are_busy_while_a_round_holds_the_vault() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let u = outside(&url, "db.example.com", "busy.example.com");
-        let _ = sync(&s, &vid).await;
-        let id = parse_id(&vid).unwrap();
-        let (parked_tx, parked) = tokio::sync::oneshot::channel();
-        let (resume, resume_rx) = tokio::sync::oneshot::channel();
-        crate::state::guard(&s.hooks.park_at).insert("sync", (parked_tx, resume_rx));
-        let first = tokio::spawn({
-            let s = s.clone();
-            async move { round(&s, emitter(), id, Op::Background).await }
-        });
-        parked.await.unwrap();
-        // The team vault is out of `Vaults` while the round runs: Busy, never "unknown vault".
-        assert_eq!(s.list_changes(&vid, false).unwrap_err().kind, "Busy");
-        assert_eq!(s.change_diff(&vid, &u).unwrap_err().kind, "Busy");
-        assert_eq!(s.keep_ignoring(&vid, &u).unwrap_err().kind, "Busy");
-        let e = s.accept_change_flow(emitter(), &vid, &u).await.unwrap_err();
-        assert_eq!(e.kind, "Busy");
-        let e = s
-            .endorse_change_flow(emitter(), &vid, &u)
-            .await
-            .unwrap_err();
-        assert_eq!(e.kind, "Busy");
-        resume.send(()).unwrap();
-        let _ = first.await.unwrap();
-        let l = s.list_changes(&vid, false).unwrap();
-        assert!(
-            l.accepted.is_empty() && l.changes[0].kind == ChangeKind::Unverified,
-            "nothing changed"
-        );
     }
 
     /// Sync center tiny round (N3): when the trust file can't be saved, the accept is undone in
@@ -1806,261 +1800,23 @@ mod tests {
         );
     }
 
-    /// I-1: when only the push was offline, the round keeps what it fetched and applied (its
-    /// applied changes and take-once notices), and no second, local pass replaces it.
+    /// C3: the personal vault with a remote keeps its working Changes page (review stays there).
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_push_only_offline_round_still_reports_what_it_applied() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let id = parse_id(&vid).unwrap();
-        let u = outside(&url, "db.example.com", "acc.example.com");
-        let _ = sync(&s, &vid).await;
-        s.save_host(host(&vid, "local")).unwrap();
-        s.review_act(id, |_, t, _, _| {
-            verify::accept(t, &ChangeId(u.clone()));
-            Ok(())
-        })
-        .unwrap();
-        let back = std::sync::Mutex::new(None);
-        let url2 = url.clone();
-        let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            crate::state::guard(&back).replace(unplug(&url2));
-        });
-        *crate::state::guard(&s.hooks.before_push) = Some(hook.clone());
-        let r = s.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
-        *crate::state::guard(&s.hooks.before_push) = None;
-        assert!(
-            matches!(r.state, SyncStateDto::Offline { .. }),
-            "{:?}",
-            r.state
-        );
-        assert!(
-            r.applied >= 1,
-            "the accepted change it applied is reported: {}",
-            r.applied
-        );
-        let restore = std::path::PathBuf::from(format!("{url}.away"));
-        std::fs::rename(restore, &url).unwrap();
-        drop(hook);
-        assert_eq!(sync(&s, &vid).await, SyncStateDto::UpToDate);
-    }
-
-    /// Host badges (board M3Signing) follow Changes' pending set: only the host the waiting change
-    /// touches; Keep ignoring still badges; Accept for me clears it. The text names no one here
-    /// and holds the new value of a security-relevant field only.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn badge_only_where_unverified_waits() {
-        let (_r, _d, s, vid, url) = setup().await;
-        s.save_host(host(&vid, "web")).unwrap();
-        let _ = sync(&s, &vid).await;
-        let badges = |s: &AppState| -> Vec<(String, Option<String>, u32)> {
-            s.list_hosts()
-                .unwrap()
-                .into_iter()
-                .map(|h| (h.label, h.unverified_change, h.unverified_waiting))
-                .collect()
-        };
-        assert!(badges(&s).iter().all(|b| b.1.is_none() && b.2 == 0));
-        let u = outside(&url, "db.example.com", "evil.example.com");
-        let _ = sync(&s, &vid).await;
-        let want = "A newer version, not signed by a member: address set to “evil.example.com”. \
-                    Hopkeel keeps using the trusted version. Review in Platform team › Changes.";
-        let b = badges(&s);
-        assert!(b.contains(&("db".into(), Some(want.into()), 1)), "{b:?}");
-        assert!(
-            b.iter().filter(|x| x.0 != "db").all(|x| x.1.is_none()),
-            "{b:?}"
-        );
-        s.keep_ignoring(&vid, &u).unwrap();
-        assert!(
-            badges(&s).contains(&("db".into(), Some(want.into()), 1)),
-            "still waiting"
-        );
-        let u2 = outside(&url, "evil.example.com", "worse.example.com");
-        let _ = sync(&s, &vid).await;
-        let db = badges(&s).into_iter().find(|x| x.0 == "db").unwrap();
-        assert_eq!(db.2, 2);
-        assert!(db.1.unwrap().contains("2 changes to this host wait."));
-        s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
-        s.accept_change_flow(emitter(), &vid, &u2).await.unwrap();
-        assert!(
-            badges(&s).iter().all(|b| b.1.is_none()),
-            "accepted for me: no badge"
-        );
-        s.lock().await.unwrap();
-        assert!(guard(&s.badges.map).is_empty(), "lock drops them");
-    }
-
-    /// I-4 / I-5: a read that fails is never kept (the next list badges); a read that a lock or
-    /// a removal overtook is never kept either.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn badges_are_kept_only_when_whole_and_current() {
-        use std::sync::atomic::Ordering;
-        let (_r, _d, s, vid, url) = setup().await;
-        let id = parse_id(&vid).unwrap();
-        let _ = outside(&url, "db.example.com", "evil.example.com");
-        let _ = sync(&s, &vid).await;
-        let db = |s: &AppState| {
-            s.list_hosts()
-                .unwrap()
-                .into_iter()
-                .find(|h| h.label == "db")
-                .unwrap()
-                .unverified_change
-        };
-        s.hooks.fail_badges.store(true, Ordering::SeqCst);
-        assert_eq!(db(&s), None, "this read failed");
-        assert!(
-            guard(&s.badges.map).get(&id).is_none(),
-            "and nothing was kept"
-        );
-        s.hooks.fail_badges.store(false, Ordering::SeqCst);
-        // Overtaken: the vault's badges are dropped while this read runs.
-        *guard(&s.hooks.before_keep_badges) = Some(Arc::new({
-            let s = s.clone();
-            move || s.badges.forget(id)
-        }));
-        assert!(db(&s).is_some(), "shown this time");
-        assert!(guard(&s.badges.map).get(&id).is_none(), "but not kept");
-        *guard(&s.hooks.before_keep_badges) = None;
-        assert!(db(&s).is_some());
-        assert!(guard(&s.badges.map).get(&id).is_some(), "kept now");
-        // Removing the vault drops them.
-        s.remove_vault(vid.clone()).unwrap();
-        assert!(guard(&s.badges.map).get(&id).is_none());
-    }
-
-    /// C3: the personal vault with a remote badges too, and its "Review in Personal › Changes"
-    /// leads to a working Changes page for it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn personal_vault_badges_and_its_changes_page_works() {
+    async fn personal_vault_changes_page_works() {
         use crate::state::test_support::pv;
         let (_r, url) = bare();
         let (_d, s) = app().await;
         let p = pv(&s);
         s.save_host(host(&p, "db")).unwrap();
         s.set_personal_remote(emitter(), form(&url)).await.unwrap();
-        let name = s.vault_info().unwrap().name;
         let u = outside(&url, "db.example.com", "evil.example.com");
         assert_eq!(
             sync(&s, &p).await,
             SyncStateDto::WaitingForReview { unverified: 1 }
         );
-        let badge = s
-            .list_hosts()
-            .unwrap()
-            .into_iter()
-            .find(|h| h.label == "db")
-            .unwrap()
-            .unverified_change
-            .unwrap();
-        assert!(
-            badge.ends_with(&format!("Review in {name} › Changes.")),
-            "{badge}"
-        );
         let l = s.list_changes(&p, false).unwrap();
         assert_eq!((l.waiting, l.changes[0].id.as_str()), (1, u.as_str()));
         assert!(!s.change_diff(&p, &u).unwrap().files.is_empty());
-    }
-
-    /// I-A: a harmless change first, then an evil one: the badge words both, the security-
-    /// relevant part first, never only the oldest.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_later_security_change_is_never_pushed_out_of_the_badge() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let _c1 = outside(&url, "label = \"db\"", "label = \"db2\"");
-        let _c2 = outside(&url, "db.example.com", "evil.example.com");
-        let _ = sync(&s, &vid).await;
-        let db = s
-            .list_hosts()
-            .unwrap()
-            .into_iter()
-            .find(|h| h.label == "db")
-            .unwrap();
-        assert_eq!(
-            db.unverified_change.as_deref(),
-            Some(
-                "A newer version, not signed by a member: address set to “evil.example.com”, \
-                 label changed. Hopkeel keeps using the trusted version. 2 changes to this host \
-                 wait. Review in Platform team › Changes."
-            )
-        );
-    }
-
-    /// I-C: a partial read (one change that can't be read) is kept under its key, so the next
-    /// list doesn't read everything again.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_partial_read_is_kept_under_its_key() {
-        use std::sync::atomic::Ordering;
-        let (_r, _d, s, vid, url) = setup().await;
-        let id = parse_id(&vid).unwrap();
-        let _ = outside(&url, "db.example.com", "evil.example.com");
-        let _ = sync(&s, &vid).await;
-        s.hooks.partial_badges.store(true, Ordering::SeqCst);
-        let _ = s.list_hosts().unwrap();
-        s.hooks.partial_badges.store(false, Ordering::SeqCst);
-        assert!(guard(&s.badges.map).get(&id).is_some(), "kept");
-    }
-
-    /// I-D: the trusted admins are named as the team's head names them. An accepted outside
-    /// change that moves this device under "Mallory" never makes Settings read "Mallory".
-    #[tokio::test(flavor = "multi_thread")]
-    async fn trusted_admins_are_named_by_the_team_head() {
-        let (_r, _d, s, vid, url) = setup().await;
-        let id = parse_id(&vid).unwrap();
-        let (me, path) = s
-            .with(|u| {
-                let o = u.vaults.get(id).unwrap();
-                let me = u.keys.person().to_string();
-                let st = o.vault.store().unwrap();
-                let head = st.head()?.unwrap();
-                let path = st
-                    .list_at(&head)?
-                    .into_iter()
-                    .find(|p| {
-                        p.starts_with(".hopkeel/members/")
-                            && String::from_utf8(st.read_at(&head, p).unwrap().unwrap())
-                                .unwrap()
-                                .contains(&me)
-                    })
-                    .unwrap();
-                Ok((me, path))
-            })
-            .unwrap();
-        assert_eq!(s.commit_signing().unwrap().vaults[0].admins, "You");
-        // Another person ("Mallory", a new id) now holds this device's key.
-        let d = tempfile::tempdir().unwrap();
-        let c = d.path().join("c");
-        git(d.path(), &["clone", "-q", &url, c.to_str().unwrap()]);
-        let t = std::fs::read_to_string(c.join(&path)).unwrap();
-        let name_line = t
-            .lines()
-            .find(|l| l.starts_with("name = "))
-            .unwrap()
-            .to_owned();
-        let t = t
-            .replace(&me, &EntityId::new().to_string())
-            .replace(&name_line, "name = \"Mallory\"");
-        std::fs::write(c.join(&path), t).unwrap();
-        let who = ["-c", "user.name=web", "-c", "user.email=web@example.com"];
-        git(&c, &[&who[..], &["commit", "-qam", "web edit"]].concat());
-        git(&c, &["push", "-q", "origin", "HEAD:main"]);
-        let u = git(&c, &["rev-parse", "HEAD"]);
-        let _ = sync(&s, &vid).await;
-        s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
-        let local = s
-            .with(|u| {
-                Ok(u.vaults
-                    .get(id)
-                    .unwrap()
-                    .vault
-                    .policy()
-                    .members
-                    .iter()
-                    .any(|m| m.name == "Mallory"))
-            })
-            .unwrap();
-        assert!(local, "this device's own copy now says Mallory");
-        assert_eq!(s.commit_signing().unwrap().vaults[0].admins, "You");
     }
 
     #[test]
