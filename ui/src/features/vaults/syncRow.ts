@@ -3,7 +3,7 @@ import type { VaultSummaryDto } from "../../bindings";
 /** The shape of a row's status mark (A-07: always beside its text). */
 export type Dot = "ok" | "sync" | "off" | "behind" | "fail" | "loc" | "paused";
 export type LoudButton = {
-  id: "review" | "resolve" | "whatnow" | "details" | "discard" | "signin" | "token";
+  id: "review" | "refused" | "resolve" | "whatnow" | "details" | "discard" | "signin" | "token";
   label: string;
 };
 /** A footer row: quiet (one line of shape + text) or loud (a status box with its buttons, M3SyncStatus / M3SyncStates). */
@@ -45,6 +45,14 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
         title: plural(s.unverified, "unverified change"),
         detail: "Still using the trusted version",
         buttons: [{ id: "review", label: "Review" }],
+      };
+    case "ChangesRefused":
+      return {
+        kind: "loud",
+        tone: "warn",
+        title: plural(s.refused, "change") + " refused",
+        detail: "Nothing in your vault changed",
+        buttons: [{ id: "refused", label: "Show" }],
       };
     case "Conflicts":
       return {

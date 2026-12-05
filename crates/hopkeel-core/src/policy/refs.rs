@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::access::{normalise, Policy};
 use super::rotation::CredKind;
 use super::Tree;
 use crate::model::*;
@@ -31,24 +30,6 @@ pub(super) struct Index {
 
 pub(super) fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     toml::from_str(std::str::from_utf8(bytes).ok()?).ok()
-}
-
-/// The area of host folder `segs`: `"prod/databases/"`. None (admins only) for the root and for
-/// a top-level folder named `snippets` or `views`, whose area names belong to those kinds.
-pub(super) fn host_area(segs: &[String]) -> Option<String> {
-    match segs.first().map(|s| s.to_lowercase()).as_deref() {
-        None | Some("snippets" | "views") => None,
-        Some(_) => Some(normalise(&segs.join("/"))),
-    }
-}
-
-/// The areas a change to folder `segs`'s settings reaches: the folder and every area below it
-/// with a rule of its own, since those inherit the settings. None: admins only.
-pub(super) fn folder_areas(p: &Policy, segs: &[String]) -> Option<Vec<String>> {
-    let area = host_area(segs)?;
-    let mut out = p.areas_below(&area);
-    out.insert(0, area);
-    Some(out)
 }
 
 impl Index {
@@ -89,18 +70,6 @@ impl Index {
             }
         }
         Ok(idx)
-    }
-
-    /// The areas of every host file carrying `id` (a duplicated id may sit in several folders);
-    /// None when there is none or any of them is admins only.
-    pub(super) fn host_areas(&self, id: EntityId) -> Option<Vec<String>> {
-        let areas: Option<Vec<String>> = self
-            .hosts
-            .iter()
-            .filter(|(_, h)| h.id == id)
-            .map(|(f, _)| host_area(f))
-            .collect();
-        areas.filter(|a| !a.is_empty())
     }
 
     /// What `n` points at directly.
@@ -270,18 +239,6 @@ impl Index {
         out
     }
 
-    /// Whether any host or folder settings reach `secret` (through identities, keys and jumps).
-    pub(super) fn referenced(&self, secret: EntityId) -> bool {
-        let target = Node::Secret(secret);
-        self.hosts
-            .iter()
-            .any(|(_, h)| self.reach(vec![Node::Host(h.id)]).contains(&target))
-            || self.folders.iter().any(|(_, s)| {
-                self.reach(settings(s.identity, s.jump.as_deref(), s.secret_ids()))
-                    .contains(&target)
-            })
-    }
-
     /// How many identities sign in with key `key`.
     pub(super) fn key_users(&self, key: EntityId) -> usize {
         self.identities
@@ -313,29 +270,6 @@ impl Index {
             })
             .count();
         u32::try_from(n).unwrap_or(u32::MAX)
-    }
-
-    /// For every referrer that reaches any of `targets`, the areas it sits in (None: admins
-    /// only). A host's area is its folder's; a folder's settings reach the areas `folder_areas`
-    /// lists.
-    // shortcut: one walk per referrer (quadratic in hosts with jumps); index reverse edges if vaults grow large.
-    pub(super) fn referrers(
-        &self,
-        p: &Policy,
-        targets: &HashSet<Node>,
-    ) -> Vec<Option<Vec<String>>> {
-        let hits = |start: Vec<Node>| !self.reach(start).is_disjoint(targets);
-        let hosts = self
-            .hosts
-            .iter()
-            .filter(|(_, h)| hits(vec![Node::Host(h.id)]))
-            .map(|(f, _)| host_area(f).map(|a| vec![a]));
-        let folders = self
-            .folders
-            .iter()
-            .filter(|(_, s)| hits(settings(s.identity, s.jump.as_deref(), s.secret_ids())))
-            .map(|(f, _)| folder_areas(p, f));
-        hosts.chain(folders).collect()
     }
 }
 

@@ -616,6 +616,15 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 - **SEC-08** Clean room: name no other SSH or terminal product, and copy no code, strings, assets
   or design from one (`CLEAN_ROOM.md`).
   **Why:** licensing and independence. `review`
+- **SEC-09** A verifier change that newly accepts something bumps the vault format's major version
+  (`FORMAT_VERSION` in `vault/store.rs`). That covers a new top-level folder, a new key type, a new
+  manifest format and any relaxation of the write rule (`policy::may_write`). Older builds then open
+  the vault read-only instead of judging the new changes refused. The bump lands in its own
+  admin-signed change, before the first change that relies on the new rule: an older build that met
+  the new change first would refuse it and never reach the bump on that line.
+  **Why:** a team vault takes changes no member signed off the remote (review C1, 2026-12-05); an
+  older build that refuses what a newer one accepts must never be in a position to judge them.
+  `review`
 
 ## Performance (terminal-specific)
 

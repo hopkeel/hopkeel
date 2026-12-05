@@ -1,13 +1,12 @@
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { create } from "zustand";
-import { JOIN_EVENT, commands, type AccessRuleDto, type JoinEvent, type JoinRequestDto } from "../../../bindings";
+import { JOIN_EVENT, commands, type JoinEvent, type JoinRequestDto } from "../../../bindings";
 import { errText, useHosts } from "../../../state/hosts";
 import { Confirm } from "../../hosts/common";
 import { brief, notify, useNotices } from "../../notify/store";
 import { bumpMembers } from "../members/Members";
 import { dropJoinPrefill } from "./JoinVault";
-import { LEVELS, PlanNote, granted } from "../members/rules";
 import { ReceivedChip } from "../../nearby/NearbySection";
 import { receivedNearby } from "../../nearby/useNearby";
 import "../members/members.css";
@@ -167,35 +166,14 @@ export function JoinHost() {
   );
 }
 
-/** Approve… (M3Invite 4b): who asks, every device and its fingerprint, the recovery key, the invite's access and what
- * saving re-encrypts. Approve sends the digest of exactly this bundle; a different one is refused. */
+/** Approve… (M3Invite 4b): who asks, every device and its fingerprint and the recovery key; they join as a member. Approve sends the digest of exactly this bundle; a different one is refused. */
 function Approve({ a, onClose }: Readonly<{ a: Asked; onClose: () => void }>) {
   const r = a.request;
-  const [rules, setRules] = useState<AccessRuleDto[] | null>(null);
-  const [plan, setPlan] = useState<{ secrets: number | null; why: string | null } | null>(null);
-  useEffect(() => {
-    let live = true;
-    commands
-      .listInvites(a.vault_id)
-      .then((all) => {
-        const got = granted(all.find((i) => i.id === a.invite_id)?.rules ?? []);
-        if (live) setRules(got);
-        return commands.previewAccess(a.vault_id, null, "member", got);
-      })
-      .then(
-        (p) => live && setPlan({ secrets: p.secrets, why: null }),
-        (e: unknown) => live && setPlan({ secrets: null, why: errText(e) }),
-      );
-    return () => {
-      live = false;
-    };
-  }, [a.vault_id, a.invite_id]);
   return (
     <Confirm
       title={`Add ${r.name} to ${a.vault_name}?`}
       action={`Approve ${r.name}`}
       tone="primary"
-      ready={rules !== null}
       onClose={onClose}
       body={
         <>
@@ -210,18 +188,7 @@ function Approve({ a, onClose }: Readonly<{ a: Asked; onClose: () => void }>) {
             <dt>Recovery key</dt>
             <dd className="mono">{r.recovery}</dd>
             <dt>Access</dt>
-            <dd>
-              {rules === null
-                ? "…"
-                : rules.length === 0
-                  ? "No folders yet"
-                  : rules.map((x) => (
-                      <span key={x.area} className="j-rule">
-                        <span className="mono">{x.area}</span>
-                        <span className="v-chip">{LEVELS.find(([l]) => l === x.level)?.[1]}</span>
-                      </span>
-                    ))}
-            </dd>
+            <dd>Member: sees and changes everything</dd>
             {receivedNearby.has(r.request_id) && (
               <>
                 <dt>Request</dt>
@@ -231,12 +198,6 @@ function Approve({ a, onClose }: Readonly<{ a: Asked; onClose: () => void }>) {
               </>
             )}
           </dl>
-          {plan?.why && (
-            <p role="alert" className="err small">
-              {plan.why}
-            </p>
-          )}
-          <PlanNote plan={plan} who={`${r.name}'s devices`} />
         </>
       }
       onConfirm={async () => {

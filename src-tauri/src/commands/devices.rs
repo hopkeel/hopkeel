@@ -1452,7 +1452,7 @@ impl AppState {
             })?;
             let mut trust =
                 invite::pin_trust(vault, &fu, &anchor).map_err(|e| pin_failed(e.into()))?;
-            let out = engine::checkout_trusted(&mut *store, &mut trust)?;
+            let out = engine::checkout_trusted(&mut *store, &mut trust, false)?;
             let head = trust
                 .trusted_head
                 .clone()
@@ -1839,7 +1839,6 @@ pub async fn add_my_device(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::members::{AccessRuleDto, LevelDto};
     use crate::commands::vault::AppStatus;
     use crate::commands::vaults::tests::{app, bare, emitter, form, host, send};
     use hopkeel_core::policy::Role;
@@ -2418,11 +2417,7 @@ mod tests {
         let bundle = ben
             .with(|u| crate::commands::members::my_bundle(u))
             .unwrap();
-        let rules = [AccessRuleDto {
-            area: "prod".into(),
-            level: LevelDto::Viewer,
-        }];
-        a.add_person_bundle(emitter(), tid, &bundle, Role::Member, &rules)
+        a.add_person_bundle(emitter(), tid, &bundle, Role::Member)
             .unwrap();
         // A prod host with a sealed variable: Ben may read it, but only an admin or a prod
         // editor may rewrite it.
@@ -2455,8 +2450,8 @@ mod tests {
         let team = done.vaults.iter().find(|v| v.vault_id == t.id).unwrap();
         assert_eq!(team.error, None);
         assert_eq!(
-            team.waiting, 1,
-            "the prod secret waits for an admin: {team:?}"
+            team.waiting, 0,
+            "a member re-seals every secret for the new device: {team:?}"
         );
         assert_eq!(team.state, Some(SyncStateDto::UpToDate), "{team:?}");
         // Ana's round takes Ben's change as verified (nothing waits for review).
@@ -2478,7 +2473,7 @@ mod tests {
             .await
             .unwrap();
         let team = r.vaults.iter().find(|v| v.vault_id == t.id).unwrap();
-        assert_eq!(team.waiting, 1, "{team:?}");
+        assert_eq!(team.waiting, 0, "{team:?}");
         assert_eq!(
             round(&ben, emitter(), tid, Op::SyncNow).await.unwrap(),
             SyncStateDto::UpToDate
@@ -2538,17 +2533,13 @@ mod tests {
         let cb = cara
             .with(|u| crate::commands::members::my_bundle(u))
             .unwrap();
-        a.add_person_bundle(emitter(), tid, &cb, Role::Admin, &[])
+        a.add_person_bundle(emitter(), tid, &cb, Role::Admin)
             .unwrap();
         let (_db, ben) = app().await;
         let bundle = ben
             .with(|u| crate::commands::members::my_bundle(u))
             .unwrap();
-        let rules = [AccessRuleDto {
-            area: "prod".into(),
-            level: LevelDto::Viewer,
-        }];
-        a.add_person_bundle(emitter(), tid, &bundle, Role::Member, &rules)
+        a.add_person_bundle(emitter(), tid, &bundle, Role::Member)
             .unwrap();
         let db: crate::commands::hosts::HostForm = serde_json::from_value(serde_json::json!({
             "vault_id": t.id, "label": "db", "hostname": "db.example.com", "folder": ["prod"],
@@ -2662,7 +2653,7 @@ mod tests {
         assert!(!opens_all(&a, tid, new_rk.identity()));
         round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
         assert!(opens_all(&a, tid, new_rk.identity()));
-        // Ben's Revoke… confirm: a non-admin re-encrypts only where they may change things.
+        // Ben's Revoke… confirm: every member re-encrypts everything.
         let p = ben
             .preview_revoke_device(&phone_keys.device().to_string())
             .unwrap();
@@ -2672,7 +2663,7 @@ mod tests {
                 .find(|v| v.vault_id == id.to_string())
                 .unwrap()
         };
-        assert!(row(tid).limited, "{p:?}");
+        assert!(!row(tid).limited, "{p:?}");
         assert!(!row(personal_id(&ben)).limited, "{p:?}");
         // Ben revokes the phone: after Ana's round the phone can't open the new version.
         ben.revoke_device(emitter(), phone_keys.device().to_string())
@@ -3238,34 +3229,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A failed automatic re-seal stays pending (a ref in the clone) and the next round, with
-    /// nothing new to apply, makes it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_failed_auto_reseal_stays_pending_and_is_retried() {
-        let m = member_world().await;
-        let pk = keys(&m.phone);
-        m.a.with(|u| {
-            u.vaults.vault_mut(m.tid)?.fail_next_auto_reseal();
-            Ok(())
-        })
-        .unwrap();
-        round(&m.a, emitter(), m.tid, Op::Background).await.unwrap();
-        assert!(!opens_all(&m.a, m.tid, pk.device_identity()));
-        let dir = team_dir(&m.a, m.tid);
-        let pending = hopkeel_core::store::open(&dir)
-            .unwrap()
-            .get_ref(hopkeel_core::sync::engine::RESEAL_PENDING)
-            .unwrap();
-        assert!(pending.is_some(), "kept pending");
-        round(&m.a, emitter(), m.tid, Op::Background).await.unwrap();
-        assert!(opens_all(&m.a, m.tid, pk.device_identity()), "retried");
-        let pending = hopkeel_core::store::open(&dir)
-            .unwrap()
-            .get_ref(hopkeel_core::sync::engine::RESEAL_PENDING)
-            .unwrap();
-        assert!(pending.is_none());
-    }
-
     /// Nothing in the automatic re-seal fails a round: a damaged pending ref (pointing at a
     /// commit the clone lacks) is still an up-to-date round, and the re-seal still happens.
     #[tokio::test(flavor = "multi_thread")]
@@ -3285,36 +3248,6 @@ mod tests {
         );
         round(&m.a, emitter(), m.tid, Op::Background).await.unwrap();
         assert!(opens_all(&m.a, m.tid, pk.device_identity()));
-    }
-
-    /// A merge that keeps the other side's re-seal of the same value (same_secret) must not keep
-    /// its recipients when this side's policy change narrowed them: Ana takes Ben off prod/
-    /// (re-sealing without him) while Cara re-seals the prod secret for Ben's new phone; after
-    /// Ana's merge neither Ben's laptop nor his phone opens it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_merged_reseal_never_keeps_a_removed_reader() {
-        let m = member_world().await;
-        let (pk, bk) = (keys(&m.phone), keys(&m.ben));
-        round(&m.cara, emitter(), m.tid, Op::Background)
-            .await
-            .unwrap();
-        assert!(opens_all(&m.cara, m.tid, pk.device_identity()));
-        m.a.edit_access(
-            emitter(),
-            &m.tid.to_string(),
-            &bk.person().to_string(),
-            crate::commands::members::MemberRole::Member,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(
-            round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
-        assert!(!opens_all(&m.a, m.tid, pk.device_identity()), "phone");
-        assert!(!opens_all(&m.a, m.tid, bk.device_identity()), "laptop");
-        round(&m.cara, emitter(), m.tid, Op::SyncNow).await.unwrap();
-        assert!(!opens_all(&m.cara, m.tid, pk.device_identity()));
     }
 
     /// Two admins apply the same incoming device change: the first re-seals and pushes; the
@@ -3529,7 +3462,6 @@ mod tests {
             &t.id,
             file.to_str().unwrap(),
             crate::commands::members::MemberRole::Member,
-            &[],
         )
         .unwrap();
         let tid = crate::state::parse_id(&t.id).unwrap();

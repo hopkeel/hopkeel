@@ -17,7 +17,6 @@ use zeroize::Zeroizing;
 
 use crate::keybundle::KeyBundle;
 use crate::model::EntityId;
-use crate::policy::Level;
 use crate::sync::transport::RemoteUrl;
 use crate::verify::{FirstUse, TrustState};
 use crate::{CoreError, Result};
@@ -123,23 +122,14 @@ impl InviteKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InviteGrant {
-    pub area: String,
-    pub level: Level,
-}
-
 /// A pending invite as the admin's device keeps it (device-local, never committed). The code is
-/// held only as `key` (`K(code)`, hex). No `Debug`: `key` checks requests.
+/// held only as `key` (`K(code)`, hex). No `Debug`: `key` checks requests. Unknown keys are
+/// ignored: a test build's invites still carry `grants` (folder access), which no longer exists.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Invite {
     pub id: EntityId,
     pub vault: EntityId,
     pub key: String,
-    /// The folder access the joiner gets (as a member).
-    pub grants: Vec<InviteGrant>,
     /// Unix seconds.
     pub created: i64,
     pub expires: i64,
@@ -154,17 +144,11 @@ pub struct Invite {
 }
 
 impl Invite {
-    pub fn new(
-        vault: EntityId,
-        code: &InviteCode,
-        grants: Vec<InviteGrant>,
-        now: i64,
-    ) -> Result<Invite> {
+    pub fn new(vault: EntityId, code: &InviteCode, now: i64) -> Result<Invite> {
         Ok(Invite {
             id: EntityId::new(),
             vault,
             key: code.key()?.to_hex(),
-            grants,
             created: now,
             expires: now.saturating_add(LIFETIME_SECS),
             used: false,
@@ -494,7 +478,7 @@ mod tests {
         let c = InviteCode::generate();
         let b = bundle("ana");
         let now = 1_000_000;
-        let mut inv = Invite::new(EntityId::new(), &c, vec![], now).unwrap();
+        let mut inv = Invite::new(EntityId::new(), &c, now).unwrap();
         let (name, bytes) = join_request(&b, &c, now + 10).unwrap();
         match match_request(&name, &bytes, std::slice::from_ref(&inv), now + 20) {
             Match::Invite(0, r) => {
@@ -542,7 +526,7 @@ mod tests {
     fn wrong_code_request_is_ignored() {
         let right = InviteCode::generate();
         let b = bundle("ana");
-        let inv = Invite::new(EntityId::new(), &right, vec![], 100).unwrap();
+        let inv = Invite::new(EntityId::new(), &right, 100).unwrap();
         let (name, bytes) = join_request(&b, &InviteCode::generate(), 110).unwrap();
         assert_eq!(
             match_request(&name, &bytes, std::slice::from_ref(&inv), 120),

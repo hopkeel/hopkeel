@@ -1,5 +1,7 @@
-//! Members & access changes (spec §6.4, M3-R6): admin-only, checked here in the core against the
-//! trusted policy, each one signed change with its re-encryption (Task 13) in the same commit.
+//! Members changes (spec §6.4, M3-R6): admin-only, checked here in the core against the trusted
+//! policy, each one signed change with its re-encryption (Task 13) in the same commit. Git team
+//! vaults have two roles (owner, 2026-11-23): admins add and remove people and make admins;
+//! every member reads and changes everything.
 use std::path::{Path, PathBuf};
 
 use super::reseal::is_admin;
@@ -9,33 +11,11 @@ use crate::keybundle::{check_name, KeyBundle};
 use crate::model::EntityId;
 use crate::pairing::PairDevice;
 use crate::policy::{
-    canon_age, creator_of, rotation_list, same_key_text, secret_of, Device, Grant, Level, Member,
-    Readers, Role, RotateItem, Tree, MEMBERS_DIR,
+    canon_age, rotation_list, same_key_text, secret_of, Device, Member, Role, RotateItem, Tree,
+    MEMBERS_DIR,
 };
 
-use crate::vault::paths::validate_new_segment;
 use crate::{CoreError, Result};
-
-/// `"Prod"`, `"prod/"`, `"prod/databases"` → `"prod/"`, `"prod/databases/"`. Every segment must be
-/// a valid new folder name in ASCII (case folding alone can't tell non-ASCII names apart); the
-/// root is not an area (admins only).
-pub fn access_area(a: &str) -> Result<String> {
-    let t = a.trim().trim_end_matches('/').to_lowercase();
-    if t.is_empty() {
-        return Err(CoreError::InvalidInput(
-            "an access rule names a folder, snippets/ or views/".into(),
-        ));
-    }
-    if !t.is_ascii() {
-        return Err(CoreError::InvalidInput(format!(
-            "{a:?}: an access rule takes a folder name in plain ASCII letters"
-        )));
-    }
-    for seg in t.split('/') {
-        validate_new_segment(seg)?;
-    }
-    Ok(format!("{t}/"))
-}
 
 /// What "Replace devices from key file" would do to one member (the confirm's figures).
 #[derive(Debug)]
@@ -58,8 +38,8 @@ pub struct DeviceChange {
     pub paths: Vec<PathBuf>,
     /// What the removed device could read before (to rotate); empty for an add.
     pub rotate: Vec<RotateItem>,
-    /// Secrets this device may not rewrite (a member's viewer folders), left for an admin or an
-    /// editor to re-seal: an added device can't open them yet; a removed one still can.
+    /// Secrets this device could not re-seal (it can't open them), left for another member: an
+    /// added device can't open them yet; a removed one still can.
     pub waiting: u32,
 }
 
@@ -177,9 +157,10 @@ impl Vault {
         progress: &dyn Fn(usize, usize),
     ) -> Result<DeviceChange> {
         self.guard.writable()?;
-        let (m, gone, after) = self.own_removal(id)?;
-        let rotate = rotation_list(&self.policy, &after, &[id], &*self)?;
-        // Recorded only when this person is an admin: peers refuse a member's list.
+        let (m, gone) = self.own_removal(id)?;
+        let rotate = rotation_list(&self.policy, &[id], &*self)?;
+        // Recorded in the revoke's own change: peers take a member's own new list (lists only
+        // ever add work).
         let before = self.policy.clone();
         let list = self.plan_rotation(&Removal {
             before: &before,
@@ -209,9 +190,9 @@ impl Vault {
         })
     }
 
-    /// This person's members entry without device `id` (never this device), the removed device,
-    /// and the policy after: what `remove_own_device` writes and `preview_remove_own_device` shows.
-    fn own_removal(&self, id: EntityId) -> Result<(Member, Device, crate::policy::Policy)> {
+    /// This person's members entry without device `id` (never this device), and the removed
+    /// device: what `remove_own_device` writes and `preview_remove_own_device` checks.
+    fn own_removal(&self, id: EntityId) -> Result<(Member, Device)> {
         let (me, mut m) = self.own_member()?;
         if id == me {
             return Err(CoreError::Conflict(
@@ -225,50 +206,26 @@ impl Vault {
             .cloned()
             .ok_or_else(|| CoreError::NotFound(format!("device {id}")))?;
         m.devices.retain(|d| d.id != id);
-        let mut after = self.policy.clone();
-        for x in after.members.iter_mut().filter(|x| x.id == m.id) {
-            x.devices.clone_from(&m.devices);
-        }
-        Ok((m, gone, after))
+        Ok((m, gone))
     }
 
     /// What revoking own device `id` here would do, without changing anything: the secrets this
-    /// person reads (each is re-encrypted without the device; a secret's creator is looked up
-    /// as the verifier does), what the device could read, to rotate, and whether this device may
-    /// re-encrypt all of them (an admin) or only what it may change (the rest wait).
+    /// person reads (every one: each is re-encrypted without the device), what the device could
+    /// read, to rotate, and whether this device may re-encrypt all of them (every member may).
     pub fn preview_remove_own_device(&self, id: EntityId) -> Result<(u32, Vec<RotateItem>, bool)> {
-        let (m, _, after) = self.own_removal(id)?;
-        let rotate = rotation_list(&self.policy, &after, &[id], self)?;
-        let readers = Readers::new(&self.policy, self)?;
-        let head = match self.repo.as_deref() {
-            Some(r) => r.head()?,
-            None => None,
-        };
-        let mut n = 0u32;
-        for path in Tree::list(self)? {
-            let Some(secret) = secret_of(&path) else {
-                continue;
-            };
-            let creator = || -> Result<Option<EntityId>> {
-                Ok(match (self.repo.as_deref(), &head) {
-                    // As the verifier: a creator that can't be established is none (admins only).
-                    (Some(r), Some(h)) => creator_of(&self.policy, r, h, &path).ok().flatten(),
-                    _ => None,
-                })
-            };
-            n += u32::from(readers.people(secret, creator)?.contains(&m.id));
-        }
-        let all = self
-            .signer
-            .as_ref()
-            .is_some_and(|s| is_admin(&self.policy, &**s));
-        Ok((n, rotate, all))
+        self.own_removal(id)?;
+        let rotate = rotation_list(&self.policy, &[id], self)?;
+        let n = Tree::list(self)?
+            .iter()
+            .filter(|p| secret_of(p).is_some())
+            .count();
+        Ok((u32::try_from(n).unwrap_or(u32::MAX), rotate, true))
     }
 
     /// Sets this person's own recovery recipient to `new` (regenerate_recovery: M3-R7's
     /// self-service exception, signed by one of their devices; role, name and devices unchanged)
-    /// and re-seals for it, as one change. A non-admin re-seals only what they may write
-    /// (`waiting` counts the rest). None: already `new`, nothing to do.
+    /// and re-seals for it, as one change (`waiting` counts what this device couldn't open).
+    /// None: already `new`, nothing to do.
     pub fn change_own_recovery(
         &mut self,
         new: &age::x25519::Recipient,
@@ -324,7 +281,7 @@ impl Vault {
         match &self.signer {
             Some(s) if is_admin(policy, &**s) => Ok(()),
             _ => Err(CoreError::Forbidden(
-                "only an admin can change members and access".into(),
+                "only an admin can change members".into(),
             )),
         }
     }
@@ -338,48 +295,10 @@ impl Vault {
             .count()
     }
 
-    /// The grants with `person`'s replaced by `rules` (none for an admin).
-    fn grants_with(
-        &self,
-        person: EntityId,
-        role: Role,
-        rules: &[(String, Level)],
-    ) -> Result<Vec<Grant>> {
-        let mut out: Vec<Grant> = self
-            .policy
-            .grants
-            .iter()
-            .filter(|g| g.person != person)
-            .cloned()
-            .collect();
-        if role == Role::Admin {
-            return Ok(out);
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for (a, level) in rules {
-            let a = access_area(a)?;
-            if !seen.insert(a.clone()) {
-                return Err(CoreError::InvalidInput(format!("{a} has two rules")));
-            }
-            out.push(Grant {
-                person,
-                area: a,
-                level: *level,
-            });
-        }
-        Ok(out)
-    }
-
-    /// Set `person`'s role and folder rules (`(area, level)`; an admin's are dropped: admins are
-    /// editors everywhere). Refused unless this device is an admin under the trusted policy, and
-    /// when it would leave no admin. `progress(done, total)` reports the re-encryption.
-    pub fn edit_access(
-        &mut self,
-        person: EntityId,
-        role: Role,
-        rules: &[(String, Level)],
-        progress: &dyn Fn(usize, usize),
-    ) -> Result<Vec<PathBuf>> {
+    /// Make `person` an admin or a member (Make admin). Refused unless this device is an admin
+    /// under the trusted policy, and when it would leave no admin. Who reads what doesn't change
+    /// (every member reads everything), so nothing is re-encrypted.
+    pub fn set_role(&mut self, person: EntityId, role: Role) -> Result<Vec<PathBuf>> {
         self.check_admin()?;
         self.guard.writable()?;
         let mut m = self
@@ -389,35 +308,24 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound(format!("member {person}")))?;
         if role != Role::Admin && m.role == Role::Admin && self.other_admins(person) == 0 {
             return Err(CoreError::Conflict(
-                "the last admin can't be demoted: make someone else an admin first".into(),
+                "the last admin can't be made a member: make someone else an admin first".into(),
             ));
         }
-        let grants = self.grants_with(person, role, rules)?;
-        let changed_role = m.role != role;
+        if m.role == role {
+            return Ok(vec![]);
+        }
         m.role = role;
         let name = m.name.clone();
-        self.batch(
-            |_| format!("access: {name}"),
-            |v| {
-                let mut paths = vec![];
-                if changed_role {
-                    paths.extend(v.put_members(&m)?);
-                }
-                paths.extend(v.put_access(&grants)?);
-                paths.extend(v.reseal_for_policy(progress)?);
-                Ok(paths)
-            },
-        )
+        self.batch(|_| format!("member: role of {name}"), |v| v.put_members(&m))
     }
 
-    /// Add the person `bundle` describes (already checked by `KeyBundle::parse`), with `role` and
-    /// `rules`, as one change. Refused for a person already listed or a device key another member
-    /// has.
+    /// Add the person `bundle` describes (already checked by `KeyBundle::parse`), with `role`, as
+    /// one change that re-seals every secret to them too. Refused for a person already listed or
+    /// a device key another member has.
     pub fn add_person(
         &mut self,
         bundle: &KeyBundle,
         role: Role,
-        rules: &[(String, Level)],
         progress: &dyn Fn(usize, usize),
     ) -> Result<Vec<PathBuf>> {
         self.check_admin()?;
@@ -450,13 +358,11 @@ impl Vault {
                 "one of these devices already belongs to a member".into(),
             ));
         }
-        let grants = self.grants_with(m.id, role, rules)?;
         let name = m.name.clone();
         self.batch(
             |_| format!("member: add {name}"),
             |v| {
                 let mut paths = v.put_members(&m)?;
-                paths.extend(v.put_access(&grants)?);
                 paths.extend(v.reseal_for_policy(progress)?);
                 Ok(paths)
             },
@@ -541,12 +447,8 @@ impl Vault {
             .filter(|o| !member.devices.iter().any(|d| same(o, d)))
             .cloned()
             .collect();
-        let mut after = self.policy.clone();
-        for m in after.members.iter_mut().filter(|m| m.id == old.id) {
-            *m = member.clone();
-        }
         let gone: Vec<EntityId> = removed.iter().map(|d| d.id).collect();
-        let rotate = rotation_list(&self.policy, &after, &gone, self)?;
+        let rotate = rotation_list(&self.policy, &gone, self)?;
         Ok(DeviceReplacement {
             recovery_changed: old.recovery != member.recovery,
             member,
@@ -611,10 +513,7 @@ impl Vault {
             ));
         }
         let before = self.policy.clone();
-        let mut after = before.clone();
-        after.members.retain(|x| x.id != person);
-        after.grants.retain(|g| g.person != person);
-        let rotate = rotation_list(&before, &after, &[person], &*self)?;
+        let rotate = rotation_list(&before, &[person], &*self)?;
         let list = self.plan_rotation(&Removal {
             before: &before,
             gone: &[person],
@@ -636,72 +535,19 @@ impl Vault {
         Ok((paths, rotate))
     }
 
-    /// How many secrets `person` (None: someone not yet a member) would newly read or stop
-    /// reading with `role` and `rules`: what Save, Add or Approve re-encrypts. Commits nothing.
-    pub fn preview_access(
-        &self,
-        person: Option<EntityId>,
-        role: Role,
-        rules: &[(String, Level)],
-    ) -> Result<u32> {
-        self.check_admin()?;
-        let person = person.unwrap_or_default();
-        let mut after = self.policy.clone();
-        match after.members.iter_mut().find(|m| m.id == person) {
-            Some(m) => m.role = role,
-            None => after.members.push(Member {
-                id: person,
-                slug: String::new(),
-                name: String::new(),
-                role,
-                recovery: String::new(),
-                devices: vec![],
-            }),
-        }
-        after.grants = self.grants_with(person, role, rules)?;
-        self.readers_changed(&after, person)
-    }
-
-    /// `access.toml` as setting `person`'s `role` and `rules` would leave it ("Show as
-    /// access.toml"). Commits nothing.
-    pub fn preview_access_toml(
-        &self,
-        person: EntityId,
-        role: Role,
-        rules: &[(String, Level)],
-    ) -> Result<String> {
-        self.check_admin()?;
-        crate::policy::access_toml(&self.grants_with(person, role, rules)?)
-    }
-
-    /// What removing `person` would re-encrypt (the secrets they read) and what they could read
-    /// before, to rotate: the confirm's figures. Commits nothing.
+    /// What removing `person` would re-encrypt (every secret: they read them all) and what they
+    /// could read before, to rotate: the confirm's figures. Commits nothing.
     pub fn preview_remove(&self, person: EntityId) -> Result<(u32, Vec<RotateItem>)> {
         self.check_admin()?;
-        let before = &self.policy;
-        let mut after = before.clone();
-        after.members.retain(|m| m.id != person);
-        after.grants.retain(|g| g.person != person);
-        let n = self.readers_changed(&after, person)?;
-        Ok((n, rotation_list(before, &after, &[person], self)?))
-    }
-
-    /// The secrets whose readers gain or lose `person` going from the working policy to `after`.
-    /// A secret nothing references is judged without its creator (the admins only).
-    fn readers_changed(&self, after: &crate::policy::Policy, person: EntityId) -> Result<u32> {
-        let (was, will) = (
-            Readers::new(&self.policy, self)?,
-            Readers::new(after, self)?,
-        );
-        let mut n = 0u32;
-        for path in Tree::list(self)? {
-            let Some(secret) = secret_of(&path) else {
-                continue;
-            };
-            let a = was.people(secret, || Ok(None))?.contains(&person);
-            let b = will.people(secret, || Ok(None))?.contains(&person);
-            n += u32::from(a != b);
-        }
-        Ok(n)
+        let rotate = rotation_list(&self.policy, &[person], self)?;
+        let n = if self.policy.member(person).is_some() {
+            Tree::list(self)?
+                .iter()
+                .filter(|p| secret_of(p).is_some())
+                .count()
+        } else {
+            0
+        };
+        Ok((u32::try_from(n).unwrap_or(u32::MAX), rotate))
     }
 }

@@ -225,8 +225,10 @@ export const commands = {
 	firstSecret: (vaultId: string, folder: string[] | null, options?: InvokeOptions) => __TAURI_INVOKE<FirstSecretDto | null>("first_secret", { vaultId, folder }, options),
 	firstSecretDone: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("first_secret_done", { vaultId }, options),
 	setSendReview: (vaultId: string, ask: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_send_review", { vaultId, ask }, options),
-	setAdminOnlySecrets: (vaultId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_admin_only_secrets", { vaultId, on }, options),
-	adminOnlyProbe: (vaultId: string, probe: AdminOnlyProbe, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("admin_only_probe", { vaultId, probe }, options),
+	dismissRefused: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("dismiss_refused", { vaultId }, options),
+	previewRemoveRefused: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovePreviewDto>("preview_remove_refused", { vaultId }, options),
+	/**  Admins: takes the refused changes shown off the remote, keeping them under a ref. */
+	removeRefusedChanges: (vaultId: string, tip: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<SyncStateDto>("remove_refused_changes", { vaultId, tip, confirm }, options),
 	rotationLists: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<RotationListDto[]>("rotation_lists", { vaultId }, options),
 	/**  "Mark changed": the credential was changed on the server and saved here. */
 	markRotated: (vaultId: string, removal: string, secret: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("mark_rotated", { vaultId, removal, secret }, options),
@@ -263,10 +265,10 @@ export const commands = {
 	resolveConflict: (vaultId: string, path: string, choices: ResolveChoiceDto[], seen: string, options?: InvokeOptions) => __TAURI_INVOKE<ResolveDto>("resolve_conflict", { vaultId, path, choices, seen }, options),
 	listActivity: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ActivityDto>("list_activity", { vaultId }, options),
 	commitSigning: (options?: InvokeOptions) => __TAURI_INVOKE<CommitSigningDto>("commit_signing", undefined, options),
-	/**  Sets a member's role and folder rules (admins only, checked in the core). */
-	editAccess: (vaultId: string, person: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("edit_access", { vaultId, person, role, rules }, options),
+	/**  Make admin / Make member (admins only, checked in the core). */
+	setMemberRole: (vaultId: string, person: string, role: MemberRole, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_member_role", { vaultId, person, role }, options),
 	/**  Adds the person a `.hopkeel-keys` file at `path` describes (read and checked again here). */
-	addPerson: (vaultId: string, path: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("add_person", { vaultId, path, role, rules }, options),
+	addPerson: (vaultId: string, path: string, role: MemberRole, options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("add_person", { vaultId, path, role }, options),
 	/**  Removes a person; returns what they could read before, to rotate. */
 	removePerson: (vaultId: string, person: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("remove_person", { vaultId, person }, options),
 	/**  Saves this person's public keys at `path`; `name` is what the admin sees (None: as listed). */
@@ -284,11 +286,6 @@ export const commands = {
 	replaceDevices: (vaultId: string, path: string, digest: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("replace_devices", { vaultId, path, digest }, options),
 	/**  What Share my keys… saves: this person's name and devices, public keys only. */
 	myKeys: (options?: InvokeOptions) => __TAURI_INVOKE<KeyBundleDto>("my_keys", undefined, options),
-	/**
-	 *  How many secrets Save (`person`), Add or Approve (None) would re-encrypt; refuses the rules
-	 *  the change would refuse, with the reason. Commits nothing.
-	 */
-	previewAccess: (vaultId: string, person: string | null, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<AccessPreviewDto>("preview_access", { vaultId, person, role, rules }, options),
 	/**  What removing `person` would re-encrypt and what they could read before. Commits nothing. */
 	previewRemove: (vaultId: string, person: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("preview_remove", { vaultId, person }, options),
 	/**
@@ -296,7 +293,7 @@ export const commands = {
 	 *  the error says why the text is not an invite.
 	 */
 	readInvite: (invite: string, options?: InvokeOptions) => __TAURI_INVOKE<InviteSummaryDto>("read_invite", { invite }, options),
-	createInvite: (vaultId: string, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<InviteCreatedDto>("create_invite", { vaultId, rules }, options),
+	createInvite: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<InviteCreatedDto>("create_invite", { vaultId }, options),
 	listInvites: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<InviteDto[]>("list_invites", { vaultId }, options),
 	revokeInvite: (inviteId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("revoke_invite", { inviteId }, options),
 	/**  Approves a matched join request, after the admin confirmed the name, device and fingerprint. */
@@ -386,21 +383,6 @@ export type AcceptedDto = {
 	summary: string,
 };
 
-/**
- *  What an access change would re-encrypt, and `access.toml` as it would leave it (empty for
- *  someone not yet a member).
- */
-export type AccessPreviewDto = {
-	secrets: number,
-	access_toml: string,
-};
-
-/**  One rule: a host folder (`"prod/"`), `"snippets/"` or `"views/"`, and a level. */
-export type AccessRuleDto = {
-	area: string,
-	level: LevelDto,
-};
-
 export type ActivityDto = {
 	/**  Newest round first; each round's groups oldest first. */
 	rounds: ActivityRoundDto[],
@@ -457,14 +439,6 @@ export type AdminDto = {
 	/**  This device key signed the vault's anchor: the one the trust pin is checked against. */
 	signed_anchor: boolean,
 };
-
-/**
- *  An edit the UI asks about before offering it (re-review N2/N3): would the admin-only rule
- *  refuse it here? Nothing is written.
- */
-export type AdminOnlyProbe = 
-/**  A host saved (`host_id` None: a new one) in `folder` with this identity and route. */
-{ type: "SaveHost"; host_id: string | null; folder: string[]; identity: string | null; no_identity: boolean; jump: string[] | null } | { type: "DeleteHosts"; ids: string[] } | { type: "MoveFolder"; from: string[]; to: string[] } | { type: "DeleteFolder"; folder: string[] };
 
 export type AppError = {
 	kind: string,
@@ -1046,18 +1020,6 @@ export type HostSummary = {
 	totp: boolean,
 	/**  Resolved startup snippet (the host's, else the nearest folder's); run after the shell's first output. */
 	startup_snippet: string | null,
-	/**
-	 *  An unverified change waiting for review touches this host: the badge's tooltip text
-	 *  (board M3Signing). Never a secret value; names a member only as the team's verifier does.
-	 */
-	unverified_change: string | null,
-	/**  How many waiting changes touch it (the route card's "1 unverified change waiting"). */
-	unverified_waiting: number,
-	/**
-	 *  The host holds a sealed value of its own (one-time-code key, proxy password, sealed
-	 *  variable): deleting it removes one, which the admin-only rule keeps from members.
-	 */
-	holds_secrets: boolean,
 };
 
 /**
@@ -1120,7 +1082,6 @@ export type InviteCreatedDto = {
 export type InviteDto = {
 	id: string,
 	vault_id: string,
-	rules: AccessRuleDto[],
 	created: number,
 	expires: number,
 	state: InviteState,
@@ -1265,9 +1226,6 @@ export type KnownHostSummary = {
 	fingerprint: string,
 };
 
-/**  A folder rule's level (M3-R6). */
-export type LevelDto = "viewer" | "editor" | "none";
-
 export type LinkEvent = { type: "Ready" } | 
 /**  Refused whole; the reason is for a notice. */
 { type: "Dropped"; reason: string };
@@ -1321,15 +1279,14 @@ export type MemberRowDto = {
 	devices: number,
 	/**  The first device's `SHA256:` fingerprint (M3-R17); empty if it has none. */
 	fingerprint: string,
-	rules: AccessRuleDto[],
+	/**  Every device's `SHA256:` fingerprint, for Copy device fingerprints. */
+	fingerprints: string[],
 };
 
 export type MembersDto = {
 	members: MemberRowDto[],
-	/**  This device may change members and access (an admin under the trusted policy). */
+	/**  This device may change members (an admin under the trusted policy). */
 	can_edit: boolean,
-	/**  `.hopkeel/access.toml` as it is now ("Show as access.toml"). */
-	access_toml: string,
 };
 
 export type MismatchDetails = {
@@ -1575,6 +1532,8 @@ export type ProxyType = "socks5" | "http";
 
 /**  Why a vault is read-only here, in words for the user. */
 export type ReadOnlyReason = 
+/**  Made by a test build with folder access (`FOLDER_ACCESS_VAULT`): never converted. */
+{ type: "FolderAccess"; message: string } | 
 /**  This device was recovered: its new key isn't in the vault until an admin re-adds it. */
 { type: "Recovered"; message: string } | 
 /**  Written by a newer version of Hopkeel. */
@@ -1645,6 +1604,46 @@ export type ReencryptPlanDto = {
 	secrets: number,
 };
 
+export type RefusedChangeDto = {
+	id: string,
+	/**  The first 7 characters of `id`. */
+	short: string,
+	kind: RefusedKind,
+	/**  Why, in words ("Signed by a device this vault doesn't list"). */
+	why: string,
+	/**  When this device refused it, Unix seconds. */
+	at: number,
+	/**  Taken off the remote (kept under `refs/hopkeel/refused/`): it blocks nothing now. */
+	removed?: boolean,
+};
+
+/**  What the Sync center says about refused changes: the newest first; `kind` is the most serious. */
+export type RefusedDto = {
+	kind: RefusedKind,
+	changes: RefusedChangeDto[],
+	/**  Some are still on the remote: nothing past them applies until an admin removes them. */
+	waiting: boolean,
+};
+
+/**  Who a refusal is about, for the Sync center's words. */
+export type RefusedKind = 
+/**
+ *  Not signed by a member's device: a key the vault doesn't list, no or a broken manifest, or
+ *  a file too large for a vault.
+ */
+"outside" | 
+/**  A change to who is in the vault, signed by a member who isn't an admin. */
+"not_admin" | 
+/**  A member signed something no member may write (here; a newer build may allow it). */
+"not_allowed" | 
+/**
+ *  Signed by someone before their access changed (a revoked key's backdated change, or a
+ *  member's change this device judges against a head that hasn't caught up yet).
+ */
+"stale" | 
+/**  Builds on another refused change. */
+"waiting";
+
 /**  A new recovery key, shown once, and what each vault did. */
 export type RegeneratedDto = {
 	recovery_key: RecoveryText,
@@ -1666,6 +1665,24 @@ export type RemoteEntryDto = {
 	mtime: number | null,
 	/**  Permission bits (`0o7777` at most). */
 	mode: number,
+};
+
+/**  One change "Remove refused changes…" would take off, as its confirm shows it. */
+export type RemoveItemDto = {
+	id: string,
+	/**  The first 7 characters of `id`. */
+	short: string,
+	/**  The member who signed it, or None: no member did. */
+	by: string | null,
+	why: string,
+	/**  Its commit time as whoever made it wrote it, Unix seconds. */
+	at: number,
+};
+
+/**  The confirm's figures and the tip the removal is leased on. */
+export type RemovePreviewDto = {
+	tip: string,
+	changes: RemoveItemDto[],
 };
 
 /**  What removing someone re-encrypted, and what they could read before (to rotate). */
@@ -1899,7 +1916,9 @@ export type SyncAction =
 /**  Unverified incoming changes (M3-R16 "Review"). */
 "Review" | 
 /**  Conflicts to resolve (M3-R16 "Resolve…"). */
-"Resolve";
+"Resolve" | 
+/**  A team vault refused a change from outside it: the Sync center says what (Show details). */
+"Refused";
 
 /**
  *  What a failed round leaves for the user, kept per vault until a round reaches the engine
@@ -1958,7 +1977,12 @@ export type SyncSettings = {
 };
 
 /**  Mirrors core's `SyncState`, plus what the app knows on top of it. */
-export type SyncStateDto = { type: "UpToDate" } | { type: "Offline"; queued: number } | { type: "Behind"; incoming: number } | { type: "PushFailed"; reason: string } | { type: "WaitingForReview"; unverified: number } | { type: "Conflicts"; paths: string[] } | { type: "LocalChangesRefused"; count: number; reason: string } | { type: "HistoryRewritten" } | { type: "LocalOnly" } | 
+export type SyncStateDto = { type: "UpToDate" } | { type: "Offline"; queued: number } | { type: "Behind"; incoming: number } | { type: "PushFailed"; reason: string } | { type: "WaitingForReview"; unverified: number } | 
+/**
+ *  A team vault refused incoming changes and nothing past them applies yet (see core's
+ *  `SyncState::ChangesRefused`).
+ */
+{ type: "ChangesRefused"; refused: number } | { type: "Conflicts"; paths: string[] } | { type: "LocalChangesRefused"; count: number; reason: string } | { type: "HistoryRewritten" } | { type: "LocalOnly" } | 
 /**  Sync is paused for this vault on this computer. */
 { type: "Paused" } | 
 /**  Not synced since unlock. */
@@ -2230,21 +2254,8 @@ export type VaultSummaryDto = {
 	read_only_reason?: ReadOnlyReason | null,
 	/**  This device's changes waiting in Ready to send (owner R2): never pushed until sent. */
 	ready_to_send: number,
-	/**
-	 *  "Only admins can add, change or remove keys and passwords" is on (at the trusted head or
-	 *  here).
-	 */
-	admin_only_secrets: boolean,
-	/**
-	 *  Folders whose own settings hold a sealed value: under the admin-only rule a member can't
-	 *  delete them.
-	 */
-	secret_folders: string[][],
-	/**
-	 *  The rule is on in its v1 form (R2's add-only meaning): admins are offered the update to
-	 *  the strict form.
-	 */
-	admin_only_outdated: boolean,
+	/**  Changes this team vault refused and the Sync center says (until Dismiss). */
+	refused?: RefusedDto | null,
 	/**
 	 *  Syncs over https through the system git credential helper, which background rounds can't
 	 *  use: "Sign in to sync" until a token is added.

@@ -68,9 +68,9 @@ impl Vault {
         let mut paths = vec![rel.clone()];
         let sealed = (|| -> Result<Vec<PathBuf>> {
             let mut out = vec![];
-            for (p, id, opened) in &plain {
+            for (p, _, opened) in &plain {
                 let keys: Vec<age::x25519::Recipient> =
-                    self.new_secret_keys(*id, &[])?.into_values().collect();
+                    self.new_secret_keys(&[])?.into_values().collect();
                 self.guard
                     .write(p, crate::crypto::secrets::seal(opened, &keys)?)?;
                 out.push(p.clone());

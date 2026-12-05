@@ -53,23 +53,14 @@ fn check_ref(name: &str) -> Result<()> {
     }
 }
 
-impl SyncProvider for MemRemote {
-    fn tip(&self) -> Result<Option<ChangeId>> {
-        Ok(lock(&self.h).refs.get(MAIN).cloned())
-    }
-
-    fn fetch(&self, s: &mut dyn VaultStore) -> Result<Option<ChangeId>> {
-        copy(&self.h, mem(s)?.history());
-        let tip = self.tip()?;
-        s.set_ref(INCOMING, tip.as_ref())?;
-        Ok(tip)
-    }
-
-    fn push(
+impl MemRemote {
+    /// `push`, also setting `keep` to the lease when given (see `push_keeping`).
+    fn push_with(
         &self,
         s: &dyn VaultStore,
         head: &ChangeId,
         force_with_lease: Option<&ChangeId>,
+        keep: Option<&str>,
     ) -> Result<PushOutcome> {
         let local = mem(s)?.history();
         let tip = self.tip()?;
@@ -94,6 +85,10 @@ impl SyncProvider for MemRemote {
         copy(local, &self.h);
         {
             let mut r = lock(&self.h);
+            // The keep ref first, as the git remote's push sets it.
+            if let (Some(k), Some(l)) = (keep, force_with_lease) {
+                r.refs.insert(k.into(), l.clone());
+            }
             // Compare-and-swap, as the git remote's push is.
             if r.refs.get(MAIN) != tip.as_ref() {
                 return Ok(PushOutcome::RemoteAhead);
@@ -102,6 +97,39 @@ impl SyncProvider for MemRemote {
         }
         lock(local).refs.insert(INCOMING.into(), head.clone());
         Ok(PushOutcome::Pushed)
+    }
+}
+
+impl SyncProvider for MemRemote {
+    fn tip(&self) -> Result<Option<ChangeId>> {
+        Ok(lock(&self.h).refs.get(MAIN).cloned())
+    }
+
+    fn fetch(&self, s: &mut dyn VaultStore) -> Result<Option<ChangeId>> {
+        copy(&self.h, mem(s)?.history());
+        let tip = self.tip()?;
+        s.set_ref(INCOMING, tip.as_ref())?;
+        Ok(tip)
+    }
+
+    fn push(
+        &self,
+        s: &dyn VaultStore,
+        head: &ChangeId,
+        force_with_lease: Option<&ChangeId>,
+    ) -> Result<PushOutcome> {
+        self.push_with(s, head, force_with_lease, None)
+    }
+
+    fn push_keeping(
+        &self,
+        s: &dyn VaultStore,
+        head: &ChangeId,
+        lease: &ChangeId,
+        keep: &str,
+    ) -> Result<PushOutcome> {
+        check_ref(keep)?;
+        self.push_with(s, head, Some(lease), Some(keep))
     }
 
     fn clone_into(&self, dir: &Path) -> Result<Box<dyn VaultStore>> {

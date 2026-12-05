@@ -36,7 +36,8 @@ export function VaultTab() {
           <span className="v-vhn">{vault.name}</span>
           {vault.remote && <span className="v-vhr mono">{vault.remote}</span>}
         </div>
-        {SECTIONS.map((s) => (
+        {/* A team vault reviews nothing (owner 2026-11-23): no Changes. */}
+        {SECTIONS.filter((s) => s.id !== "changes" || vault.role === "owner").map((s) => (
           <button
             key={s.id}
             type="button"
@@ -62,7 +63,7 @@ export function VaultTab() {
           {/* A new link remounts it, so the linked group is outlined and focused once per link. */}
           <Activity key={`${vault.id}:${change ?? ""}`} vault={vault} change={change} />
         </section>
-      ) : section === "changes" ? (
+      ) : section === "changes" && vault.role === "owner" ? (
         <section className="v-page" aria-label={`${vault.name} changes`}>
           <Changes key={vault.id} vault={vault} />
         </section>

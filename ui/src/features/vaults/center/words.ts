@@ -34,6 +34,7 @@ export function actionOf(v: VaultSummaryDto): VaultAct | null {
   if (s === "HistoryRewritten" || s === "LocalChangesRefused" || s === "PushFailed" || toReview(v) > 0)
     return { to: "open", label: "Review" };
   if (v.attention?.type === "SignIn") return { to: "open", label: "Review" };
+  if (s === "ChangesRefused" || v.refused?.changes.length) return { to: "open", label: "Show" };
   if (v.ready_to_send > 0) return { to: "open", label: "Review and send" };
   return null;
 }
@@ -108,6 +109,9 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
         safe: kept(`when ${server} is back`),
         fix: { id: "sync", label: "Sync now" },
       };
+    case "ChangesRefused":
+      // The Refused block says what and why (Team.tsx); a second block would repeat it.
+      return null;
     case "WaitingForReview":
       // Review alone is the Came in section's (board "Changes that came in"); a problem only when it holds sends.
       return n > 0

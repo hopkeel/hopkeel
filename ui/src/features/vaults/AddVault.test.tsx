@@ -214,10 +214,7 @@ it("setup_says_who_can_see_what", () => {
     const r = render(<AddVault mode={mode} onClose={() => {}} />);
     const who = screen.getByRole("region", { name: "Who can see what" });
     expect(who).toHaveTextContent(
-      "Anyone with access to this sync address can see host names, addresses, usernames and who is on the team. Passwords, keys and one-time code secrets are encrypted, and only the people you give access can open them.",
-    );
-    expect(who).toHaveTextContent(
-      "If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
+      "Every member can see and change everything in this vault. Anyone with access to the sync address can see host names, addresses, usernames and who is on the team; passwords, keys and one-time code secrets stay encrypted to members' devices. If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
     );
     r.unmount();
   }

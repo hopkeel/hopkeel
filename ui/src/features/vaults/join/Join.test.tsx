@@ -16,7 +16,6 @@ vi.mock("../../../bindings", () => ({
       recovery: "SHA256:Rc1",
     })),
     listInvites: vi.fn(async () => []),
-    previewAccess: vi.fn(async () => ({ secrets: 46 })),
     approveJoin: vi.fn(async () => ({ secrets: 46 })),
     revokeInvite: vi.fn(async () => null),
     listHosts: vi.fn(async () => []),
@@ -53,10 +52,7 @@ const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   attention: null,
   joining: "waiting",
   ready_to_send: 0,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
   ...over,
 });
 
@@ -99,7 +95,7 @@ it("join_checks_the_pasted_invite_then_waits_for_approval", async () => {
   // A round's Declined shows here as it happens.
   act(() =>
     useHosts.setState({
-      vaults: [team({ joining: "declined", ready_to_send: 0, admin_only_secrets: false, helper_sign_in: false })],
+      vaults: [team({ joining: "declined", ready_to_send: 0, helper_sign_in: false })],
     }),
   );
   expect(screen.getByRole("dialog", { name: "Join team vault" })).toHaveTextContent("was declined");
@@ -153,10 +149,6 @@ it("approve_card_and_confirm_show_every_device_and_send_the_digest", async () =>
     {
       id: "i1",
       vault_id: "t1",
-      rules: [
-        { area: "prod/", level: "viewer" },
-        { area: "staging/", level: "editor" },
-      ],
       created: 0,
       expires: 0,
       state: "pending",
@@ -183,13 +175,7 @@ it("approve_card_and_confirm_show_every_device_and_send_the_digest", async () =>
   expect(d).toHaveTextContent("Recovery keySHA256:Rc9x");
   // Not received nearby: no Request row.
   expect(d).not.toHaveTextContent("Received over your network");
-  await waitFor(() => expect(d).toHaveTextContent("prod/Viewer"));
-  expect(d).toHaveTextContent("staging/Editor");
-  await within(d).findByText(/Saving re-encrypts 46 secrets so Marco's devices can read them/);
-  expect(commands.previewAccess).toHaveBeenCalledWith("t1", null, "member", [
-    { area: "prod/", level: "viewer" },
-    { area: "staging/", level: "editor" },
-  ]);
+  expect(d).toHaveTextContent("AccessMember: sees and changes everything");
   expect(commands.approveJoin).not.toHaveBeenCalled();
   await user.click(within(d).getByRole("button", { name: "Approve Marco" }));
   expect(commands.approveJoin).toHaveBeenCalledWith("t1", "i1", "r1", "d1", true);
@@ -225,7 +211,7 @@ it("withdrawn_request_drops_its_card_and_confirm_and_decline_revokes", async () 
 it("pending_requests_are_seeded_from_invites_once_unlocked", async () => {
   useHosts.setState({ vaults: [team({ role: "admin", joining: null, read_only: false })] });
   vi.mocked(commands.listInvites).mockResolvedValue([
-    { id: "i1", vault_id: "t1", rules: [], created: 0, expires: 0, state: "pending", requests: [REQ] },
+    { id: "i1", vault_id: "t1", created: 0, expires: 0, state: "pending", requests: [REQ] },
   ]);
   render(<JoinHost />);
   await waitFor(() => expect(useNotices.getState().items[0]?.title).toBe("Marco wants to join Platform team"));

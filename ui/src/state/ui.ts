@@ -50,7 +50,6 @@ export type EditorTarget =
   | { kind: "vault"; mode: "clone" | "create" }
   | { kind: "remote" }
   | { kind: "identity"; id: string | null }
-  | { kind: "access"; vaultId: string; person: string }
   | { kind: "person"; vaultId: string }
   | { kind: "invite"; vaultId: string }
   | { kind: "join" }

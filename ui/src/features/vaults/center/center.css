@@ -213,6 +213,28 @@
   gap: 14px;
   margin-top: 6px;
 }
+.sc-refl {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font: 400 12px/18px var(--font-mono);
+}
+/* "Remove refused changes…" confirm: one change a line, the id in mono, who signed it in weight. */
+.sc-rml {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.sc-rml .mono {
+  font-size: 12px;
+}
+.sc-rml b {
+  font-weight: 600;
+}
 .sc-det summary {
   color: var(--text-dim);
   cursor: pointer;

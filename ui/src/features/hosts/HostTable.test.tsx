@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
@@ -20,9 +20,6 @@ const h = (id: string, chain: string[] = []): HostSummary => ({
   vault_id: "v",
   totp: false,
   startup_snippet: null,
-  unverified_change: null,
-  unverified_waiting: 0,
-  holds_secrets: false,
   username: null,
   identity: null,
   auth: null,
@@ -166,46 +163,4 @@ it("a host waiting for a conflict's resolution shows the conflict icon", async (
   expect(within(b).getByRole("img", { name: "Conflict" })).toBeInTheDocument();
   expect(within(screen.getByRole("row", { name: /^c\b/ })).queryByRole("img", { name: "Conflict" })).toBeNull();
   useConflicts.setState({ byVault: {} });
-});
-
-it("a host an unverified change waits on shows the shield; its tooltip opens on focus and Enter there connects nothing", async () => {
-  const text =
-    "A newer version, not signed by a member: address set to 10.20.1.50. Hopkeel keeps using the trusted version. Review in Platform team › Changes.";
-  const onOpen = vi.fn();
-  render(
-    <HostTable
-      {...props}
-      hosts={[{ ...h("a"), unverified_change: text, unverified_waiting: 1 }, h("b")]}
-      onOpen={onOpen}
-    />,
-  );
-  const a = screen.getByRole("row", { name: /^a\b/ });
-  expect(a).toHaveAccessibleName(/unverified change waiting$/);
-  const badge = within(a).getByRole("button", { name: "Unverified change waiting" });
-  expect(badge).toHaveAccessibleDescription(text);
-  expect(within(screen.getByRole("row", { name: /^b\b/ })).queryByRole("button", { name: /unverified/i })).toBeNull();
-  badge.focus();
-  await act(async () => {});
-  expect(await screen.findByRole("tooltip")).toHaveTextContent(`Unverified change waiting${text}`);
-  await userEvent.keyboard("{Enter}");
-  expect(onOpen).not.toHaveBeenCalled();
-  // A click on the shield stays with the shield: the row doesn't become current by it.
-  await userEvent.click(badge);
-  expect(a).not.toHaveAttribute("aria-current");
-});
-
-it("the tile view shows the same shield", () => {
-  render(
-    <HostTable
-      {...props}
-      view="grid"
-      hosts={[{ ...h("a"), unverified_change: "A newer version…", unverified_waiting: 1 }, h("b")]}
-      onOpen={noop}
-    />,
-  );
-  const a = screen.getByRole("row", { name: /^a\b/ });
-  expect(within(a).getByRole("button", { name: "Unverified change waiting" })).toHaveAccessibleDescription(
-    "A newer version…",
-  );
-  expect(within(screen.getByRole("row", { name: /^b\b/ })).queryByRole("button", { name: /unverified/i })).toBeNull();
 });
