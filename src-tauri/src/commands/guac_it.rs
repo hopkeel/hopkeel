@@ -152,6 +152,9 @@ fn state(dir: &std::path::Path) -> Arc<AppState> {
     let mut s = AppState::new(dir.join("data"));
     s.paths.guac_signin = dir.join("guac-signin");
     s.guac.test_ca = Some(std::fs::read_to_string(ca_dir().join("ca.pem")).unwrap());
+    // The window stays a moment after its finish: a return that wasn't cancelled would load
+    // and show in the proxy's log, for OpenID too (review M7).
+    s.guac.hold_window = Duration::from_millis(1500);
     Arc::new(s)
 }
 

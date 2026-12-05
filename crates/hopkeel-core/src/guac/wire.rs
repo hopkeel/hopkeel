@@ -136,6 +136,17 @@ fn sso(url: &str, base: &str, field: &str) -> Result<SsoRedirect> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(refuse());
     }
+    // The sign-in window ends on any address of the server's own origin but the return (M3b-R9),
+    // so an identity provider there could never be used: say why before a window opens
+    // (review M8; a beta limit).
+    let own = url::Url::parse(base).map_err(|_| refuse())?;
+    if parsed.origin() == own.origin() {
+        return Err(CoreError::Guac(
+            "has its single sign-on provider at the same address as the server, which isn't \
+             supported yet"
+                .into(),
+        ));
+    }
     // Exactly one return address: an identity provider may honour either of two (review N1).
     let mut backs = parsed
         .query_pairs()
@@ -150,7 +161,6 @@ fn sso(url: &str, base: &str, field: &str) -> Result<SsoRedirect> {
     let return_to = match first {
         Some(back) => {
             let back = url::Url::parse(&back).map_err(|_| refuse())?;
-            let own = url::Url::parse(base).map_err(|_| refuse())?;
             if back.origin() != own.origin() {
                 return Err(refuse());
             }
@@ -409,6 +419,27 @@ mod tests {
             "https://idp.example/auth?redirect_uri=https%3A%2F%2Fguac.example%2Fsub%2F",
         );
         assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn an_identity_provider_on_the_servers_own_origin_is_refused_with_the_reason() {
+        // Review M8: the sign-in window ends on any server address but its return, so such an
+        // identity provider could never work; say so before a window opens.
+        for (field, url) in [
+            (
+                "id_token",
+                "https://guac.example/auth/realms/x/protocol/openid-connect/auth?redirect_uri=https%3A%2F%2Fguac.example%2F",
+            ),
+            ("state", "https://GUAC.example:443/auth/saml"),
+        ] {
+            let e = redirect(field, url).unwrap_err().to_string();
+            assert!(
+                e.contains("same address as the server") && e.contains("isn't supported yet"),
+                "{field}: {e}"
+            );
+        }
+        // Another port on the same host is another origin: allowed.
+        assert!(redirect("state", "https://guac.example:8443/saml").is_ok());
     }
 
     #[test]

@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 use crate::model::EntityId;
 use crate::{CoreError, Result};
 
+/// One change to the list at a time in this process: each reads, changes and replaces the
+/// whole file (review M6).
+static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn file_lock() -> std::sync::MutexGuard<'static, ()> {
+    FILE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The file name, in the app's data directory.
 pub const FILE: &str = "remote-desktop.toml";
 
@@ -88,6 +98,7 @@ impl Servers {
             stay_signed_in: false,
             share_clipboard: false,
         };
+        let _held = file_lock();
         let mut f = self.load()?;
         f.servers.push(entry.clone());
         self.save(&f)?;
@@ -98,6 +109,7 @@ impl Servers {
     ///
     /// Errors: `Io` writing.
     pub fn remove(&self, id: EntityId) -> Result<()> {
+        let _held = file_lock();
         let mut f = self.load()?;
         let before = f.servers.len();
         f.servers.retain(|s| s.id != id);
@@ -111,15 +123,18 @@ impl Servers {
     ///
     /// Errors: `NotFound` for an unknown id.
     pub fn update(&self, id: EntityId, change: impl FnOnce(&mut ServerEntry)) -> Result<()> {
+        let _held = file_lock();
         let mut f = self.load()?;
         let s = f
             .servers
             .iter_mut()
             .find(|s| s.id == id)
             .ok_or_else(not_found)?;
+        let url = s.url.clone();
         change(s);
         // The id and address stay what was checked.
         s.id = id;
+        s.url = url;
         self.save(&f)
     }
 
@@ -273,6 +288,47 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(names, vec![FILE.to_string()]);
+    }
+
+    #[test]
+    fn changes_at_the_same_time_are_all_kept() {
+        // Review M6: each change reads, changes and renames the whole file; two at once
+        // must not lose one.
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for i in 0..15 {
+                        Servers::in_dir(&dir)
+                            .add(&format!("s{t}-{i}"), "https://a.example/")
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(Servers::in_dir(&dir).list().unwrap().len(), 8 * 15);
+    }
+
+    #[test]
+    fn an_update_keeps_the_checked_id_and_address() {
+        let (_d, s) = list();
+        let a = s.add("A", "https://a.example/").unwrap();
+        s.update(a.id, |e| {
+            e.id = EntityId::new();
+            e.url = "http://evil.example/".into();
+            e.name = "B".into();
+        })
+        .unwrap();
+        let got = s.get(a.id).unwrap();
+        assert_eq!(
+            (got.url.as_str(), got.name.as_str()),
+            ("https://a.example/", "B")
+        );
     }
 
     #[test]

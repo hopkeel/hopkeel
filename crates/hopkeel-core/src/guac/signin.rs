@@ -141,7 +141,8 @@ fn same_address(a: &Url, b: &Url) -> bool {
         && a.path() == b.path()
 }
 
-/// Every value of `key` in an `a=1&b=2` string, decoded (`+` and `%XX`).
+/// Every value of `key` in an `a=1&b=2` string, decoded (`+` and `%XX`). For the refusal's
+/// words only: answers go through [`single`].
 fn values(pairs: &str, key: &str) -> Vec<String> {
     url::form_urlencoded::parse(pairs.as_bytes())
         .filter(|(k, _)| k == key)
@@ -149,13 +150,55 @@ fn values(pairs: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The one non-empty value of `key`, or `None` if it is missing, empty or given twice.
-fn single(pairs: &str, key: &str) -> Option<String> {
-    let mut v = values(pairs, key);
-    match v.len() {
-        1 if !v[0].is_empty() => v.pop(),
+/// The one non-empty value of `key`, or `None` if it is missing, empty or given twice. Only
+/// that value is decoded, into a wiped buffer (review M5); the others are only counted.
+fn single(pairs: &str, key: &str) -> Option<SecretString> {
+    let mut found = None;
+    let mut count = 0;
+    for pair in pairs.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        // Keys are not secret.
+        if url::form_urlencoded::parse(format!("{k}=").as_bytes()).any(|(k, _)| k == key) {
+            count += 1;
+            found = Some(v);
+        }
+    }
+    match (count, found) {
+        (1, Some(raw)) if !raw.is_empty() => decode_secret(raw),
         _ => None,
     }
+}
+
+/// `raw`, form-decoded (`+` and `%XX`; a `%` not followed by two hex digits stays as it is), as
+/// a secret. Decoded into a buffer that is wiped; `None` if the result isn't UTF-8.
+fn decode_secret(raw: &str) -> Option<SecretString> {
+    fn hex(c: u8) -> Option<u8> {
+        char::from(c)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    }
+    let b = raw.as_bytes();
+    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(b.len()));
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' => match (
+                b.get(i + 1).copied().and_then(hex),
+                b.get(i + 2).copied().and_then(hex),
+            ) {
+                (Some(h), Some(l)) => {
+                    out.push(h * 16 + l);
+                    i += 2;
+                }
+                _ => out.push(b'%'),
+            },
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    let text = std::str::from_utf8(&out).ok()?;
+    Some(SecretString::from(text.to_string()))
 }
 
 /// An identity provider's refusal, in its own words if it gave any.
@@ -177,9 +220,9 @@ fn openid_return(url: &Url) -> Finish {
         return r;
     }
     match single(fragment, "id_token") {
-        Some(t) => Finish::Answer {
+        Some(value) => Finish::Answer {
             field: String::new(),
-            value: SecretString::from(t),
+            value,
         },
         None => Finish::NotAccepted,
     }
@@ -187,9 +230,9 @@ fn openid_return(url: &Url) -> Finish {
 
 fn saml_return(url: &Url) -> Finish {
     match single(url.query().unwrap_or_default(), "state") {
-        Some(s) => Finish::Answer {
+        Some(value) => Finish::Answer {
             field: String::new(),
-            value: SecretString::from(s),
+            value,
         },
         None => Finish::NotAccepted,
     }
@@ -198,6 +241,32 @@ fn saml_return(url: &Url) -> Finish {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_is_decoded_like_a_form_and_only_the_one_kept() {
+        // Review M5: one value is decoded, into a wiped buffer, and handed over as a secret.
+        use secrecy::ExposeSecret;
+        for (raw, want) in [
+            ("abc", Some("abc")),
+            ("a+b", Some("a b")),
+            ("a%2Bb%3D%3D", Some("a+b==")),
+            ("%C3%A9", Some("é")),
+            ("50%", Some("50%")),
+            ("%zz", Some("%zz")),
+            ("%4", Some("%4")),
+        ] {
+            let got = decode_secret(raw);
+            assert_eq!(
+                got.as_ref()
+                    .map(|s| s.expose_secret().to_string())
+                    .as_deref(),
+                want,
+                "{raw}"
+            );
+        }
+        // Not UTF-8 once decoded: refused rather than guessed at.
+        assert!(decode_secret("%FF%FE").is_none());
+    }
     use secrecy::ExposeSecret;
 
     const SERVER: &str = "https://rdp.example.com/";

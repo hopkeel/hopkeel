@@ -85,16 +85,50 @@ pub fn encode(opcode: &str, args: &[&str]) -> String {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Characters the parser has looked at, for the test that it never rescans.
+    static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts characters looked at (tests only).
+#[inline]
+fn scanned(_n: usize) {
+    #[cfg(test)]
+    SCANNED.with(|c| c.set(c.get() + _n));
+}
+
 fn malformed(why: &str) -> CoreError {
     CoreError::Guac(format!(
         "sent a remote desktop instruction Hopkeel can't read ({why})"
     ))
 }
 
-/// Reads instructions from text that may break anywhere, including inside an element.
+/// Reads instructions from text that may break anywhere, including inside an element. It keeps
+/// where it was between pushes, so every character is looked at once (review M3).
 #[derive(Default)]
 pub struct Parser {
+    /// The instructions not yet handed out: the current partial one starts at `start`.
     buf: String,
+    /// Where the current instruction starts in `buf`.
+    start: usize,
+    /// How far `buf` has been read.
+    pos: usize,
+    /// The current instruction's elements so far, as ranges in `buf`.
+    elements: Vec<Range<usize>>,
+    at: At,
+}
+
+/// Where in an instruction the parser is.
+#[derive(Default, Clone, Copy)]
+enum At {
+    /// Reading a LENGTH that started at this byte.
+    #[default]
+    Length,
+    /// Reading a VALUE that started at `from`, with `owed` code points still to come.
+    Value { from: usize, owed: usize },
+    /// After a VALUE: `,` or `;`.
+    Separator,
 }
 
 impl Parser {
@@ -112,24 +146,121 @@ impl Parser {
     pub fn push(&mut self, text: &str) -> Result<Vec<Instruction>> {
         self.buf.push_str(text);
         let mut out = vec![];
-        let mut start = 0;
-        while start < self.buf.len() {
-            match scan(&self.buf[start..])? {
-                Some((len, elements)) => {
-                    out.push(Instruction {
-                        text: self.buf[start..start + len].to_string(),
-                        elements,
-                    });
-                    start += len;
+        let mut length_from = self.length_start();
+        loop {
+            match self.at {
+                At::Length => {
+                    let b = self.buf.as_bytes();
+                    let digits = b[self.pos..]
+                        .iter()
+                        .take_while(|c| c.is_ascii_digit())
+                        .count();
+                    scanned(digits + 1);
+                    self.pos += digits;
+                    if self.pos - length_from > MAX_LENGTH_DIGITS {
+                        return Err(malformed("length too long"));
+                    }
+                    if self.pos == b.len() {
+                        break;
+                    }
+                    if self.pos == length_from || b[self.pos] != b'.' {
+                        return Err(malformed("expected a length"));
+                    }
+                    let owed: usize = self.buf[length_from..self.pos]
+                        .parse()
+                        .map_err(|_| malformed("expected a length"))?;
+                    if owed > MAX_INSTRUCTION {
+                        return Err(malformed("too large"));
+                    }
+                    self.pos += 1;
+                    self.at = At::Value {
+                        from: self.pos,
+                        owed,
+                    };
                 }
-                None => break,
+                At::Value { from, mut owed } => {
+                    let mut chars = self.buf[self.pos..].chars();
+                    while owed > 0 {
+                        let Some(c) = chars.next() else { break };
+                        scanned(1);
+                        self.pos += c.len_utf8();
+                        owed -= 1;
+                    }
+                    if owed > 0 {
+                        self.at = At::Value { from, owed };
+                        break;
+                    }
+                    self.elements.push(from..self.pos);
+                    if self.elements.len() > MAX_ELEMENTS {
+                        return Err(malformed("too many elements"));
+                    }
+                    self.at = At::Separator;
+                }
+                At::Separator => {
+                    scanned(1);
+                    match self.buf.as_bytes().get(self.pos) {
+                        None => break,
+                        Some(b',') => {
+                            self.pos += 1;
+                            length_from = self.pos;
+                            self.at = At::Length;
+                        }
+                        Some(b';') => {
+                            self.pos += 1;
+                            let start = self.start;
+                            out.push(Instruction {
+                                text: self.buf[start..self.pos].to_string(),
+                                elements: self
+                                    .elements
+                                    .drain(..)
+                                    .map(|r| r.start - start..r.end - start)
+                                    .collect(),
+                            });
+                            self.start = self.pos;
+                            length_from = self.pos;
+                            self.at = At::Length;
+                        }
+                        Some(_) => return Err(malformed("a value is longer than its length")),
+                    }
+                }
             }
         }
-        self.buf.drain(..start);
+        // Drop what was handed out, once per push: the partial instruction moves to the front.
+        let shift = self.start;
+        if shift > 0 {
+            self.buf.drain(..shift);
+            self.pos -= shift;
+            self.start = 0;
+            for r in &mut self.elements {
+                *r = r.start - shift..r.end - shift;
+            }
+            if let At::Value { from, owed } = self.at {
+                self.at = At::Value {
+                    from: from - shift,
+                    owed,
+                };
+            }
+        }
         if self.buf.len() > MAX_INSTRUCTION {
             return Err(malformed("too large"));
         }
         Ok(out)
+    }
+
+    /// Where the LENGTH being read started: after the last `,`, or the instruction's start.
+    fn length_start(&self) -> usize {
+        match self.at {
+            At::Length => {
+                // Back over the digits read so far.
+                let b = self.buf.as_bytes();
+                let mut i = self.pos;
+                while i > self.start && b[i - 1].is_ascii_digit() {
+                    i -= 1;
+                }
+                i
+            }
+            _ => self.pos,
+        }
     }
 
     /// Whether part of an instruction is waiting for the rest.
@@ -149,54 +280,6 @@ pub fn parse_all(text: &str) -> Result<Vec<Instruction>> {
         return Err(malformed("cut off"));
     }
     Ok(out)
-}
-
-/// The byte length and element ranges of the instruction at the start of `s`, or `None` if it
-/// isn't complete yet.
-fn scan(s: &str) -> Result<Option<(usize, Vec<Range<usize>>)>> {
-    let b = s.as_bytes();
-    let mut pos = 0;
-    let mut elements = vec![];
-    loop {
-        // LENGTH
-        let digits = b[pos..].iter().take_while(|c| c.is_ascii_digit()).count();
-        if digits > MAX_LENGTH_DIGITS {
-            return Err(malformed("length too long"));
-        }
-        let after = pos + digits;
-        if after == b.len() {
-            return Ok(None);
-        }
-        if digits == 0 || b[after] != b'.' {
-            return Err(malformed("expected a length"));
-        }
-        let count: usize = s[pos..after]
-            .parse()
-            .map_err(|_| malformed("expected a length"))?;
-        if count > MAX_INSTRUCTION {
-            return Err(malformed("too large"));
-        }
-        // VALUE: `count` code points.
-        let value = after + 1;
-        let mut end = value;
-        let mut chars = s[value..].chars();
-        for _ in 0..count {
-            match chars.next() {
-                Some(c) => end += c.len_utf8(),
-                None => return Ok(None),
-            }
-        }
-        elements.push(value..end);
-        if elements.len() > MAX_ELEMENTS {
-            return Err(malformed("too many elements"));
-        }
-        match b.get(end) {
-            None => return Ok(None),
-            Some(b',') => pos = end + 1,
-            Some(b';') => return Ok(Some((end + 1, elements))),
-            Some(_) => return Err(malformed("a value is longer than its length")),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -293,6 +376,40 @@ mod tests {
             }
         }
         assert!(failed, "a partial instruction must not grow past the cap");
+    }
+
+    #[test]
+    fn a_big_instruction_in_small_pieces_is_scanned_once() {
+        // Review M3: rescanning the buffered part on every push is quadratic; a server sending
+        // a 4 MiB instruction in 4 KiB pieces would stall the relay.
+        SCANNED.with(|c| c.set(0));
+        // 512 KiB in 1 KiB pieces: the shape is what matters, and the quadratic version must
+        // still finish quickly enough to fail.
+        let value = "A".repeat(MAX_INSTRUCTION / 8);
+        let whole = encode("blob", &["1", &value]);
+        let mut p = Parser::new();
+        let mut got = vec![];
+        for piece in whole.as_bytes().chunks(1024) {
+            got.extend(p.push(std::str::from_utf8(piece).unwrap()).unwrap());
+        }
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].arg(1).map(str::len), Some(value.len()));
+        let looked = SCANNED.with(std::cell::Cell::get);
+        assert!(
+            looked <= 2 * whole.len(),
+            "looked at {looked} characters for an instruction of {}",
+            whole.len()
+        );
+    }
+
+    #[test]
+    fn many_small_instructions_in_one_push_are_cheap() {
+        SCANNED.with(|c| c.set(0));
+        let one = "4.sync,3.123;";
+        let text = one.repeat(100_000);
+        let got = parse_all(&text).unwrap();
+        assert_eq!(got.len(), 100_000);
+        assert!(SCANNED.with(std::cell::Cell::get) <= 2 * text.len());
     }
 
     #[test]

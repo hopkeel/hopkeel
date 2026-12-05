@@ -46,6 +46,20 @@ pub struct Sessions {
     slots: Mutex<HashMap<EntityId, Slot>>,
 }
 
+/// How [`Sessions::finish`] went. A session handed back here is valid on the server and no
+/// longer held: sign it out there.
+#[derive(Debug)]
+#[must_use]
+pub enum Finished {
+    /// Signed in; `replaced` is the session it took over from, if any.
+    Won {
+        /// The earlier session of this server.
+        replaced: Option<Arc<Session>>,
+    },
+    /// The attempt was no longer the newest (signed out meanwhile): this session isn't kept.
+    Lost(Session),
+}
+
 /// One sign-in under way, returned by [`Sessions::begin`]. Only the newest attempt may finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
@@ -95,19 +109,20 @@ impl Sessions {
         })
     }
 
-    /// Ends a sign-in with `session`; ignored (returning `false`) if `a` is no longer the
+    /// Ends a sign-in with `session`. Refused ([`Finished::Lost`]) if `a` is no longer the
     /// newest attempt, say because the server was signed out meanwhile.
-    pub fn finish(&self, a: Attempt, session: Session) -> bool {
+    pub fn finish(&self, a: Attempt, session: Session) -> Finished {
         self.with(a.server, |s| {
             if s.attempt != a.n || s.state() != SignInState::SigningIn {
-                return false;
+                return Finished::Lost(session);
             }
             s.state = Some(SignInState::SignedIn {
                 username: session.username.clone(),
             });
             s.before = None;
-            s.session = Some(Arc::new(session));
-            true
+            Finished::Won {
+                replaced: s.session.replace(Arc::new(session)),
+            }
         })
     }
 
@@ -128,18 +143,28 @@ impl Sessions {
         self.with(id, |s| s.session.clone().ok_or(CoreError::SignInNeeded))
     }
 
-    /// The server refused the session: forget it; the state becomes `SignInNeeded`. Returns
+    /// The server refused `session`: forget it; the state becomes `SignInNeeded`. Returns
     /// `true` when that changed the state.
-    pub fn expired(&self, id: EntityId) -> bool {
+    ///
+    /// Only `session` itself: a slow call made with an older session must not undo a newer
+    /// sign-in (review I2).
+    pub fn expired(&self, id: EntityId, session: &Arc<Session>) -> bool {
         self.with(id, |s| {
-            let was = s.session.take().is_some();
-            if was && s.state() != SignInState::SigningIn {
+            if !s
+                .session
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, session))
+            {
+                return false;
+            }
+            s.session = None;
+            if s.state() == SignInState::SigningIn {
+                // A sign-in that doesn't finish goes back to "needed", not "signed in".
+                s.before = Some(SignInState::SignInNeeded);
+            } else {
                 s.state = Some(SignInState::SignInNeeded);
             }
-            if s.state() == SignInState::SigningIn {
-                s.before = Some(SignInState::SignInNeeded);
-            }
-            was
+            true
         })
     }
 
@@ -169,6 +194,67 @@ mod tests {
         }
     }
 
+    fn won(f: Finished) -> Option<Arc<Session>> {
+        match f {
+            Finished::Won { replaced } => replaced,
+            Finished::Lost(_) => panic!("lost"),
+        }
+    }
+
+    fn sign_in(t: &Sessions, id: EntityId, user: &str) -> Arc<Session> {
+        let a = t.begin(id).unwrap();
+        let _ = won(t.finish(a, session(user)));
+        t.session(id).unwrap()
+    }
+
+    #[test]
+    fn a_stale_expiry_leaves_a_newer_session_alone() {
+        // Review I2: a slow call made with session A reports it expired after B signed in.
+        let t = Sessions::new();
+        let id = EntityId::new();
+        let a = sign_in(&t, id, "ana");
+        let b = sign_in(&t, id, "ana");
+        assert!(!t.expired(id, &a), "A is not what the slot holds");
+        assert!(Arc::ptr_eq(&t.session(id).unwrap(), &b));
+        assert_eq!(
+            t.state(id),
+            SignInState::SignedIn {
+                username: "ana".into()
+            }
+        );
+        assert!(t.expired(id, &b));
+        assert_eq!(t.state(id), SignInState::SignInNeeded);
+    }
+
+    #[test]
+    fn an_expiry_during_a_first_sign_in_keeps_it_signed_out_when_cancelled() {
+        // Review I2: no session existed, so a cancelled first sign-in is "signed out".
+        let t = Sessions::new();
+        let id = EntityId::new();
+        let old = Arc::new(session("ana"));
+        let a = t.begin(id).unwrap();
+        assert!(!t.expired(id, &old));
+        t.abandon(a);
+        assert_eq!(t.state(id), SignInState::SignedOut);
+    }
+
+    #[test]
+    fn a_session_that_loses_or_is_replaced_comes_back_to_be_signed_out() {
+        // Review M1: both are valid on the server and must be signed out there.
+        let t = Sessions::new();
+        let id = EntityId::new();
+        let first = sign_in(&t, id, "ana");
+        let a = t.begin(id).unwrap();
+        let replaced = won(t.finish(a, session("ana"))).expect("the first session comes back");
+        assert!(Arc::ptr_eq(&replaced, &first));
+        let a = t.begin(id).unwrap();
+        let _ = t.sign_out(id);
+        match t.finish(a, session("late")) {
+            Finished::Lost(s) => assert_eq!(s.username, "late"),
+            Finished::Won { .. } => panic!("a stale attempt can't win"),
+        }
+    }
+
     #[test]
     fn a_sign_in_goes_signed_out_signing_in_signed_in() {
         let t = Sessions::new();
@@ -178,7 +264,7 @@ mod tests {
         let a = t.begin(id).unwrap();
         assert_eq!(t.state(id), SignInState::SigningIn);
         assert!(t.begin(id).is_err(), "one at a time");
-        assert!(t.finish(a, session("ana")));
+        assert!(won(t.finish(a, session("ana"))).is_none());
         assert_eq!(
             t.state(id),
             SignInState::SignedIn {
@@ -196,9 +282,8 @@ mod tests {
         t.abandon(a);
         assert_eq!(t.state(id), SignInState::SignedOut);
         // From "sign-in needed", a cancelled sign-in leaves it needed.
-        let a = t.begin(id).unwrap();
-        assert!(t.finish(a, session("ana")));
-        assert!(t.expired(id));
+        let s = sign_in(&t, id, "ana");
+        assert!(t.expired(id, &s));
         assert_eq!(t.state(id), SignInState::SignInNeeded);
         let a = t.begin(id).unwrap();
         t.abandon(a);
@@ -209,10 +294,9 @@ mod tests {
     fn expiry_forgets_the_session() {
         let t = Sessions::new();
         let id = EntityId::new();
-        let a = t.begin(id).unwrap();
-        assert!(t.finish(a, session("ana")));
-        assert!(t.expired(id));
-        assert!(!t.expired(id), "only once");
+        let s = sign_in(&t, id, "ana");
+        assert!(t.expired(id, &s));
+        assert!(!t.expired(id, &s), "only once");
         assert!(matches!(t.session(id), Err(CoreError::SignInNeeded)));
     }
 
@@ -222,25 +306,45 @@ mod tests {
         let id = EntityId::new();
         let a = t.begin(id).unwrap();
         assert!(t.sign_out(id).is_none());
-        assert!(!t.finish(a, session("ana")), "a stale attempt can't finish");
+        assert!(
+            matches!(t.finish(a, session("ana")), Finished::Lost(_)),
+            "a stale attempt can't finish"
+        );
         assert_eq!(t.state(id), SignInState::SignedOut);
         assert!(t.session(id).is_err());
+    }
+
+    #[test]
+    fn a_sign_in_from_before_a_sign_out_cant_finish_a_newer_one() {
+        // Signed out mid sign-in, then signing in again: the first attempt's late answer must
+        // not take the second one's place.
+        let t = Sessions::new();
+        let id = EntityId::new();
+        let first = t.begin(id).unwrap();
+        let _ = t.sign_out(id);
+        let second = t.begin(id).unwrap();
+        assert!(matches!(t.finish(first, session("old")), Finished::Lost(_)));
+        assert_eq!(t.state(id), SignInState::SigningIn);
+        assert!(won(t.finish(second, session("new"))).is_none());
+        assert_eq!(t.session(id).unwrap().username, "new");
     }
 
     #[test]
     fn servers_are_independent() {
         let t = Sessions::new();
         let (x, y) = (EntityId::new(), EntityId::new());
-        let a = t.begin(x).unwrap();
-        assert!(t.finish(a, session("ana")));
+        sign_in(&t, x, "ana");
         assert_eq!(t.state(y), SignInState::SignedOut);
         let b = t.begin(y).unwrap();
-        assert!(!t.finish(
-            Attempt {
-                server: y,
-                n: b.n + 1
-            },
-            session("ben")
+        assert!(matches!(
+            t.finish(
+                Attempt {
+                    server: y,
+                    n: b.n + 1
+                },
+                session("ben")
+            ),
+            Finished::Lost(_)
         ));
     }
 }

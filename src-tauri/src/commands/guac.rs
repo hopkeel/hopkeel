@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hopkeel_core::guac::servers::{ServerEntry, Servers};
-use hopkeel_core::guac::sessions::{Attempt, SignInState};
+use hopkeel_core::guac::sessions::{Attempt, Finished, SignInState};
 use hopkeel_core::guac::signin::{Finish, Nav, ReturnWatch};
 use hopkeel_core::guac::tunnel::{self, TunnelEnd, TunnelParams};
 use hopkeel_core::guac::{
@@ -55,13 +55,26 @@ pub struct Guac {
     /// Tests trust the fixture CA; the app trusts what the OS trusts (M3b-R3).
     #[cfg(test)]
     pub(crate) test_ca: Option<String>,
+    /// Tests keep the sign-in window open this long after its finish, so a return that
+    /// wasn't cancelled would have time to reach the server (and show in its log).
+    #[cfg(test)]
+    pub(crate) hold_window: Duration,
 }
 
-/// An open tunnel: where tab input goes, and its unacked output.
+/// An open tunnel: where tab input goes, its unacked output, and its close. Dropping it (a
+/// close, sign-out, server removal or page reload) ends the tunnel, even one held back by a
+/// tab that stopped acking (review I1).
 struct Live {
     server: EntityId,
     input: mpsc::Sender<String>,
     credit: Arc<Credit>,
+    control: tunnel::Control,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.control.close();
+    }
 }
 
 // ---- What the UI sees ----------------------------------------------------------------------
@@ -98,6 +111,9 @@ pub struct GuacServer {
     pub url: String,
     pub stay_signed_in: bool,
     pub share_clipboard: bool,
+    /// Whether "Stay signed in" can be offered on this device: not on macOS before 14, which
+    /// can't keep a sign-in's cookies apart from the app's (every sign-in is private there).
+    pub can_stay_signed_in: bool,
     pub state: GuacSignInState,
 }
 
@@ -273,21 +289,102 @@ pub fn signin_dir(root: &Path, id: EntityId, idp_host: &str) -> Result<PathBuf> 
     Ok(root.join(id.to_string()).join(host))
 }
 
-/// Removes every kept sign-in folder except the hosts of servers that stay signed in.
-/// Best effort: run at startup, and after a server is removed or stops staying signed in.
-pub fn sweep(root: &Path, servers: &[ServerEntry]) {
+/// Removes every kept sign-in folder except the hosts of servers that stay signed in. Returns
+/// the macOS data stores of the folders removed (one per server and identity provider host),
+/// for [`forget_stores`]. Best effort: run at startup, and after a server is removed or stops
+/// staying signed in.
+#[must_use]
+pub fn sweep(root: &Path, servers: &[ServerEntry]) -> Vec<[u8; 16]> {
+    let mut stores = vec![];
     let Ok(dirs) = std::fs::read_dir(root) else {
-        return;
+        return stores;
     };
     for d in dirs.flatten() {
+        let name = d.file_name();
         let keep = servers
             .iter()
-            .any(|s| s.stay_signed_in && d.file_name().to_str() == Some(s.id.to_string().as_str()));
-        if !keep {
-            // Best effort: a folder another run still holds goes next time.
-            let _ = std::fs::remove_dir_all(d.path());
+            .any(|s| s.stay_signed_in && name.to_str() == Some(s.id.to_string().as_str()));
+        if keep {
+            continue;
         }
+        if let Some(id) = name.to_str().and_then(|n| n.parse::<EntityId>().ok()) {
+            for host in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                if let Some(h) = host.file_name().to_str() {
+                    stores.push(data_store_id(id, h));
+                }
+            }
+        }
+        // Best effort: a folder another run still holds goes next time.
+        let _ = std::fs::remove_dir_all(d.path());
     }
+    stores
+}
+
+/// The data store a kept sign-in uses on macOS 14+ (WKWebView has no data directory): a
+/// version 8 UUID from the server id and the identity provider host's folder name, so each
+/// pair has its own store and can be wiped alone (review I3). Other platforms keep the data in
+/// the folder itself.
+pub(crate) fn data_store_id(id: EntityId, host_dir: &str) -> [u8; 16] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(b"hopkeel guac sign-in store\0");
+    h.update(id.to_string().as_bytes());
+    h.update(b"\0");
+    h.update(host_dir.as_bytes());
+    let digest = h.finalize();
+    let mut u = [0u8; 16];
+    u.copy_from_slice(&digest[..16]);
+    u[6] = (u[6] & 0x0f) | 0x80;
+    u[8] = (u[8] & 0x3f) | 0x80;
+    u
+}
+
+/// Deletes macOS data stores [`sweep`] reported. Best effort, in the background; nothing to do
+/// elsewhere.
+pub fn forget_stores<R: Runtime>(app: &AppHandle<R>, stores: Vec<[u8; 16]>) {
+    #[cfg(target_vendor = "apple")]
+    for s in stores {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            // Best effort: one that is still in use goes at the next sweep.
+            let _ = app.remove_data_store(s).await;
+        });
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = (app, stores);
+}
+
+/// Whether this device can keep a sign-in window's cookies apart per server and identity
+/// provider host, for "Stay signed in": Linux and Windows by data directory, macOS 14 and
+/// later by a data store of its own. Before macOS 14 every sign-in is private browsing.
+#[must_use]
+pub fn can_stay_signed_in() -> bool {
+    stay_supported(cfg!(target_os = "macos"), macos_major())
+}
+
+fn stay_supported(macos: bool, major: Option<u32>) -> bool {
+    !macos || major.is_some_and(|m| m >= 14)
+}
+
+/// The running macOS's major version; `None` elsewhere or when it can't be read (which then
+/// counts as too old: private browsing is the safe side).
+fn macos_major() -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let plist =
+            std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
+        product_major(&plist)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// The major version in a `SystemVersion.plist`'s `ProductVersion`.
+#[cfg(any(target_os = "macos", test))]
+fn product_major(plist: &str) -> Option<u32> {
+    let after = plist.split("<key>ProductVersion</key>").nth(1)?;
+    let value = after.split("<string>").nth(1)?.split("</string>").next()?;
+    value.trim().split('.').next()?.parse().ok()
 }
 
 /// The window's navigation rule: [`ReturnWatch`] decides; a finish is handed to the waiting
@@ -324,14 +421,26 @@ pub(crate) fn open_signin_window<R: Runtime, M: Manager<R>>(
         .url
         .parse()
         .map_err(|_| AppError::new("Guac", "the single sign-on address can't be opened"))?;
-    tauri::WebviewWindowBuilder::new(m, signin_label(entry.id), tauri::WebviewUrl::External(url))
-        .title(signin_title(&entry.name, &sso.idp_host))
-        .inner_size(480.0, 680.0)
-        .min_inner_size(360.0, 480.0)
-        .center()
-        .focused(true)
-        .data_directory(dir)
-        .incognito(!entry.stay_signed_in)
+    let stay = entry.stay_signed_in && can_stay_signed_in();
+    let mut b = tauri::WebviewWindowBuilder::new(
+        m,
+        signin_label(entry.id),
+        tauri::WebviewUrl::External(url),
+    )
+    .title(signin_title(&entry.name, &sso.idp_host))
+    .inner_size(480.0, 680.0)
+    .min_inner_size(360.0, 480.0)
+    .center()
+    .focused(true)
+    .incognito(!stay);
+    if stay {
+        // macOS keeps the data in its own store (no data directory there); the folder still
+        // marks the pair, so the sweep knows which store to delete.
+        let host_dir = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        b = b.data_store_identifier(data_store_id(entry.id, host_dir));
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    b.data_directory(dir)
         .on_navigation(nav)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_download(|_, _| false)
@@ -375,9 +484,10 @@ impl AppState {
         });
     }
 
-    /// A REST or tunnel call said the session is gone: forget it and tell the UI.
-    fn guac_expired(&self, emitter: &dyn Emitter, id: EntityId) {
-        if self.guac.sessions.expired(id) {
+    /// A REST or tunnel call made with `session` said it is gone: forget it (if it is still
+    /// the one held) and tell the UI.
+    fn guac_expired(&self, emitter: &dyn Emitter, id: EntityId, session: &Arc<Session>) {
+        if self.guac.sessions.expired(id, session) {
             self.guac_emit(emitter, id);
         }
     }
@@ -394,16 +504,23 @@ impl AppState {
                 url: s.url,
                 stay_signed_in: s.stay_signed_in,
                 share_clipboard: s.share_clipboard,
+                can_stay_signed_in: can_stay_signed_in(),
             })
             .collect())
     }
 
+    /// Returns the macOS data stores to forget (see [`sweep`]).
     pub fn guac_set_options(
         &self,
         id: EntityId,
         stay_signed_in: Option<bool>,
         share_clipboard: Option<bool>,
-    ) -> Result<()> {
+    ) -> Result<Vec<[u8; 16]>> {
+        if stay_signed_in == Some(true) && !can_stay_signed_in() {
+            return Err(AppError::invalid(
+                "\"Stay signed in\" needs macOS 14 or later",
+            ));
+        }
         let file = self.guac_servers_file();
         file.update(id, |e| {
             if let Some(v) = stay_signed_in {
@@ -413,10 +530,19 @@ impl AppState {
                 e.share_clipboard = v;
             }
         })?;
-        if stay_signed_in == Some(false) {
-            sweep(&self.paths.guac_signin, &file.list()?);
+        if let Some(on) = share_clipboard {
+            // Open sessions follow the toggle at once: the relay checks it per instruction.
+            for t in guard(&self.guac.tunnels)
+                .values()
+                .filter(|t| t.server == id)
+            {
+                t.control.set_share_clipboard(on);
+            }
         }
-        Ok(())
+        if stay_signed_in == Some(false) {
+            return Ok(sweep(&self.paths.guac_signin, &file.list()?));
+        }
+        Ok(vec![])
     }
 
     /// Closes `id`'s tunnels (their tabs get `Closed`).
@@ -429,17 +555,23 @@ impl AppState {
         self.guac.sessions.sign_out(id)
     }
 
-    pub fn guac_remove(&self, id: EntityId) -> Result<Option<(Arc<Server>, Arc<Session>)>> {
+    /// Returns the session to sign out on the server, and the macOS data stores to forget.
+    pub fn guac_remove(&self, id: EntityId) -> Result<Removed> {
         let file = self.guac_servers_file();
         let entry = file.get(id).ok();
         let session = self.guac_sign_out_local(id);
-        let out = match (entry, session) {
+        let sign_out = match (entry, session) {
             (Some(e), Some(s)) => Some((self.guac_client(&e)?, s)),
             _ => None,
         };
         file.remove(id)?;
-        sweep(&self.paths.guac_signin, &file.list()?);
-        Ok(out)
+        let stores = sweep(&self.paths.guac_signin, &file.list()?);
+        Ok(Removed { sign_out, stores })
+    }
+
+    /// Closes every tunnel: the main window is loading a page, so no tab is left to read them.
+    pub fn guac_close_all(&self) {
+        guard(&self.guac.tunnels).clear();
     }
 
     /// Where `data` goes, once checked: complete, well-formed client instructions only.
@@ -464,6 +596,31 @@ impl AppState {
     /// ignored (the tunnel may have ended on its own).
     pub fn guac_close(&self, session_id: &str) {
         guard(&self.guac.tunnels).remove(session_id);
+    }
+}
+
+/// What removing a server leaves to do outside the state.
+pub struct Removed {
+    /// The session to sign out on the server, best effort.
+    pub sign_out: Option<(Arc<Server>, Arc<Session>)>,
+    /// macOS data stores to forget.
+    pub stores: Vec<[u8; 16]>,
+}
+
+/// Signs `session` out on the server in the background, best effort: it is valid there but no
+/// longer held here (review M1).
+fn sign_out_on_server(server: Arc<Server>, session: Arc<Session>) {
+    tauri::async_runtime::spawn_blocking(move || {
+        // Best effort: the server forgets it on its own when it expires.
+        let _ = server.sign_out(&session);
+    });
+}
+
+/// Closes server `id`'s sign-in window, if one is open: its sign-in then ends as cancelled.
+fn close_signin_window<R: Runtime>(app: &AppHandle<R>, id: EntityId) {
+    if let Some(w) = app.get_webview_window(&signin_label(id)) {
+        // Best effort: a window already closing is gone either way.
+        let _ = w.destroy();
     }
 }
 
@@ -550,16 +707,27 @@ pub(crate) async fn sign_in<R: Runtime>(
     let server = state.guac_client(&entry)?;
     let attempt = state.guac.sessions.begin(id)?;
     state.guac_emit(emitter, id);
-    let r = sign_in_round(app, state, &entry, server, answers).await;
+    let r = sign_in_round(app, state, &entry, server.clone(), answers).await;
     match r {
         Ok(Round::Done(session)) => {
             let username = session.username.clone();
-            let won = state.guac.sessions.finish(attempt, session);
+            let finished = state.guac.sessions.finish(attempt, session);
             state.guac_emit(emitter, id);
-            if !won {
-                return Err(cancelled());
+            match finished {
+                Finished::Won { replaced } => {
+                    if let Some(old) = replaced {
+                        // Its tunnels go with it: the server ends them when it signs out.
+                        state.guac_close_server_tunnels(id);
+                        sign_out_on_server(server, old);
+                    }
+                    Ok(GuacSignIn::SignedIn { username })
+                }
+                Finished::Lost(session) => {
+                    // Signed out (or removed) while this sign-in finished.
+                    sign_out_on_server(server, Arc::new(session));
+                    Err(cancelled())
+                }
             }
-            Ok(GuacSignIn::SignedIn { username })
         }
         Ok(Round::Needs(fields)) => {
             abandon(state, emitter, attempt, id);
@@ -600,8 +768,7 @@ async fn sign_in_round<R: Runtime>(
         SignIn::Done(session) => Ok(Round::Done(session)),
         SignIn::Needs(fields) => Ok(Round::Needs(fields.into_iter().filter_map(field).collect())),
         SignIn::Redirect { field, sso } => {
-            let (field, value) =
-                single_sign_on(app, &state.paths.guac_signin, entry, &server, &field, &sso).await?;
+            let (field, value) = single_sign_on(app, state, entry, &server, &field, &sso).await?;
             let s = server.clone();
             let session = on_blocking(move || match field.as_str() {
                 "id_token" => s.exchange_id_token(&value),
@@ -625,12 +792,13 @@ async fn sign_in_round<R: Runtime>(
 /// Runs the sign-in window to its end: the answer to exchange, or why there is none.
 async fn single_sign_on<R: Runtime>(
     app: &AppHandle<R>,
-    root: &Path,
+    state: &AppState,
     entry: &ServerEntry,
     server: &Server,
     field: &str,
     sso: &SsoRedirect,
 ) -> Result<(String, SecretString)> {
+    let root = state.paths.guac_signin.as_path();
     let watch = ReturnWatch::new(field, sso, server.url())?;
     let dir = signin_dir(root, entry.id, &sso.idp_host)?;
     let (tx, mut rx) = mpsc::channel::<Finish>(1);
@@ -643,10 +811,14 @@ async fn single_sign_on<R: Runtime>(
         }
     });
     let ending = wait_ending(&mut rx, &mut gone_rx, SIGNIN_TIMEOUT).await;
+    #[cfg(test)]
+    tokio::time::sleep(state.guac.hold_window).await;
+    #[cfg(not(test))]
+    let _ = state;
     // Success, failure, time-out or the user's close: the window goes either way.
     let _ = window.destroy();
     let _ = tokio::time::timeout(Duration::from_secs(3), gone_rx.recv()).await;
-    if !entry.stay_signed_in {
+    if !(entry.stay_signed_in && can_stay_signed_in()) {
         // Best effort; the startup sweep catches what this misses.
         let _ = std::fs::remove_dir_all(root.join(entry.id.to_string()));
     }
@@ -683,7 +855,7 @@ pub(crate) async fn open(
     data_source: String,
     connection_id: String,
     (width, height, dpi): (u32, u32, u32),
-    on_data: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
+    on_data: Arc<dyn Fn(Vec<u8>) -> bool + Send + Sync>,
     on_event: Arc<dyn Fn(GuacTunnelEvent) + Send + Sync>,
 ) -> Result<String> {
     let entry = crate::state::blocking(state, move |s| s.guac_entry(id)).await?;
@@ -699,47 +871,64 @@ pub(crate) async fn open(
     let t = match server.open_tunnel(&session, &params).await {
         Ok(t) => t,
         Err(CoreError::SignInNeeded) => {
-            state.guac_expired(emitter.as_ref(), id);
+            state.guac_expired(emitter.as_ref(), id, &session);
             return Err(CoreError::SignInNeeded.into());
         }
         Err(e) => return Err(e.into()),
     };
-    drop(session);
     let session_id = EntityId::new().to_string();
     let (in_tx, in_rx) = mpsc::channel(INPUT_QUEUE);
-    let (out_tx, mut out_rx) = mpsc::channel::<String>(tunnel::QUEUE);
+    let (out_tx, out_rx) = mpsc::channel::<String>(tunnel::QUEUE);
     let credit = Arc::new(Credit::new());
+    let control = tunnel::Control::new(entry.share_clipboard);
     guard(&state.guac.tunnels).insert(
         session_id.clone(),
         Live {
             server: id,
             input: in_tx,
             credit: credit.clone(),
+            control: control.clone(),
         },
     );
-    let forward = async move {
-        loop {
-            credit.below_high_water().await;
-            let Some(batch) = out_rx.recv().await else {
-                break;
-            };
-            credit.sent(batch.len());
-            on_data(batch.into_bytes());
-        }
-    };
+    let forward = forward(out_rx, credit, control.clone(), on_data);
     let state = state.clone();
     let sid = session_id.clone();
     tauri::async_runtime::spawn(async move {
         // Both end together: the relay's end closes the batch queue, which ends the forwarder
         // after the last batch, so the end event always follows the data.
-        let (end, ()) = tokio::join!(t.run(in_rx, out_tx), forward);
+        let (end, ()) = tokio::join!(t.run(in_rx, out_tx, control), forward);
         guard(&state.guac.tunnels).remove(&sid);
         if end == TunnelEnd::SignInNeeded {
-            state.guac_expired(emitter.as_ref(), id);
+            state.guac_expired(emitter.as_ref(), id, &session);
         }
         on_event(end.into());
     });
     Ok(session_id)
+}
+
+/// Hands batches to the tab while it keeps up with its acks. Ends when the relay does, or on
+/// `control`'s close even while waiting for an ack; a batch the tab can't take (it is gone)
+/// closes the tunnel (review I1).
+async fn forward(
+    mut batches: mpsc::Receiver<String>,
+    credit: Arc<Credit>,
+    control: tunnel::Control,
+    on_data: Arc<dyn Fn(Vec<u8>) -> bool + Send + Sync>,
+) {
+    loop {
+        tokio::select! {
+            () = credit.below_high_water() => {}
+            () = control.closed() => return,
+        }
+        let Some(batch) = batches.recv().await else {
+            return;
+        };
+        credit.sent(batch.len());
+        if !on_data(batch.into_bytes()) {
+            control.close();
+            return;
+        }
+    }
 }
 
 // ---- Commands ------------------------------------------------------------------------------
@@ -767,6 +956,7 @@ pub async fn guac_add_server(
             url: e.url,
             stay_signed_in: e.stay_signed_in,
             share_clipboard: e.share_clipboard,
+            can_stay_signed_in: can_stay_signed_in(),
             state: GuacSignInState::SignedOut,
         })
     })
@@ -784,8 +974,10 @@ pub async fn guac_remove_server(
 ) -> Result<()> {
     let id = parse_id(&server_id)?;
     let st = state.inner().clone();
-    let out = crate::state::blocking(&st, move |s| s.guac_remove(id)).await?;
-    if let Some((server, session)) = out {
+    let removed = crate::state::blocking(&st, move |s| s.guac_remove(id)).await?;
+    close_signin_window(&app, id);
+    forget_stores(&app, removed.stores);
+    if let Some((server, session)) = removed.sign_out {
         // Best effort: the server forgets the session on its own when it expires.
         let _ = on_blocking(move || server.sign_out(&session)).await;
     }
@@ -798,16 +990,19 @@ pub async fn guac_remove_server(
 #[tauri::command]
 #[specta::specta]
 pub async fn guac_set_server_options(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     server_id: String,
     stay_signed_in: Option<bool>,
     share_clipboard: Option<bool>,
 ) -> Result<()> {
     let id = parse_id(&server_id)?;
-    crate::state::blocking(state.inner(), move |s| {
+    let stores = crate::state::blocking(state.inner(), move |s| {
         s.guac_set_options(id, stay_signed_in, share_clipboard)
     })
-    .await
+    .await?;
+    forget_stores(&app, stores);
+    Ok(())
 }
 
 /// Signs in to a server. With no answers: a password server answers `Needs` with its fields; a
@@ -839,6 +1034,7 @@ pub async fn guac_sign_out(
     let st = state.inner().clone();
     let entry = crate::state::blocking(&st, move |s| s.guac_entry(id)).await?;
     let session = st.guac_sign_out_local(id);
+    close_signin_window(&app, id);
     st.guac_emit(&super::session::AppEmitter(app), id);
     if let Some(session) = session {
         let server = st.guac_client(&entry)?;
@@ -860,9 +1056,10 @@ pub async fn guac_connections(
     let entry = crate::state::blocking(&st, move |s| s.guac_entry(id)).await?;
     let session = st.guac.sessions.session(id)?;
     let server = st.guac_client(&entry)?;
+    let used = session.clone();
     match on_blocking(move || server.connections(&session)).await {
         Err(e) if e.kind == "SignInNeeded" => {
-            st.guac_expired(&super::session::AppEmitter(app), id);
+            st.guac_expired(&super::session::AppEmitter(app), id, &used);
             Err(e)
         }
         r => Ok(r?.into_iter().map(Into::into).collect()),
@@ -898,9 +1095,8 @@ pub async fn guac_open(
         data_source,
         connection_id,
         size,
-        Arc::new(move |b| {
-            let _ = on_data.send(RawBytes(b));
-        }),
+        // A send that fails means the tab is gone.
+        Arc::new(move |b| on_data.send(RawBytes(b)).is_ok()),
         Arc::new(move |e| {
             let _ = on_event.send(e);
         }),
@@ -1166,10 +1362,49 @@ mod tests {
         for id in [keep.id, drop_.id, gone] {
             std::fs::create_dir_all(d.path().join(id.to_string()).join("h")).unwrap();
         }
-        sweep(d.path(), &[keep.clone(), drop_.clone()]);
+        let stores = sweep(d.path(), &[keep.clone(), drop_.clone()]);
         assert!(d.path().join(keep.id.to_string()).exists());
         assert!(!d.path().join(drop_.id.to_string()).exists());
         assert!(!d.path().join(gone.to_string()).exists());
+        // On macOS the data lives in a store per server and host: the removed ones are named.
+        let mut want = vec![data_store_id(drop_.id, "h"), data_store_id(gone, "h")];
+        let mut got = stores;
+        want.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn each_server_and_host_has_its_own_data_store() {
+        let (a, b) = (EntityId::new(), EntityId::new());
+        let s = data_store_id(a, "login.idp.example");
+        assert_eq!(
+            s,
+            data_store_id(a, "login.idp.example"),
+            "stable across runs"
+        );
+        assert_ne!(s, data_store_id(b, "login.idp.example"));
+        assert_ne!(s, data_store_id(a, "other.idp.example"));
+        // A version 8 (custom) UUID, RFC 9562 variant.
+        assert_eq!(s[6] >> 4, 8);
+        assert_eq!(s[8] >> 6, 0b10);
+    }
+
+    #[test]
+    fn stay_signed_in_needs_a_store_of_its_own_on_macos() {
+        // Review I3: before macOS 14 WKWebView has only the app's shared store.
+        assert!(
+            stay_supported(false, None),
+            "Linux and Windows keep a folder"
+        );
+        assert!(stay_supported(true, Some(14)));
+        assert!(stay_supported(true, Some(26)));
+        assert!(!stay_supported(true, Some(13)));
+        assert!(!stay_supported(true, None), "unknown counts as too old");
+        let plist = "<dict>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\t\
+                     <key>ProductVersion</key>\n\t<string>14.6.1</string>\n</dict>";
+        assert_eq!(product_major(plist), Some(14));
+        assert_eq!(product_major("<dict></dict>"), None);
     }
 
     #[test]
@@ -1180,13 +1415,20 @@ mod tests {
             .guac_servers_file()
             .add("A", "https://a.example/")
             .unwrap();
-        s.guac_set_options(e.id, Some(true), None).unwrap();
+        assert!(s
+            .guac_set_options(e.id, Some(true), None)
+            .unwrap()
+            .is_empty());
         let kept = s.paths.guac_signin.join(e.id.to_string()).join("idp");
         std::fs::create_dir_all(&kept).unwrap();
-        s.guac_set_options(e.id, None, Some(true)).unwrap();
+        assert!(s
+            .guac_set_options(e.id, None, Some(true))
+            .unwrap()
+            .is_empty());
         assert!(kept.exists(), "only turning it off wipes");
-        s.guac_set_options(e.id, Some(false), None).unwrap();
+        let stores = s.guac_set_options(e.id, Some(false), None).unwrap();
         assert!(!kept.exists());
+        assert_eq!(stores, vec![data_store_id(e.id, "idp")]);
         let listed = &s.guac_list().unwrap()[0];
         assert!(!listed.stay_signed_in && listed.share_clipboard);
         assert_eq!(listed.state, GuacSignInState::SignedOut);
@@ -1216,6 +1458,89 @@ mod tests {
         }
     }
 
+    fn live(server: EntityId, share: bool) -> (Live, tunnel::Control, mpsc::Receiver<String>) {
+        let (input, rx) = mpsc::channel(1);
+        let control = tunnel::Control::new(share);
+        (
+            Live {
+                server,
+                input,
+                credit: Arc::new(Credit::new()),
+                control: control.clone(),
+            },
+            control,
+            rx,
+        )
+    }
+
+    #[test]
+    fn every_way_a_session_goes_closes_its_tunnel() {
+        // Review I1: dropping a tunnel's entry closes it, whatever it is waiting for.
+        let (_d, s) = crate::state::test_support::state();
+        let (a, b) = (EntityId::new(), EntityId::new());
+        let mut controls = vec![];
+        for (name, server) in [("one", a), ("two", a), ("three", b), ("four", b)] {
+            let (l, c, _rx) = live(server, false);
+            guard(&s.guac.tunnels).insert(name.into(), l);
+            controls.push(c);
+        }
+        s.guac_close("one");
+        assert!(controls[0].is_closed() && !controls[1].is_closed());
+        let _ = s.guac_sign_out_local(a);
+        assert!(controls[1].is_closed() && !controls[2].is_closed());
+        s.guac_close_all();
+        assert!(controls.iter().all(tunnel::Control::is_closed));
+    }
+
+    #[test]
+    fn the_clipboard_toggle_reaches_open_sessions_of_that_server() {
+        let (d, mut s) = crate::state::test_support::state();
+        s.paths.guac_signin = d.path().join("guac-signin");
+        let e = s
+            .guac_servers_file()
+            .add("A", "https://a.example/")
+            .unwrap();
+        let (l, mine, _rx) = live(e.id, false);
+        let (l2, other, _rx2) = live(EntityId::new(), false);
+        guard(&s.guac.tunnels).insert("mine".into(), l);
+        guard(&s.guac.tunnels).insert("other".into(), l2);
+        let _ = s.guac_set_options(e.id, None, Some(true)).unwrap();
+        assert!(mine.shares_clipboard() && !other.shares_clipboard());
+        let _ = s.guac_set_options(e.id, None, Some(false)).unwrap();
+        assert!(!mine.shares_clipboard());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tab_that_stops_acking_or_goes_away_lets_the_tunnel_close() {
+        // Waiting for an ack: the close still ends the forwarder.
+        let (tx, rx) = mpsc::channel::<String>(4);
+        let credit = Arc::new(Credit::new());
+        credit.sent(32 * 1024 * 1024);
+        let control = tunnel::Control::new(false);
+        tx.send("4.sync,1.1;".into()).await.unwrap();
+        let task = tokio::spawn(forward(rx, credit, control.clone(), Arc::new(|_| true)));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished(), "held back by the missing acks");
+        control.close();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the forwarder ended")
+            .unwrap();
+
+        // A batch the tab can't take: the tunnel is closed.
+        let (tx, rx) = mpsc::channel::<String>(4);
+        let control = tunnel::Control::new(false);
+        tx.send("4.sync,1.1;".into()).await.unwrap();
+        forward(
+            rx,
+            Arc::new(Credit::new()),
+            control.clone(),
+            Arc::new(|_| false),
+        )
+        .await;
+        assert!(control.is_closed());
+    }
+
     #[test]
     fn tunnel_calls_check_their_session_and_input() {
         let (_d, s) = crate::state::test_support::state();
@@ -1231,16 +1556,24 @@ mod tests {
 
     #[test]
     fn an_enrolment_field_never_carries_the_key() {
-        // Built through the core's own parser path is private; mirror what `field` keeps.
-        let f = GuacField {
+        let f = field(Field {
             name: "guac-totp".into(),
-            kind: GuacFieldKind::Enrol {
-                digits: 6,
-                period: 30,
-                issuer: Some("x".into()),
-            },
-        };
+            kind: FieldKind::Enrol(hopkeel_core::guac::Enrolment::for_tests(
+                "JBSWY3DPEHPK3PXP",
+                6,
+                30,
+                Some("x"),
+            )),
+        })
+        .expect("an enrolment is a field for the form");
         let v = serde_json::to_value(&f).unwrap();
+        let text = v.to_string();
+        assert!(
+            !text.contains("JBSWY3DPEHPK3PXP")
+                && !text.contains("otpauth")
+                && !text.contains("AA=="),
+            "{text}"
+        );
         assert_eq!(
             v,
             serde_json::json!({"name":"guac-totp","kind":{"kind":"Enrol","digits":6,"period":30,"issuer":"x"}})

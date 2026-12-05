@@ -486,7 +486,7 @@ fn saml_sign_in_ends_with_a_state_that_is_exchanged_once() {
 // ---- The tunnel (G3): RDP first, then VNC and SSH ---------------------------------------------
 
 use hopkeel_core::guac::protocol;
-use hopkeel_core::guac::tunnel::{TunnelEnd, TunnelParams};
+use hopkeel_core::guac::tunnel::{Control, TunnelEnd, TunnelParams};
 
 /// What a test saw on a tunnel: every batch handed to the app, in order, and how it ended.
 struct Watched {
@@ -530,7 +530,7 @@ fn watch_tunnel(
         let t = g.open_tunnel(&session, &params).await.unwrap();
         let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
         let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-        let relay = tokio::spawn(t.run(in_rx, out_tx));
+        let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
         let mut seen = Watched {
             batches: vec![],
             end: None,
@@ -684,7 +684,7 @@ fn a_signed_out_token_cannot_open_a_tunnel() {
             Ok(t) => {
                 let (_in_tx, in_rx) = tokio::sync::mpsc::channel(4);
                 let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-                let relay = tokio::spawn(t.run(in_rx, out_tx));
+                let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
                 while out_rx.recv().await.is_some() {}
                 Ok(relay.await.unwrap())
             }
@@ -732,7 +732,7 @@ fn the_token_never_reaches_the_app() {
                 shown.push(format!("{t:?}"));
                 let (_in_tx, in_rx) = tokio::sync::mpsc::channel(4);
                 let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-                let relay = tokio::spawn(t.run(in_rx, out_tx));
+                let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
                 while let Some(b) = out_rx.recv().await {
                     shown.push(b);
                 }

@@ -261,9 +261,11 @@ fn main() {
     // Before anything can start an edit: copies a crashed run left behind.
     commands::edit::sweep(&app_state.paths.edit);
     // Sign-in window data from a crashed run, and of servers that don't stay signed in.
-    if let Ok(list) = hopkeel_core::guac::servers::Servers::in_dir(&app_state.paths.root).list() {
-        commands::guac::sweep(&app_state.paths.guac_signin, &list);
-    }
+    let stale_stores =
+        match hopkeel_core::guac::servers::Servers::in_dir(&app_state.paths.root).list() {
+            Ok(list) => commands::guac::sweep(&app_state.paths.guac_signin, &list),
+            Err(_) => vec![],
+        };
     let state = std::sync::Arc::new(app_state);
     let builder = specta_builder();
     let forwarded = state.clone();
@@ -290,10 +292,20 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(state.clone())
+        // A page load in the main window leaves no tab to read the remote desktop sessions
+        // (a reload, a crash recovery): end them rather than hold them for acks that never come.
+        .on_page_load(|w, p| {
+            if w.label() == "main" && p.event() == tauri::webview::PageLoadEvent::Started {
+                if let Some(st) = tauri::Manager::try_state::<std::sync::Arc<state::AppState>>(w) {
+                    st.guac_close_all();
+                }
+            }
+        })
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())
         .expect("error while building Hopkeel");
     links::listen(app.handle(), &state);
+    commands::guac::forget_stores(app.handle(), stale_stores);
     let emitter: std::sync::Arc<dyn state::Emitter> =
         std::sync::Arc::new(session::AppEmitter(app.handle().clone()));
     tauri::async_runtime::spawn(sync_service::run(state.clone(), emitter.clone()));

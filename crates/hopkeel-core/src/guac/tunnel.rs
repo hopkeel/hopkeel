@@ -42,27 +42,90 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest WebSocket message or frame accepted from the server.
 const MESSAGE_MAX: usize = protocol::MAX_INSTRUCTION;
 
-/// What the app may send to the server: the client side of the protocol. Never the tunnel's
-/// internal opcode, and never the handshake (`select`, `connect`), which the server did itself.
+/// What the app may send to the server: the client side of the protocol within the beta's scope
+/// (M3b-R7: display, keyboard, mouse and touch, resize, clipboard text, audio out). Never the
+/// tunnel's internal opcode or the handshake (`select`, `connect`), which the server did itself;
+/// no file transfer (`file`, `pipe`, `put`, `get`), audio in (`audio`) or arguments (`argv`).
+/// `blob` and `end` only for clipboard streams (the relay drops the rest), `ack` for the
+/// server's image, audio and clipboard streams.
 const CLIENT_OPCODES: &[&str] = &[
     "ack",
-    "argv",
-    "audio",
     "blob",
     "clipboard",
     "disconnect",
     "end",
-    "file",
-    "get",
     "key",
     "mouse",
     "nop",
-    "pipe",
-    "put",
     "size",
     "sync",
     "touch",
 ];
+/// Clipboard streams one side may have open at once before the tunnel is ended.
+const CLIPBOARD_STREAMS: usize = 64;
+
+/// Controls a running tunnel from outside: closes it (even while it waits for a slow app) and
+/// says whether clipboard text may pass (M3b-R7: off unless the server's toggle is on).
+#[derive(Clone)]
+pub struct Control(Arc<ControlInner>);
+
+struct ControlInner {
+    closed: tokio::sync::watch::Sender<bool>,
+    share_clipboard: std::sync::atomic::AtomicBool,
+}
+
+impl std::fmt::Debug for Control {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Control")
+            .field("closed", &self.is_closed())
+            .field("share_clipboard", &self.shares_clipboard())
+            .finish()
+    }
+}
+
+impl Control {
+    /// Open, sharing the clipboard or not.
+    #[must_use]
+    pub fn new(share_clipboard: bool) -> Self {
+        Control(Arc::new(ControlInner {
+            closed: tokio::sync::watch::channel(false).0,
+            share_clipboard: share_clipboard.into(),
+        }))
+    }
+
+    /// Ends the tunnel: it tells the server and returns [`TunnelEnd::Closed`].
+    pub fn close(&self) {
+        self.0.closed.send_replace(true);
+    }
+
+    /// Whether [`Control::close`] was called.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        *self.0.closed.borrow()
+    }
+
+    /// Resolves once [`Control::close`] is called.
+    pub async fn closed(&self) {
+        let mut rx = self.0.closed.subscribe();
+        // The sender lives as long as `self`.
+        let _ = rx.wait_for(|c| *c).await;
+    }
+
+    /// Turns clipboard sharing on or off, for what follows.
+    pub fn set_share_clipboard(&self, on: bool) {
+        self.0
+            .share_clipboard
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether clipboard text may pass now.
+    #[must_use]
+    pub fn shares_clipboard(&self) -> bool {
+        self.0
+            .share_clipboard
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
 
 /// Which connection to open, and the display it starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,24 +204,16 @@ impl Server {
         p.check()?;
         let base = url::Url::parse(&self.base)
             .map_err(|_| CoreError::Guac("has an address Hopkeel can't use".into()))?;
-        let host = base
-            .host_str()
-            .ok_or_else(|| CoreError::Guac("has an address with no host".into()))?
-            .to_string();
-        let port = base.port_or_known_default().unwrap_or(443);
+        let (target, port, name) = endpoint(&base)?;
+        let host = target.to_string();
         let url = tunnel_url(&base, s, p)?;
 
         let unreachable = || CoreError::Guac(format!("couldn't be reached at {host}"));
-        let tcp = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            tokio::net::TcpStream::connect((host.as_str(), port)),
-        )
-        .await
-        .map_err(|_| CoreError::Timeout)?
-        .map_err(|_| unreachable())?;
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connect(&target, port))
+            .await
+            .map_err(|_| CoreError::Timeout)?
+            .map_err(|_| unreachable())?;
         let _ = tcp.set_nodelay(true);
-        let name = rustls::pki_types::ServerName::try_from(host.clone())
-            .map_err(|_| CoreError::Guac("has an address with no host".into()))?;
         let tls = tokio::time::timeout(
             CONNECT_TIMEOUT,
             tokio_rustls::TlsConnector::from(self.tls.clone()).connect(name, tcp),
@@ -186,6 +241,34 @@ impl Server {
         .map_err(|_| CoreError::Timeout)?
         .map_err(handshake_error)?;
         Ok(Tunnel { ws, host })
+    }
+}
+
+/// Where to connect for `base`: its host (an IPv6 literal without brackets), port and TLS name.
+fn endpoint(
+    base: &url::Url,
+) -> Result<(
+    url::Host<String>,
+    u16,
+    rustls::pki_types::ServerName<'static>,
+)> {
+    use rustls::pki_types::ServerName;
+    let no_host = || CoreError::Guac("has an address with no host".into());
+    let host = base.host().ok_or_else(no_host)?.to_owned();
+    let name = match &host {
+        url::Host::Domain(d) => ServerName::try_from(d.clone()).map_err(|_| no_host())?,
+        url::Host::Ipv4(a) => ServerName::IpAddress(std::net::IpAddr::V4(*a).into()),
+        url::Host::Ipv6(a) => ServerName::IpAddress(std::net::IpAddr::V6(*a).into()),
+    };
+    Ok((host, base.port_or_known_default().unwrap_or(443), name))
+}
+
+/// A TCP connection to `host`.
+async fn connect(host: &url::Host<String>, port: u16) -> std::io::Result<tokio::net::TcpStream> {
+    match host {
+        url::Host::Domain(d) => tokio::net::TcpStream::connect((d.as_str(), port)).await,
+        url::Host::Ipv4(a) => tokio::net::TcpStream::connect((*a, port)).await,
+        url::Host::Ipv6(a) => tokio::net::TcpStream::connect((*a, port)).await,
     }
 }
 
@@ -299,19 +382,54 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Tunnel<S> {
 
     /// Relays until the tunnel ends: instructions from the server go to `to_app` in batches,
     /// text from `from_app` goes to the server (check it with [`check_from_app`] first).
-    /// Closing `from_app` closes the tunnel. Returns how it ended.
+    /// Closing `from_app`, or `control`, closes the tunnel, even while it waits for a slow app.
+    /// Clipboard streams pass, both ways, only while `control` shares the clipboard. Returns
+    /// how it ended.
     pub async fn run(
-        mut self,
-        mut from_app: mpsc::Receiver<String>,
+        self,
+        from_app: mpsc::Receiver<String>,
         to_app: mpsc::Sender<String>,
+        control: Control,
     ) -> TunnelEnd {
+        let mut ping = tokio::time::interval(PING_EVERY);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut relay = Relay {
+            ws: self.ws,
+            host: self.host,
+            from_app,
+            to_app,
+            control,
+            ping,
+            clip: ClipFilter::default(),
+        };
+        match relay.run().await {
+            Ok(never) => match never {},
+            Err(end) => end,
+        }
+    }
+}
+
+/// A running tunnel's state. Every method that returns `Err` has ended the tunnel with it.
+struct Relay<S> {
+    ws: WebSocketStream<S>,
+    host: String,
+    from_app: mpsc::Receiver<String>,
+    to_app: mpsc::Sender<String>,
+    control: Control,
+    ping: tokio::time::Interval,
+    clip: ClipFilter,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
+    fn unreachable(&self) -> TunnelEnd {
+        TunnelEnd::Ended(format!("Couldn't reach {}.", self.host))
+    }
+
+    async fn run(&mut self) -> std::result::Result<std::convert::Infallible, TunnelEnd> {
         let mut parser = Parser::new();
         let mut batch = String::new();
         let mut flush_at: Option<Instant> = None;
         let mut heard = Instant::now();
-        let mut ping = tokio::time::interval(PING_EVERY);
-        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let unreachable = || TunnelEnd::Ended(format!("Couldn't reach {}.", self.host));
         loop {
             let flush_wait = async {
                 match flush_at {
@@ -320,35 +438,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Tunnel<S> {
                 }
             };
             tokio::select! {
-                text = from_app.recv() => {
-                    let Some(text) = text else {
-                        let _ = self.ws.send(Message::text(protocol::encode("disconnect", &[]))).await;
-                        let _ = self.ws.close(None).await;
-                        return TunnelEnd::Closed;
-                    };
-                    if self.ws.send(Message::text(text)).await.is_err() {
-                        return unreachable();
-                    }
-                }
-                _ = ping.tick() => {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_millis());
-                    let msg = protocol::encode("", &["ping", &now.to_string()]);
-                    if self.ws.send(Message::text(msg)).await.is_err() {
-                        return unreachable();
-                    }
-                }
+                () = self.control.closed() => return Err(self.hang_up().await),
+                text = self.from_app.recv() => self.input(text).await?,
+                _ = self.ping.tick() => self.ping_now().await?,
                 () = tokio::time::sleep_until(heard + IDLE_TIMEOUT) => {
-                    return TunnelEnd::Ended(format!(
-                        "{} stopped answering.", self.host
-                    ));
+                    return Err(TunnelEnd::Ended(format!("{} stopped answering.", self.host)));
                 }
                 () = flush_wait => {
                     flush_at = None;
-                    if !send_batch(&to_app, &mut batch).await {
-                        return TunnelEnd::Closed;
-                    }
+                    self.deliver(&mut batch).await?;
                     // Waiting on a slow app is not the server going quiet.
                     heard = Instant::now();
                 }
@@ -357,47 +455,44 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Tunnel<S> {
                     let text = match msg {
                         Some(Ok(Message::Text(t))) => t,
                         Some(Ok(Message::Close(frame))) => {
-                            if !send_batch(&to_app, &mut batch).await {
-                                return TunnelEnd::Closed;
-                            }
-                            return close_words(frame.map(|f| u16::from(f.code)));
+                            self.deliver(&mut batch).await?;
+                            return Err(close_words(frame.map(|f| u16::from(f.code))));
                         }
                         Some(Ok(_)) => continue,
                         Some(Err(_)) | None => {
-                            let _ = send_batch(&to_app, &mut batch).await;
-                            return unreachable();
+                            self.deliver(&mut batch).await?;
+                            return Err(self.unreachable());
                         }
                     };
-                    let instructions = match parser.push(text.as_str()) {
-                        Ok(v) => v,
-                        Err(_) => {
-                            let _ = send_batch(&to_app, &mut batch).await;
-                            return TunnelEnd::Ended(
-                                "The remote desktop server sent something Hopkeel can't read.".into(),
-                            );
-                        }
+                    let Ok(instructions) = parser.push(text.as_str()) else {
+                        self.deliver(&mut batch).await?;
+                        return Err(TunnelEnd::Ended(
+                            "The remote desktop server sent something Hopkeel can't read.".into(),
+                        ));
                     };
                     for i in instructions {
-                        match relay_one(i, &mut batch) {
+                        let share = self.control.shares_clipboard();
+                        let step = match self.clip.passes(Side::Server, &i, share) {
+                            Ok(true) => relay_one(i, &mut batch),
+                            Ok(false) => Step::Keep,
+                            Err(end) => Step::End(end),
+                        };
+                        match step {
                             Step::Keep => {}
                             Step::FrameEnd => {
                                 flush_at = None;
-                                if !send_batch(&to_app, &mut batch).await {
-                                    return TunnelEnd::Closed;
-                                }
+                                self.deliver(&mut batch).await?;
                                 heard = Instant::now();
                             }
                             Step::End(end) => {
-                                let _ = send_batch(&to_app, &mut batch).await;
+                                self.deliver(&mut batch).await?;
                                 let _ = self.ws.close(None).await;
-                                return end;
+                                return Err(end);
                             }
                         }
                         if batch.len() >= BATCH_MAX {
                             flush_at = None;
-                            if !send_batch(&to_app, &mut batch).await {
-                                return TunnelEnd::Closed;
-                            }
+                            self.deliver(&mut batch).await?;
                             heard = Instant::now();
                         }
                     }
@@ -406,6 +501,158 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Tunnel<S> {
                     }
                 }
             }
+        }
+    }
+
+    /// Tells the server the app is done and closes; the ending is `Closed`.
+    async fn hang_up(&mut self) -> TunnelEnd {
+        let bye = async {
+            let _ = self
+                .ws
+                .send(Message::text(protocol::encode("disconnect", &[])))
+                .await;
+            let _ = self.ws.close(None).await;
+        };
+        // A server that stopped reading must not hold the close up.
+        let _ = tokio::time::timeout(Duration::from_secs(2), bye).await;
+        TunnelEnd::Closed
+    }
+
+    /// Text from the app (already checked), or `None` when the app closed its side.
+    async fn input(&mut self, text: Option<String>) -> std::result::Result<(), TunnelEnd> {
+        let Some(text) = text else {
+            return Err(self.hang_up().await);
+        };
+        // Checked by the app, so it parses; anything else goes nowhere.
+        let Ok(all) = protocol::parse_all(&text) else {
+            return Ok(());
+        };
+        let share = self.control.shares_clipboard();
+        let mut kept = String::with_capacity(text.len());
+        for i in &all {
+            match self.clip.passes(Side::App, i, share) {
+                Ok(true) => kept.push_str(i.text()),
+                Ok(false) => {}
+                Err(end) => {
+                    self.hang_up().await;
+                    return Err(end);
+                }
+            }
+        }
+        if kept.is_empty() {
+            return Ok(());
+        }
+        if self.ws.send(Message::text(kept)).await.is_err() {
+            return Err(self.unreachable());
+        }
+        Ok(())
+    }
+
+    async fn ping_now(&mut self) -> std::result::Result<(), TunnelEnd> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let msg = protocol::encode("", &["ping", &now.to_string()]);
+        if self.ws.send(Message::text(msg)).await.is_err() {
+            return Err(self.unreachable());
+        }
+        Ok(())
+    }
+
+    /// Hands the batch to the app, waiting while its queue is full. While it waits, input
+    /// still goes to the server and pings still go out, and a close (of the input or the
+    /// control) ends the tunnel (review I1). The server is held back meanwhile: nothing is read.
+    async fn deliver(&mut self, batch: &mut String) -> std::result::Result<(), TunnelEnd> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        // A handle of its own: the permit it gives must not hold `self` while input is sent.
+        let to_app = self.to_app.clone();
+        loop {
+            let closed = tokio::select! {
+                permit = to_app.reserve() => match permit {
+                    Ok(permit) => {
+                        permit.send(std::mem::take(batch));
+                        return Ok(());
+                    }
+                    // The app's side is gone.
+                    Err(_) => true,
+                },
+                () = self.control.closed() => true,
+                text = self.from_app.recv() => {
+                    self.input(text).await?;
+                    false
+                }
+                _ = self.ping.tick() => {
+                    self.ping_now().await?;
+                    false
+                }
+            };
+            if closed {
+                return Err(self.hang_up().await);
+            }
+        }
+    }
+}
+
+/// Which side an instruction came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Server,
+    App,
+}
+
+/// Holds clipboard streams back while sharing is off (M3b-R7, review M2): a `clipboard`
+/// instruction opens a stream that its `blob`s and `end` follow. Each side numbers its own
+/// streams. Only text is ever shared.
+#[derive(Default)]
+struct ClipFilter {
+    /// Open clipboard streams by number: whether they carry text.
+    server: std::collections::HashMap<String, bool>,
+    app: std::collections::HashMap<String, bool>,
+}
+
+impl ClipFilter {
+    /// Whether `i` from `side` passes, with sharing `share` now.
+    ///
+    /// Errors: an ending, when a side opens more clipboard streams than any client would.
+    fn passes(
+        &mut self,
+        side: Side,
+        i: &Instruction,
+        share: bool,
+    ) -> std::result::Result<bool, TunnelEnd> {
+        let streams = match side {
+            Side::Server => &mut self.server,
+            Side::App => &mut self.app,
+        };
+        match i.opcode() {
+            "clipboard" => {
+                let stream = i.arg(0).unwrap_or_default();
+                let text = i.arg(1).is_some_and(|m| m.starts_with("text/"));
+                if !streams.contains_key(stream) && streams.len() >= CLIPBOARD_STREAMS {
+                    return Err(TunnelEnd::Ended(
+                        "The remote desktop sent more clipboard data than Hopkeel accepts.".into(),
+                    ));
+                }
+                streams.insert(stream.to_string(), text);
+                Ok(text && share)
+            }
+            op @ ("blob" | "end") => {
+                let stream = i.arg(0).unwrap_or_default();
+                match streams.get(stream).copied() {
+                    Some(text) => {
+                        if op == "end" {
+                            streams.remove(stream);
+                        }
+                        Ok(text && share)
+                    }
+                    // Images and audio from the server; from the app, no other stream is in
+                    // scope.
+                    None => Ok(side == Side::Server),
+                }
+            }
+            _ => Ok(true),
         }
     }
 }
@@ -445,14 +692,6 @@ fn relay_one(i: Instruction, batch: &mut String) -> Step {
             Step::Keep
         }
     }
-}
-
-/// Hands the batch to the app, waiting while its queue is full. `false` once the app is gone.
-async fn send_batch(to_app: &mpsc::Sender<String>, batch: &mut String) -> bool {
-    if batch.is_empty() {
-        return true;
-    }
-    to_app.send(std::mem::take(batch)).await.is_ok()
 }
 
 /// The rustls client setup for tunnels: ring, the OS trust store or (tests) one CA.
@@ -519,9 +758,151 @@ mod tests {
         mpsc::Receiver<String>,
         tokio::task::JoinHandle<TunnelEnd>,
     ) {
+        let (in_tx, out_rx, task, _) = start_with(t, Control::new(false));
+        (in_tx, out_rx, task)
+    }
+
+    fn start_with(
+        t: Tunnel<Duplex>,
+        control: Control,
+    ) -> (
+        mpsc::Sender<String>,
+        mpsc::Receiver<String>,
+        tokio::task::JoinHandle<TunnelEnd>,
+        Control,
+    ) {
         let (in_tx, in_rx) = mpsc::channel(16);
         let (out_tx, out_rx) = mpsc::channel(QUEUE);
-        (in_tx, out_rx, tokio::spawn(t.run(in_rx, out_tx)))
+        let task = tokio::spawn(t.run(in_rx, out_tx, control.clone()));
+        (in_tx, out_rx, task, control)
+    }
+
+    /// The next text from the relay that isn't a ping.
+    async fn non_ping(server: &mut WebSocketStream<Duplex>) -> String {
+        loop {
+            let t = text(server).await;
+            if !t.starts_with("0.,4.ping,") {
+                return t;
+            }
+        }
+    }
+
+    /// Floods the relay with frames from a task until it stops taking them; returns the task.
+    async fn flood(
+        mut server: WebSocketStream<Duplex>,
+    ) -> tokio::task::JoinHandle<WebSocketStream<Duplex>> {
+        let frame = format!(
+            "{}4.sync,1.1;",
+            protocol::encode("blob", &["1", &"B".repeat(16 * 1024)])
+        );
+        let task = tokio::spawn(async move {
+            for _ in 0..2000 {
+                if server.send(Message::text(frame.clone())).await.is_err() {
+                    break;
+                }
+            }
+            server
+        });
+        // Long enough (on the paused clock) for the app's queue and the pipe to fill.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        task
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_back_tunnel_closes_when_the_app_drops_its_input() {
+        // Review I1: the relay waits on a full queue; dropping the input must still end it.
+        let (t, server) = pair(64 * 1024).await;
+        let (input, _out, task) = start(t);
+        let _writer = flood(server).await;
+        assert!(!task.is_finished(), "held back, not ended");
+        drop(input);
+        let end = tokio::time::timeout(Duration::from_secs(1), task).await;
+        assert_eq!(end.expect("the relay ended").unwrap(), TunnelEnd::Closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_held_back_tunnel_closes_on_its_control() {
+        let (t, server) = pair(64 * 1024).await;
+        let (_input, _out, task, control) = start_with(t, Control::new(false));
+        let _writer = flood(server).await;
+        assert!(!task.is_finished());
+        control.close();
+        let end = tokio::time::timeout(Duration::from_secs(1), task).await;
+        assert_eq!(end.expect("the relay ended").unwrap(), TunnelEnd::Closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_control_ends_an_idle_tunnel_with_a_disconnect() {
+        let (t, mut server) = pair(1 << 20).await;
+        let (_input, _out, task, control) = start_with(t, Control::new(false));
+        control.close();
+        assert_eq!(non_ping(&mut server).await, "10.disconnect;");
+        assert_eq!(task.await.unwrap(), TunnelEnd::Closed);
+    }
+
+    #[tokio::test]
+    async fn clipboard_text_stays_put_both_ways_until_sharing_is_on() {
+        // Review M2: the core enforces the per-server toggle, off by default.
+        let (t, mut server) = pair(1 << 20).await;
+        let (input, mut out, _task, control) = start_with(t, Control::new(false));
+        let img = "3.img,1.0,2.14,1.0,9.image/png,1.0,1.0;4.blob,1.0,4.QUFB;3.end,1.0;";
+        server
+            .send(Message::text(format!(
+                "9.clipboard,1.0,10.text/plain;4.blob,1.0,8.c2VjcmV0;3.end,1.0;{img}4.sync,1.1;"
+            )))
+            .await
+            .unwrap();
+        assert_eq!(out.recv().await.unwrap(), format!("{img}4.sync,1.1;"));
+        input
+            .send(
+                "9.clipboard,1.0,10.text/plain;4.blob,1.0,8.c2VjcmV0;3.end,1.0;\
+                 4.blob,1.5,4.QUFB;3.key,2.65,1.1;"
+                    .into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(non_ping(&mut server).await, "3.key,2.65,1.1;");
+
+        // On: text passes both ways; other clipboard types never do.
+        control.set_share_clipboard(true);
+        let clip = "9.clipboard,1.2,10.text/plain;4.blob,1.2,4.QUFB;3.end,1.2;";
+        let image = "9.clipboard,1.3,9.image/png;4.blob,1.3,4.QUFB;3.end,1.3;";
+        server
+            .send(Message::text(format!("{clip}{image}4.sync,1.2;")))
+            .await
+            .unwrap();
+        assert_eq!(out.recv().await.unwrap(), format!("{clip}4.sync,1.2;"));
+        input.send(format!("{clip}{image}")).await.unwrap();
+        assert_eq!(non_ping(&mut server).await, clip);
+    }
+
+    #[test]
+    fn the_endpoint_of_an_ipv6_literal_is_its_bare_address() {
+        // Review M4: `[::1]` with brackets is neither a host to connect to nor a TLS name.
+        let (host, port, name) =
+            endpoint(&url::Url::parse("https://[::1]:8443/guac/").unwrap()).unwrap();
+        assert_eq!(
+            host,
+            url::Host::<String>::Ipv6(std::net::Ipv6Addr::LOCALHOST)
+        );
+        assert_eq!(port, 8443);
+        assert!(matches!(name, rustls::pki_types::ServerName::IpAddress(_)));
+        let (host, port, name) =
+            endpoint(&url::Url::parse("https://desktops.example/").unwrap()).unwrap();
+        assert_eq!(host, url::Host::Domain("desktops.example".to_string()));
+        assert_eq!(port, 443);
+        assert!(matches!(name, rustls::pki_types::ServerName::DnsName(_)));
+    }
+
+    #[tokio::test]
+    async fn an_ipv6_literal_connects() {
+        let Ok(listener) = tokio::net::TcpListener::bind("[::1]:0").await else {
+            return; // No IPv6 loopback here.
+        };
+        let port = listener.local_addr().unwrap().port();
+        let url = url::Url::parse(&format!("https://[::1]:{port}/")).unwrap();
+        let (host, port, _) = endpoint(&url).unwrap();
+        assert!(connect(&host, port).await.is_ok());
     }
 
     #[tokio::test]
@@ -681,7 +1062,7 @@ mod tests {
         assert!(m.contains("can't read"), "{m}");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_slow_app_holds_the_server_back_and_memory_stays_bounded() {
         // A small pipe: once the relay stops reading, the server's writes stall.
         let (t, mut server) = pair(64 * 1024).await;
@@ -738,6 +1119,13 @@ mod tests {
             "6.select,3.rdp;", // the handshake is the server's
             "7.connect;",
             "3.img,1.1;", // a server instruction
+            // Out of the beta's scope (M3b-R7, review M2): file transfer, audio in, arguments.
+            "4.file,1.1,10.text/plain,5.a.txt;",
+            "4.pipe,1.1,10.text/plain,1.p;",
+            "3.put,1.0,1.1,10.text/plain,1.x;",
+            "3.get,1.0,1.x;",
+            "5.audio,1.1,9.audio/L16;",
+            "4.argv,1.1,10.text/plain,4.name;",
         ] {
             assert!(check_from_app(bad).is_err(), "{bad:?}");
         }

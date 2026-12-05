@@ -119,6 +119,22 @@ pub struct Enrolment {
 }
 
 impl Enrolment {
+    /// An enrolment with key `secret`, for the app's tests of what crosses to the webview.
+    /// Test builds only (the `test-ca` feature).
+    #[cfg(feature = "test-ca")]
+    #[must_use]
+    pub fn for_tests(secret: &str, digits: u32, period: u32, issuer: Option<&str>) -> Self {
+        Enrolment {
+            secret: SecretString::from(secret.to_string()),
+            key_uri: SecretString::from(format!("otpauth://totp/x?secret={secret}")),
+            qr_code: SecretString::from("data:image/png;base64,AA==".to_string()),
+            digits,
+            period,
+            mode: "sha1".into(),
+            issuer: issuer.map(str::to_string),
+        }
+    }
+
     /// The key, base32, for typing into an authenticator app.
     #[must_use]
     pub fn secret(&self) -> &SecretString {

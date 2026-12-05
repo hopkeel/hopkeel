@@ -1056,6 +1056,11 @@ export type GuacServer = {
 	url: string,
 	stay_signed_in: boolean,
 	share_clipboard: boolean,
+	/**
+	 *  Whether "Stay signed in" can be offered on this device: not on macOS before 14, which
+	 *  can't keep a sign-in's cookies apart from the app's (every sign-in is private there).
+	 */
+	can_stay_signed_in: boolean,
 	state: GuacSignInState,
 };
 
