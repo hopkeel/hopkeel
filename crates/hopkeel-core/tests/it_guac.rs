@@ -582,9 +582,18 @@ async fn first_frame(g: &Server, session: &Session, conn: &Connection) -> bool {
     drew
 }
 
-/// Opens connection `name` as ben, answers every `sync` like a client, waits for a first
-/// frame, then runs `then` with the input side and waits for `want` in what comes back. Every
-/// target has drawn once before (see [`targets_ready`]).
+/// Opens connection `name` as ben, answers every `sync` like a client, waits for a first drawn
+/// frame, then runs `then` with the input side and waits for `want` in what comes back.
+///
+/// Like [`targets_ready`], a tunnel that ends or draws nothing within [`FIRST_FRAME`] is closed
+/// and a fresh one opened, up to [`READY_TRIES`]: on a busy machine a desktop can drop a new
+/// tunnel before its first frame (a VNC run once saw no opening `size`, the tunnel having
+/// ended at once). The input under test goes only to a tunnel that has drawn, and what the
+/// test checks comes from that tunnel alone.
+#[expect(
+    clippy::print_stderr,
+    reason = "tells the developer that a tunnel drew nothing and a fresh one was opened"
+)]
 fn watch_tunnel(
     name: &str,
     then: impl FnOnce(&tokio::sync::mpsc::Sender<String>) -> Vec<String> + Send + 'static,
@@ -595,6 +604,7 @@ fn watch_tunnel(
     let g = server(PASSWORD);
     let conn = by_name(&g.connections(&session).unwrap(), name).clone();
     let rt = tokio::runtime::Runtime::new().unwrap();
+    let name = name.to_string();
     rt.block_on(async move {
         let params = TunnelParams {
             data_source: conn.data_source.clone(),
@@ -603,49 +613,75 @@ fn watch_tunnel(
             height: 768,
             dpi: 96,
         };
-        let t = g.open_tunnel(&session, &params).await.unwrap();
-        let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-        let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
-        let mut seen = Watched {
-            batches: vec![],
-            end: None,
-        };
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
         let mut then = Some(then);
-        let mut after_then = String::new();
-        let mut done = false;
-        while !done {
-            let b = match tokio::time::timeout_at(deadline, out_rx.recv()).await {
-                Ok(Some(b)) => b,
-                Ok(None) => break,
-                Err(_) => panic!(
-                    "{name}: timed out; opcodes so far {:?}",
-                    seen.opcodes().iter().take(40).collect::<Vec<_>>()
-                ),
+        for n in 1..=READY_TRIES {
+            let t = g.open_tunnel(&session, &params).await.unwrap();
+            let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
+            let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+            let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
+            let mut seen = Watched {
+                batches: vec![],
+                end: None,
             };
-            // Answer each frame like a client, or the desktop stops sending.
-            for i in protocol::parse_all(&b).unwrap() {
-                if i.opcode() == "sync" {
-                    let ts = i.arg(0).unwrap().to_string();
-                    let _ = in_tx.send(protocol::encode("sync", &[&ts])).await;
+            // First a drawn frame, answering each `sync` like a client.
+            let first_by = tokio::time::Instant::now() + FIRST_FRAME;
+            let mut drew = false;
+            while let Ok(Some(b)) = tokio::time::timeout_at(first_by, out_rx.recv()).await {
+                answer_syncs(&in_tx, &b).await;
+                seen.batches.push(b);
+                if draws_a_frame(&seen.all()) {
+                    drew = true;
+                    break;
                 }
             }
-            seen.batches.push(b.clone());
-            if then.is_none() {
+            if !drew {
+                eprintln!(
+                    "{name}: no first frame in try {n} of {READY_TRIES} (opcodes {:?}); opening a fresh tunnel",
+                    seen.opcodes().iter().take(20).collect::<Vec<_>>()
+                );
+                drop(in_tx);
+                drop(out_rx);
+                let _ = relay.await;
+                continue;
+            }
+            // Then the input under test, and what comes back after it.
+            for msg in (then.take().unwrap())(&in_tx) {
+                in_tx.send(msg).await.unwrap();
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+            let mut after_then = String::new();
+            loop {
+                let b = match tokio::time::timeout_at(deadline, out_rx.recv()).await {
+                    Ok(Some(b)) => b,
+                    Ok(None) => break,
+                    Err(_) => panic!(
+                        "{name}: timed out; opcodes so far {:?}",
+                        seen.opcodes().iter().take(40).collect::<Vec<_>>()
+                    ),
+                };
+                answer_syncs(&in_tx, &b).await;
+                seen.batches.push(b.clone());
                 after_then.push_str(&b);
-                done = want(&after_then);
-            } else if seen.all().contains("4.sync,") {
-                // The first frame is in: now the input under test.
-                for msg in (then.take().unwrap())(&in_tx) {
-                    in_tx.send(msg).await.unwrap();
+                if want(&after_then) {
+                    break;
                 }
             }
+            drop(in_tx);
+            seen.end = Some(relay.await.unwrap());
+            return seen;
         }
-        drop(in_tx);
-        seen.end = Some(relay.await.unwrap());
-        seen
+        panic!("{name}: no first frame in {READY_TRIES} tries of {FIRST_FRAME:?}");
     })
+}
+
+/// Answers each `sync` in `batch` like a client, or the desktop stops sending.
+async fn answer_syncs(input: &tokio::sync::mpsc::Sender<String>, batch: &str) {
+    for i in protocol::parse_all(batch).unwrap() {
+        if i.opcode() == "sync" {
+            let ts = i.arg(0).unwrap().to_string();
+            let _ = input.send(protocol::encode("sync", &[&ts])).await;
+        }
+    }
 }
 
 fn key(keysym: u32) -> Vec<String> {

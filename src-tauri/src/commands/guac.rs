@@ -295,10 +295,6 @@ fn sso_ending(f: Finish) -> std::result::Result<(String, SecretString), AppError
             "AuthFailed",
             "The identity provider refused the sign-in.",
         )),
-        Finish::Blocked => Err(AppError::new(
-            "SignInBlocked",
-            "The sign-in tried to open an address Hopkeel won't load (not https).",
-        )),
         Finish::NotAccepted => Err(AppError::new(
             "AuthFailed",
             "The single sign-on was not accepted.",
@@ -457,12 +453,12 @@ fn product_major(plist: &str) -> Option<u32> {
 
 /// The window's navigation rule: [`ReturnWatch`] decides; a finish is handed to the waiting
 /// sign-in (the first one only) and its navigation is cancelled. Runs on the UI thread, so it
-/// only decides and hands over. Never logs the URL: it may carry the token.
+/// only decides and hands over. Never logs the URL: it may carry the token. The waiting sign-in
+/// shares `watch`, to read the last address it refused.
 pub(crate) fn navigation_rule(
-    watch: ReturnWatch,
+    watch: Arc<Mutex<ReturnWatch>>,
     tx: mpsc::Sender<Finish>,
 ) -> impl Fn(&tauri::Url) -> bool + Send + 'static {
-    let watch = Mutex::new(watch);
     move |url| match guard(&watch).check(url) {
         Nav::Allow => true,
         Nav::Block => false,
@@ -951,10 +947,10 @@ async fn single_sign_on<R: Runtime>(
     sso: &SsoRedirect,
 ) -> Result<(String, SecretString)> {
     let root = state.paths.guac_signin.as_path();
-    let watch = ReturnWatch::new(field, sso, server.url())?;
+    let watch = Arc::new(Mutex::new(ReturnWatch::new(field, sso, server.url())?));
     let dir = signin_dir(root, entry.id, &sso.idp_host)?;
     let (tx, mut rx) = mpsc::channel::<Finish>(1);
-    let window = open_signin_window(app, entry, sso, dir, navigation_rule(watch, tx))?;
+    let window = open_signin_window(app, entry, sso, dir, navigation_rule(watch.clone(), tx))?;
     let (gone_tx, mut gone_rx) = mpsc::channel::<()>(1);
     window.on_window_event(move |e| {
         if matches!(e, tauri::WindowEvent::Destroyed) {
@@ -974,7 +970,8 @@ async fn single_sign_on<R: Runtime>(
         // Best effort; the startup sweep catches what this misses.
         let _ = std::fs::remove_dir_all(root.join(entry.id.to_string()));
     }
-    ending_result(ending)
+    let blocked = guard(&watch).last_blocked().map(str::to_string);
+    ending_result(ending, blocked)
 }
 
 /// How the sign-in window ended.
@@ -1002,11 +999,20 @@ async fn wait_ending(
 }
 
 /// The window's ending as the answer to exchange, or an error in plain words.
-fn ending_result(e: Ending) -> std::result::Result<(String, SecretString), AppError> {
-    match e {
-        Ending::Finish(f) => sso_ending(f),
-        Ending::Closed => Err(cancelled()),
-        Ending::TimedOut => Err(AppError::new(
+fn ending_result(
+    e: Ending,
+    blocked: Option<String>,
+) -> std::result::Result<(String, SecretString), AppError> {
+    match (e, blocked) {
+        (Ending::Finish(f), _) => sso_ending(f),
+        // It never came back after the window refused an address: say which (lead's M4
+        // ruling). Scheme and host only, so nothing the address carried is shown.
+        (Ending::Closed | Ending::TimedOut, Some(b)) => Err(AppError::new(
+            "SignInBlocked",
+            format!("The sign-in tried to open an address Hopkeel won't load ({b})."),
+        )),
+        (Ending::Closed, None) => Err(cancelled()),
+        (Ending::TimedOut, None) => Err(AppError::new(
             "SignInTimedOut",
             "The sign-in took longer than 5 minutes. Try again.",
         )),
@@ -1170,7 +1176,8 @@ pub async fn guac_set_server_options(
 /// Signs in to a server. With no answers: a password server answers `Needs` with its fields; a
 /// single sign-on server opens the sign-in window and answers once it is done. Errors in plain
 /// words: `Cancelled` (the window closed), `SignInTimedOut` (5 minutes passed), `SignInBlocked`
-/// (it tried to open an address that isn't https), `AuthFailed` (refused), `SignInExpired`.
+/// (closed or timed out after the window refused an address that isn't https; the words name
+/// its scheme and host), `AuthFailed` (refused), `SignInExpired`.
 #[tauri::command]
 #[specta::specta]
 pub async fn guac_sign_in(
@@ -1586,12 +1593,20 @@ mod tests {
 
     #[test]
     fn the_navigation_rule_hands_over_the_first_finish_only() {
-        let watch = ReturnWatch::new("id_token", &sso(), "https://desktops.example/").unwrap();
+        let watch = Arc::new(Mutex::new(
+            ReturnWatch::new("id_token", &sso(), "https://desktops.example/").unwrap(),
+        ));
         let (tx, mut rx) = mpsc::channel(1);
-        let rule = navigation_rule(watch, tx);
+        let rule = navigation_rule(watch.clone(), tx);
         let u = |s: &str| -> tauri::Url { s.parse().unwrap() };
         assert!(rule(&u("https://login.idp.example/authorize")));
-        assert!(!rule(&u("javascript:void(0)")));
+        // Refused, remembered for the waiting sign-in, and the sign-in goes on.
+        assert!(!rule(&u("http://adfs.corp.example/adfs/ls?x=1")));
+        assert!(rx.try_recv().is_err(), "a refusal finishes nothing");
+        assert_eq!(
+            guard(&watch).last_blocked(),
+            Some("http://adfs.corp.example")
+        );
         // The return is cancelled (false) and handed over.
         assert!(!rule(&u("https://desktops.example/#id_token=tok-1")));
         assert!(!rule(&u("https://desktops.example/#id_token=tok-2")));
@@ -1648,16 +1663,12 @@ mod tests {
         assert_eq!(e.message, "The identity provider refused the sign-in.");
         let e = sso_ending(Finish::NotAccepted).unwrap_err();
         assert_eq!(e.message, "The single sign-on was not accepted.");
-        // Final review M4: a blocked address ends the sign-in, in words, never the address.
-        let e = sso_ending(Finish::Blocked).unwrap_err();
-        assert_eq!(e.kind, "SignInBlocked");
-        assert_eq!(
-            e.message,
-            "The sign-in tried to open an address Hopkeel won't load (not https)."
-        );
         // Closing the window is no error to show; the time-out is (final review M3).
-        assert_eq!(ending_result(Ending::Closed).unwrap_err().kind, "Cancelled");
-        let e = ending_result(Ending::TimedOut).unwrap_err();
+        assert_eq!(
+            ending_result(Ending::Closed, None).unwrap_err().kind,
+            "Cancelled"
+        );
+        let e = ending_result(Ending::TimedOut, None).unwrap_err();
         assert_eq!(e.kind, "SignInTimedOut");
         assert_eq!(
             e.message,
@@ -1665,6 +1676,30 @@ mod tests {
         );
         assert_eq!(cancelled().message, "Sign-in was cancelled");
         assert_eq!(expired().message, "The sign-in expired. Try again.");
+    }
+
+    /// Lead's M4 ruling: a refused address doesn't end the sign-in, but a sign-in that then
+    /// never comes back (closed, or timed out) names the last one, scheme and host only.
+    #[test]
+    fn a_stalled_sign_in_names_the_address_it_was_refused() {
+        let blocked = || Some("http://adfs.corp.example".to_string());
+        for ending in [Ending::Closed, Ending::TimedOut] {
+            let e = ending_result(ending, blocked()).unwrap_err();
+            assert_eq!(e.kind, "SignInBlocked");
+            assert_eq!(
+                e.message,
+                "The sign-in tried to open an address Hopkeel won't load \
+                 (http://adfs.corp.example)."
+            );
+        }
+        // A sign-in that came back is answered as it came back.
+        let answer = Ending::Finish(Finish::Answer {
+            field: "id_token".into(),
+            value: SecretString::from("t".to_string()),
+        });
+        assert!(ending_result(answer, blocked()).is_ok());
+        let e = ending_result(Ending::Finish(Finish::NotAccepted), blocked()).unwrap_err();
+        assert_eq!(e.message, "The single sign-on was not accepted.");
     }
 
     /// Final review M3: the server answers a spent answer and a bad one alike (probed on 1.6:

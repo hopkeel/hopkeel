@@ -4,10 +4,12 @@
 //! happens, and only acts on the answer: this module holds every rule, so they are tested
 //! here rather than through a webview.
 //!
-//! - Only `https:` is loaded (plus `about:blank`/`about:srcdoc`, which load nothing). Scripts
-//!   and the page's own data (`javascript:`, `data:`, `blob:`, other `about:`) are cancelled
-//!   without ending the sign-in. Any other address (plain http, another app) is cancelled and
-//!   ends the sign-in at once ([`Finish::Blocked`]), since the flow can't go on without it.
+//! - Only `https:` is loaded (plus `about:blank`/`about:srcdoc`, which load nothing). Anything
+//!   else is cancelled without ending the sign-in: an identity provider's page may hold frames
+//!   or probe addresses the window simply refuses, and the window can't tell a frame from the
+//!   page. The last address refused off https (plain http, another app; not scripts or the
+//!   page's own data) is kept as `scheme://host` ([`ReturnWatch::last_blocked`]), so a sign-in
+//!   that then never comes back can say where it tried to go.
 //! - The return is matched on the parsed address, never by prefix: OpenID comes back to the
 //!   `redirect_uri` (scheme, host, port, path) with `id_token` or `error` in the fragment; SAML
 //!   comes back to the server root with a non-empty `state` in the query, after the identity
@@ -50,8 +52,6 @@ pub enum Finish {
     Refused(Option<String>),
     /// It came back without an answer, or somewhere it shouldn't have.
     NotAccepted,
-    /// It tried to go to an address the window won't load: plain http, or another app.
-    Blocked,
 }
 
 #[derive(Debug)]
@@ -69,6 +69,8 @@ pub struct ReturnWatch {
     field: String,
     server: Url,
     done: bool,
+    /// The last address refused off https, as `scheme://host` (never a path or query).
+    blocked: Option<String>,
 }
 
 impl ReturnWatch {
@@ -100,7 +102,15 @@ impl ReturnWatch {
             field: field.to_string(),
             server,
             done: false,
+            blocked: None,
         })
+    }
+
+    /// The last address the window refused because it isn't https (plain http, another app),
+    /// as `scheme://host`, for the words of a sign-in that then never came back.
+    #[must_use]
+    pub fn last_blocked(&self) -> Option<&str> {
+        self.blocked.as_deref()
     }
 
     /// The decision for one navigation to `url`, before it loads.
@@ -113,11 +123,13 @@ impl ReturnWatch {
             "about" if matches!(url.path(), "blank" | "srcdoc") => return Nav::Allow,
             // Stays in the page (a script, the page's own data): refused, the sign-in goes on.
             "about" | "javascript" | "data" | "blob" => return Nav::Block,
-            // Plain http, or another app: the sign-in can't go on, so it ends now rather than
-            // at the time-out (final review M4). The address is never kept or shown.
-            _ => {
-                self.done = true;
-                return Nav::Finish(Finish::Blocked);
+            // Plain http, or another app: refused, and the sign-in goes on (a frame may probe
+            // such an address, and the window can't tell a frame from the page). Its scheme
+            // and host are kept, never its path or query, to name it if the sign-in stalls.
+            scheme => {
+                let host = url.host_str().unwrap_or_default();
+                self.blocked = Some(format!("{scheme}://{host}"));
+                return Nav::Block;
             }
         }
         // The OpenID return is on the server's origin (checked in `new`): any other origin is
@@ -352,32 +364,48 @@ mod tests {
         assert_eq!(t, "t");
     }
 
-    /// Final review M4: an address the window won't load (plain http, or another app) ends the
-    /// sign-in at once, rather than leaving a stuck window until the time-out.
+    /// Lead's M4 ruling: an address the window won't load (plain http, another app) is refused
+    /// and the sign-in goes on (an identity provider's page may probe such addresses in a frame,
+    /// which the window can't tell from the page). The last one is remembered, scheme and host
+    /// only, so a sign-in that then stalls can say where it tried to go.
     #[test]
-    fn an_address_off_https_ends_the_sign_in_at_once() {
-        for url in [
-            "http://login.idp.example/authorize",
-            "http://rdp.example.com/#id_token=t",
-            "file:///etc/passwd",
-            "tauri://localhost/",
-            "hopkeel://open/x",
-            "ms-outlook://open",
-            "msauth://broker",
-            "mailto:help@idp.example",
-            "ws://login.idp.example/",
+    fn an_address_off_https_is_refused_remembered_and_the_sign_in_goes_on() {
+        for (url, want) in [
+            (
+                "http://login.idp.example/authorize?x=1",
+                "http://login.idp.example",
+            ),
+            (
+                "http://rdp.example.com/#id_token=t",
+                "http://rdp.example.com",
+            ),
+            ("file:///etc/passwd", "file://"),
+            ("tauri://localhost/", "tauri://localhost"),
+            ("hopkeel://open/x", "hopkeel://open"),
+            ("ms-outlook://open", "ms-outlook://open"),
+            ("msauth://broker/x?code=1", "msauth://broker"),
+            ("mailto:help@idp.example", "mailto://"),
+            (
+                "ws://login.idp.example:8080/socket",
+                "ws://login.idp.example",
+            ),
         ] {
             let mut w = openid(SERVER);
-            assert!(
-                matches!(check(&mut w, url), Nav::Finish(Finish::Blocked)),
-                "{url}"
-            );
-            // Finished: nothing after it loads, the return included.
-            assert!(matches!(
-                check(&mut w, "https://rdp.example.com/#id_token=t"),
-                Nav::Block
-            ));
+            assert!(matches!(check(&mut w, url), Nav::Block), "{url}");
+            assert_eq!(w.last_blocked(), Some(want), "{url}");
+            // What stays in the page is refused quietly and doesn't replace it.
+            assert!(matches!(check(&mut w, "javascript:void(0)"), Nav::Block));
+            assert_eq!(w.last_blocked(), Some(want), "{url}");
+            // Still watching: the real return is taken.
+            let (_, t) = answer(check(&mut w, "https://rdp.example.com/#id_token=t"));
+            assert_eq!(t, "t");
         }
+        // The newest one wins; none until one happens.
+        let mut w = openid(SERVER);
+        assert_eq!(w.last_blocked(), None);
+        let _ = check(&mut w, "http://a.example/");
+        let _ = check(&mut w, "msauth://b/");
+        assert_eq!(w.last_blocked(), Some("msauth://b"));
     }
 
     #[test]
