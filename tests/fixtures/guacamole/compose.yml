@@ -1,0 +1,199 @@
+# Guacamole IT fixture (M3b G0), local Docker only: `HOPKEEL_IT_GUAC=1 scripts/it-up.sh`.
+# Three Guacamole web apps on one database, behind TLS from the shared test CA (../gitea/ca):
+#   https://localhost:9441/  password + TOTP (PostgreSQL users, OpenLDAP users, TOTP extension)
+#   https://localhost:9442/  OpenID through Keycloak (implicit flow, redirect URI = the root)
+#   https://localhost:9443/  SAML through Keycloak
+#   https://localhost:9444/  Keycloak, realm "hopkeel"
+# Targets on the internal network only: rdp (xrdp desktop), vnc (TigerVNC desktop), ssh (sshd).
+# Users, passwords and the connection tree: db/002-hopkeel.sql, keycloak/, ldap/ and README.
+name: hopkeel-it-guac
+
+x-guac: &guac
+  image: guacamole/guacamole:1.6.0
+  depends_on:
+    postgres: { condition: service_healthy }
+    guacd: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/languages >/dev/null"]
+    start_period: 120s
+    start_interval: 1s
+    interval: 10m
+    timeout: 2s
+    retries: 3
+
+x-guac-env: &guac-env
+  WEBAPP_CONTEXT: ROOT
+  GUACD_HOSTNAME: guacd
+  # Tomcat trusts X-Forwarded-Proto from the TLS proxy, so SAML sees its https callback URL.
+  REMOTE_IP_VALVE_ENABLED: "true"
+  # Every request reaches Guacamole from the proxy, and tests post empty and wrong sign-ins on
+  # purpose: brute-force banning would lock the whole suite out.
+  BAN_ENABLED: "false"
+  POSTGRESQL_HOSTNAME: postgres
+  POSTGRESQL_DATABASE: guacamole_db
+  POSTGRESQL_USERNAME: guacamole
+  POSTGRESQL_PASSWORD: guac-db-it-password
+
+services:
+  # Writes the schema from the pinned image plus the test seed for PostgreSQL's first start.
+  schema:
+    image: guacamole/guacamole:1.6.0
+    user: root
+    entrypoint: ["sh", "-c", "/opt/guacamole/bin/initdb.sh --postgresql > /initdb/001-schema.sql && cp /seed/002-hopkeel.sql /initdb/"]
+    volumes:
+      - initdb:/initdb
+      - ./db:/seed:ro
+
+  postgres:
+    image: postgres:19.0-alpine
+    environment:
+      POSTGRES_DB: guacamole_db
+      POSTGRES_USER: guacamole
+      POSTGRES_PASSWORD: guac-db-it-password
+    volumes:
+      - initdb:/docker-entrypoint-initdb.d:ro
+    depends_on:
+      schema: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guacamole -d guacamole_db && psql -U guacamole -d guacamole_db -tAc 'select 1 from guacamole_connection limit 1' | grep -q 1"]
+      start_period: 60s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3
+
+  guacd:
+    image: guacamole/guacd:1.6.0
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 4822"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3
+
+  ldap:
+    image: osixia/openldap:2.6.15
+    environment:
+      OPENLDAP_BOOTSTRAP_DATA_TREE: "true"
+    volumes:
+      - ./ldap/50-users.ldif:/container/services/openldap-bootstrap/assets/ldif/data/custom/50-users.ldif:ro
+    healthcheck:
+      test: ["CMD-SHELL", "ldapwhoami -x -H ldap://127.0.0.1:3890 -D uid=lee,ou=users,dc=example,dc=org -w lee-it-password"]
+      start_period: 60s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: kc-admin-it-password
+      KC_HOSTNAME: https://localhost:9444
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      start_period: 180s
+      start_interval: 2s
+      interval: 10m
+      timeout: 3s
+      retries: 3
+
+  guac-pw:
+    <<: *guac
+    depends_on:
+      postgres: { condition: service_healthy }
+      guacd: { condition: service_healthy }
+      ldap: { condition: service_healthy }
+    environment:
+      <<: *guac-env
+      TOTP_ENABLED: "true"
+      LDAP_HOSTNAME: ldap
+      LDAP_PORT: "3890"
+      LDAP_USER_BASE_DN: ou=users,dc=example,dc=org
+      LDAP_USERNAME_ATTRIBUTE: uid
+
+  guac-oidc:
+    <<: *guac
+    depends_on:
+      postgres: { condition: service_healthy }
+      guacd: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    environment:
+      <<: *guac-env
+      EXTENSION_PRIORITY: openid
+      OPENID_AUTHORIZATION_ENDPOINT: https://localhost:9444/realms/hopkeel/protocol/openid-connect/auth
+      OPENID_JWKS_ENDPOINT: http://keycloak:8080/realms/hopkeel/protocol/openid-connect/certs
+      OPENID_ISSUER: https://localhost:9444/realms/hopkeel
+      OPENID_CLIENT_ID: guac-oidc
+      OPENID_REDIRECT_URI: https://localhost:9442/
+      OPENID_USERNAME_CLAIM_TYPE: preferred_username
+
+  guac-saml:
+    <<: *guac
+    depends_on:
+      postgres: { condition: service_healthy }
+      guacd: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+    environment:
+      <<: *guac-env
+      EXTENSION_PRIORITY: saml
+      SAML_IDP_METADATA_URL: http://keycloak:8080/realms/hopkeel/protocol/saml/descriptor
+      SAML_ENTITY_ID: https://localhost:9443/
+      SAML_CALLBACK_URL: https://localhost:9443/
+      # The valve would otherwise rebuild the callback URL with port 443, and SAML compares it.
+      REMOTE_IP_VALVE_HTTPS_SERVER_PORT: "9443"
+
+  rdp:
+    build: ./desktop
+    image: hopkeel-it-guac-desktop
+    command: ["rdp"]
+    healthcheck: &tcp
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3389"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3
+  vnc:
+    image: hopkeel-it-guac-desktop
+    depends_on: [rdp]
+    command: ["vnc"]
+    healthcheck:
+      <<: *tcp
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5901"]
+  ssh:
+    image: hopkeel-it-guac-desktop
+    depends_on: [rdp]
+    command: ["ssh"]
+    healthcheck:
+      <<: *tcp
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/22"]
+
+  tls:
+    image: nginx:1.30.8-alpine
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../gitea/ca:/certs:ro
+    ports: ["127.0.0.1:9441-9444:9441-9444"]
+    depends_on:
+      guac-pw: { condition: service_healthy }
+      guac-oidc: { condition: service_healthy }
+      guac-saml: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --cacert /certs/ca.pem -o /dev/null https://localhost:9441/api/languages"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3
+
+volumes:
+  initdb:

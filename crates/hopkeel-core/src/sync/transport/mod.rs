@@ -4,7 +4,7 @@
 //! push registers its [`TransportCtx`] here for the call's duration ([`with_ctx`]) and hands
 //! libgit2 a rewritten URL carrying the context's id: `hopkeel-ssh://<id>/<percent-encoded URL>`.
 //! Local paths go to libgit2's built-in local transport unchanged.
-mod https;
+pub(crate) mod https;
 mod ssh;
 
 use std::collections::HashMap;

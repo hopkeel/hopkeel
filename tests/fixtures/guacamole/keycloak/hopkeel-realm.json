@@ -1,0 +1,58 @@
+{
+  "realm": "hopkeel",
+  "enabled": true,
+  "sslRequired": "none",
+  "users": [
+    {
+      "username": "olivia",
+      "email": "olivia@example.invalid",
+      "emailVerified": true,
+      "firstName": "Olivia",
+      "lastName": "Tester",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "olivia-it-password", "temporary": false }]
+    },
+    {
+      "username": "sam",
+      "email": "sam@example.invalid",
+      "emailVerified": true,
+      "firstName": "Sam",
+      "lastName": "Tester",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "sam-it-password", "temporary": false }]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "guac-oidc",
+      "name": "Guacamole OpenID (test)",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "rootUrl": "https://localhost:9442/",
+      "redirectUris": ["https://localhost:9442/"],
+      "webOrigins": ["https://localhost:9442"]
+    },
+    {
+      "clientId": "https://localhost:9443/",
+      "name": "Guacamole SAML (test)",
+      "protocol": "saml",
+      "enabled": true,
+      "frontchannelLogout": true,
+      "rootUrl": "https://localhost:9443/",
+      "redirectUris": ["https://localhost:9443/*"],
+      "attributes": {
+        "saml_assertion_consumer_url_post": "https://localhost:9443/api/ext/saml/callback",
+        "saml.client.signature": "false",
+        "saml.server.signature": "true",
+        "saml.assertion.signature": "true",
+        "saml_force_name_id_format": "true",
+        "saml_name_id_format": "username",
+        "saml.authnstatement": "true"
+      }
+    }
+  ]
+}
