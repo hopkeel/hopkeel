@@ -89,6 +89,8 @@ export function remoteResult(cmd: string, args: unknown): unknown {
   const a = isRecord(args) ? args : {};
   switch (cmd) {
     case "guac_servers":
+      if (BASE === "rd-list-failed")
+        return Promise.reject({ kind: "Storage", message: "Couldn't read the server list.", details: null });
       return RD_SERVERS;
     case "guac_sign_in_method":
       return a.serverId === "gs-lab"
@@ -108,7 +110,7 @@ export function remoteResult(cmd: string, args: unknown): unknown {
       const replay: unknown = import.meta.env.VITE_GUAC_REPLAY;
       const n = next++;
       // The reconnecting scene's retry never comes up; the connecting scene's open never draws.
-      const draws = BASE !== "rd-connecting" && !(BASE === "rd-reconnecting" && n > 1);
+      const draws = BASE !== "rd-connecting" && BASE !== "rd-credentials" && !(BASE === "rd-reconnecting" && n > 1);
       // A VNC desktop keeps its own size (1024 × 768 here): the tab letterboxes it.
       const [dw, dh] = BASE === "rd-vnc" ? [1024, 768] : [w, h];
       if (draws && data instanceof Channel)
@@ -129,6 +131,9 @@ export function remoteResult(cmd: string, args: unknown): unknown {
             });
           } else if (BASE === "rd-reconnecting" && n === 1)
             end.onmessage({ kind: "Dropped", message: "Couldn't reach desktops.example.com." });
+          // A connection saved without a user name and password: the desktop asks for them in the handshake.
+          else if (BASE === "rd-credentials")
+            data.onmessage(enc.encode(ins("required", "username", "password")).buffer);
           else if (BASE === "rd-expired") {
             data.onmessage(enc.encode(ins("error", "Session expired", 0x0301)).buffer);
             end.onmessage({ kind: "SignInNeeded" });

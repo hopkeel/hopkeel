@@ -268,7 +268,7 @@ const SCENES: [string, number, number, string?][] = [
   ),
   // M3b G4/G5: remote desktop, tabs on top and on the left: Settings › Remote desktop, a server's folder signed out,
   // in, signing in and failing, an RDP tab connecting, connected (real Guacamole instructions drawn by the client),
-  // reconnecting, ended by the server's own instruction, expired, restored and on a removed server, letterboxed VNC,
+  // reconnecting, ended by the server's own instruction, expired, restored, on a removed server, asking for credentials and with no server list, letterboxed VNC,
   // the capture hint, split view, and the Add server, password and one-time code flyovers.
   ...[
     "rd-settings",
@@ -284,6 +284,8 @@ const SCENES: [string, number, number, string?][] = [
     "rd-split",
     "rd-restored",
     "rd-gone",
+    "rd-credentials",
+    "rd-list-failed",
     "rd-vnc",
     "rd-hint",
   ].flatMap((s): [string, number, number][] => [

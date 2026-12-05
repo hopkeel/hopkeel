@@ -143,6 +143,8 @@ export function remoteScene(scene: string): Scene | null {
     "rd-ended": '.rd[data-state="closed"] .rd-card',
     "rd-expired": '.rd[data-state="closed"] .rd-card',
     "rd-gone": '.rd[data-state="closed"] .rd-card',
+    "rd-credentials": '.rd[data-state="closed"] .rd-card',
+    "rd-list-failed": '.rd[data-state="closed"] .rd-card',
     "rd-hint": '.rd[data-state="up"] .rd-note',
   };
   const wait = WAIT[base] ?? '.rd[data-state="up"] .rd-display canvas';

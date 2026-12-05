@@ -344,8 +344,9 @@ describe("a remote desktop tab", () => {
     expect(JSON.stringify(useSessions.getState().sessions[id])).not.toMatch(/token/i);
   });
 
-  // M3: no display update for a size the desktop already has; a change of pixel ratio is followed.
-  it("skips sizes already sent, and follows a change of pixel ratio", () => {
+  // M3: no display update for a size the desktop already has. N3: a change of pixel ratio reconnects, because only
+  // the handshake carries the dpi (a size sent mid-session has none).
+  it("skips sizes already sent, and reconnects with the new dpi when the pixel ratio changes", () => {
     vi.useFakeTimers();
     const listeners: (() => void)[] = [];
     vi.stubGlobal("matchMedia", (q: string) => ({
@@ -367,8 +368,12 @@ describe("a remote desktop tab", () => {
       expect(resizes()).toEqual([]);
       Object.defineProperty(window, "devicePixelRatio", { value: 2, configurable: true });
       act(() => listeners.forEach((f) => f()));
+      const first = last();
       act(() => vi.advanceTimersByTime(1000));
-      expect(resizes()).toEqual(["resize 2000x1200"]);
+      expect(first.calls.filter((c) => c.startsWith("resize"))).toEqual([]);
+      expect(engines).toHaveLength(2);
+      expect(last().opts.size()).toEqual({ width: 2000, height: 1200, dpi: 192 });
+      expect(screen.getByRole("status")).toHaveTextContent("Reconnecting to Office RDP…");
     } finally {
       Object.defineProperty(window, "devicePixelRatio", { value: dpr, configurable: true });
       vi.unstubAllGlobals();

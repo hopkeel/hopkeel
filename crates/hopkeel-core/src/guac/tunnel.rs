@@ -367,11 +367,13 @@ pub fn status_words(code: u32) -> Option<TunnelEnd> {
 }
 
 /// A WebSocket close code as an ending. The server closes with a WebSocket code for its own
-/// status (1008: not allowed, 1011: failed).
+/// status (1008: not allowed, 1011: failed). 1001 (going away) and 1012 (restarting) are the
+/// server leaving, an end nobody chose.
 fn close_words(code: Option<u16>) -> TunnelEnd {
     match code {
         Some(1008) => TunnelEnd::SignInNeeded,
         Some(1011) => TunnelEnd::Dropped("The remote desktop server failed.".into()),
+        Some(1001 | 1012) => TunnelEnd::Dropped("The remote desktop server restarted.".into()),
         _ => TunnelEnd::Ended("The desktop closed the session.".into()),
     }
 }
@@ -1158,6 +1160,9 @@ mod tests {
             assert!(chosen(status_words(code)), "{code:#06x}");
         }
         assert!(matches!(close_words(Some(1011)), TunnelEnd::Dropped(_)));
+        // The server going away or restarting (a gateway redeployed): nobody chose that end.
+        assert!(matches!(close_words(Some(1001)), TunnelEnd::Dropped(_)));
+        assert!(matches!(close_words(Some(1012)), TunnelEnd::Dropped(_)));
         assert!(matches!(close_words(Some(1000)), TunnelEnd::Ended(_)));
         assert!(matches!(close_words(None), TunnelEnd::Ended(_)));
         assert_eq!(close_words(Some(1008)), TunnelEnd::SignInNeeded);

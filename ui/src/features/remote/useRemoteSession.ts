@@ -6,6 +6,7 @@ import { errText } from "../../state/hosts";
 import { useSessions, type RemoteTarget } from "../../state/sessions";
 import { HINT_KEY } from "./capture";
 import { deviceSize, remoteIpc } from "./ipc";
+import type { DisplaySize } from "./tunnel";
 import { createRemote, type Remote } from "./remoteClient";
 import { isSignedIn, onGuacEvent, serverOf, useRemote } from "./store";
 import { captureOf, mutedOf, setReconnecting, setRetriedAt, useRemoteTabs } from "./tabState";
@@ -87,8 +88,9 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
   const engine = useRef<Remote | null>(null);
   const boxNow = useRef(box);
   const dpr = useDpr();
-  /** The size the desktop has now, in device pixels: what it opened with, then each size sent. */
-  const sent = useRef<{ width: number; height: number } | null>(null);
+  /** The size the desktop has now, in device pixels: what it opened with, then each size sent; and the dpi it
+   * opened with, which only a new handshake can change. */
+  const sent = useRef<DisplaySize | null>(null);
   // Read once per attempt: a renamed tab must not reopen its session.
   const titleNow = useRef(title);
   const [note, setNote] = useState<RemoteNote>(null);
@@ -164,7 +166,7 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
       ipc: remoteIpc(remote),
       size: () => {
         const d = deviceSize(boxNow.current.w, boxNow.current.h);
-        sent.current = { width: d.width, height: d.height };
+        sent.current = d;
         return d;
       },
       clipboard: sharing,
@@ -237,14 +239,24 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
     r.fit(box.w, box.h);
     if (!up || protocol === "vnc") return;
     const d = deviceSize(box.w, box.h, dpr);
+    const had = sent.current;
+    // A new pixel ratio (the window moved to another screen) needs a new dpi, which only the handshake carries: a
+    // size alone would leave the desktop's text half or twice as big. Reconnect, as the automatic try shows it.
+    if (had && had.dpi !== d.dpi) {
+      const t = setTimeout(() => {
+        setReconnecting(id, true);
+        useSessions.getState().reconnect(id);
+      }, RESIZE_MS);
+      return () => clearTimeout(t);
+    }
     // A size the desktop already has is not sent again (each display update can make it flash).
-    if (sent.current?.width === d.width && sent.current.height === d.height) return;
+    if (had?.width === d.width && had.height === d.height) return;
     const t = setTimeout(() => {
       r.resize(d.width, d.height);
-      sent.current = { width: d.width, height: d.height };
+      sent.current = d;
     }, RESIZE_MS);
     return () => clearTimeout(t);
-  }, [box.w, box.h, visible, up, protocol, dpr]);
+  }, [box.w, box.h, visible, up, protocol, dpr, id]);
 
   return { engine, note, setNote };
 }
