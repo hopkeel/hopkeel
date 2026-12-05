@@ -68,13 +68,13 @@ it("each hop, the destination and the identity line open their editors", async (
   render(<Shell />);
   await userEvent.hover(screen.getByRole("tab", { name: /db-host/ }));
   expect(card()).toHaveTextContent("Signs in as ops");
-  await userEvent.click(within(card()).getByRole("button", { name: "Edit bastion" }));
+  await userEvent.click(within(card()).getByRole("button", { name: "Edit bastion…" }));
   expect(useUi.getState().editor).toEqual({ kind: "host", id: "bas", folder: [] });
   await userEvent.hover(screen.getByRole("tab", { name: /db-host/ }));
-  await userEvent.click(within(card()).getByRole("button", { name: "Edit db-host" }));
+  await userEvent.click(within(card()).getByRole("button", { name: "Edit db-host…" }));
   expect(useUi.getState().editor).toEqual({ kind: "host", id: "db", folder: [] });
   await userEvent.hover(screen.getByRole("tab", { name: /db-host/ }));
-  await userEvent.click(within(card()).getByRole("button", { name: "Edit identity ops" }));
+  await userEvent.click(within(card()).getByRole("button", { name: "Edit identity ops…" }));
   expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
 });
 
@@ -82,7 +82,7 @@ it("a direct connection's status line edits its host", async () => {
   render(<Shell />);
   await userEvent.hover(screen.getByRole("tab", { name: /edge/ }));
   expect(card().textContent).toBe("Connected · direct");
-  await userEvent.click(within(card()).getByRole("button", { name: "Edit edge" }));
+  await userEvent.click(within(card()).getByRole("button", { name: "Edit edge…" }));
   expect(useUi.getState().editor).toEqual({ kind: "host", id: "edge", folder: [] });
 });
 
@@ -104,9 +104,9 @@ it("from the keyboard: ArrowDown from the tab into the card, Tab through it, Esc
   const tab = screen.getByRole("tab", { name: /db-host/ });
   await userEvent.click(tab);
   await userEvent.keyboard("{ArrowDown}");
-  expect(within(card()).getByRole("button", { name: "Edit bastion" })).toHaveFocus();
+  expect(within(card()).getByRole("button", { name: "Edit bastion…" })).toHaveFocus();
   await userEvent.tab();
-  expect(within(card()).getByRole("button", { name: "Edit db-host" })).toHaveFocus();
+  expect(within(card()).getByRole("button", { name: "Edit db-host…" })).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   expect(tab).toHaveFocus();
   expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
@@ -123,7 +123,7 @@ it("from a left row: ArrowRight into its card", async () => {
   const row = within(bar).getByRole("tab", { name: /db-host/ });
   await userEvent.click(row);
   await userEvent.keyboard("{ArrowRight}");
-  expect(within(card()).getByRole("button", { name: "Edit bastion" })).toHaveFocus();
+  expect(within(card()).getByRole("button", { name: "Edit bastion…" })).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   expect(row).toHaveFocus();
 });
@@ -136,6 +136,6 @@ it("a host in a read-only vault shows no pencils; a jump host that is gone has n
   await userEvent.unhover(screen.getByRole("tab", { name: /db-host/ }));
   useHosts.setState((h) => ({ vaults: [vault("v")], hosts: h.hosts.filter((x) => x.id !== "bas") }));
   await userEvent.hover(screen.getByRole("tab", { name: /db-host/ }));
-  expect(within(card()).queryByRole("button", { name: "Edit bastion" })).toBeNull();
-  expect(within(card()).getByRole("button", { name: "Edit db-host" })).toBeInTheDocument();
+  expect(within(card()).queryByRole("button", { name: "Edit bastion…" })).toBeNull();
+  expect(within(card()).getByRole("button", { name: "Edit db-host…" })).toBeInTheDocument();
 });

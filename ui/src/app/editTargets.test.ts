@@ -3,7 +3,7 @@ import type { EditRefDto, IdentitySummary, KeySummary, VaultSummaryDto } from ".
 import { host } from "../extensions/testManifest";
 import { useHosts } from "../state/hosts";
 import { useUi } from "../state/ui";
-import { hopItems, refItems, sessionEditItems } from "./editTargets";
+import { refItems, sessionEditItems } from "./editTargets";
 
 const vault = (id: string, p: Partial<VaultSummaryDto> = {}) =>
   // why: only id, role and read_only matter to these predicates
@@ -86,16 +86,6 @@ describe("sessionEditItems", () => {
     sessionEditItems("h1")[0]?.onClick();
     expect(useUi.getState().discardAsk).toEqual({ next: { kind: "host", id: "h1", folder: [] } });
     expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
-  });
-});
-
-describe("hopItems", () => {
-  it("names each jump host that still exists", () => {
-    const items = hopItems([
-      { id: "jump", label: "bastion" },
-      { id: "gone", label: "old" },
-    ]);
-    expect(items.map((i) => i.label)).toEqual(["Edit bastion…"]);
   });
 });
 

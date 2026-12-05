@@ -661,7 +661,7 @@ body:has([role="dialog"][data-open]) :is(.tablist, .tov, .new-tab, .bar-actions)
 .route-ident {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
   min-width: 0;
 }
 .route-ident {

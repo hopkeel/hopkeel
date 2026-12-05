@@ -37,7 +37,7 @@ export function useHopHost(hostId: string | null, index: number, label: string):
   });
 }
 
-/** The pencil for saved host `hostId`: "Edit <name>"; nothing when it is gone or its vault is read-only here. */
+/** The pencil for saved host `hostId`: "Edit <name>…"; nothing when it is gone or its vault is read-only here. */
 export function HostPen({ hostId }: { hostId: string | null }) {
   const label = useHosts((s) => (hostId ? s.hosts.find((x) => x.id === hostId)?.label : undefined));
   // Re-checked as vaults change (a vault turning read-only takes the pencil away).
@@ -46,7 +46,7 @@ export function HostPen({ hostId }: { hostId: string | null }) {
   return (
     <IconButton
       icon="edit"
-      label={`Edit ${label}`}
+      label={`Edit ${label}…`}
       className="route-edit"
       onClick={() => requestEditor(hostTarget(hostId))}
     />
@@ -63,7 +63,9 @@ export function IdentityLine({ hostId }: { hostId: string | null }) {
   return (
     <span className="route-ident">
       Signs in as {name}
-      {edit && <IconButton icon="edit" label={`Edit identity ${name}`} className="route-edit" onClick={edit.onClick} />}
+      {edit && (
+        <IconButton icon="edit" label={`Edit identity ${name}…`} className="route-edit" onClick={edit.onClick} />
+      )}
     </span>
   );
 }

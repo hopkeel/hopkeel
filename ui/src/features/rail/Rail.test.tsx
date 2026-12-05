@@ -465,4 +465,12 @@ it("a card's menu edits its host; the Login card's edits the identity", async ()
   await userEvent.click(screen.getByRole("button", { name: "Actions for Login card" }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Edit identity…" }));
   expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
+  // An extension's card (Host Stats' disk usage) edits the host too.
+  act(() => {
+    useUi.setState({ editor: null });
+    ext();
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Actions for Disk usage card" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
 });

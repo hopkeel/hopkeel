@@ -50,15 +50,6 @@ export function sessionEditItems(hostId: string | null | undefined): MenuItem[] 
   ];
 }
 
-/** One "Edit <jump host>…" per hop of a route that still exists and may be edited. */
-export function hopItems(hops: readonly { id: string; label: string }[]): MenuItem[] {
-  const { hosts } = useHosts.getState();
-  return hops.flatMap((p, i) => {
-    const h = hosts.find((x) => x.id === p.id);
-    return h && writable(h.vault_id) ? [item(`edit-hop-${i}`, `Edit ${h.label}…`, hostTarget(h.id))] : [];
-  });
-}
-
 /** What opening `r` (a thing in vault `vaultId`) means; null when it can't open here. */
 function refTarget(r: EditRefDto, vaultId: string): { label: string; open: () => void } | null {
   switch (r.kind) {

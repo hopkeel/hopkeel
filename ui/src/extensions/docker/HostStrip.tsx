@@ -4,6 +4,7 @@ import { fmtSize, type Container, type Df } from "./parse";
 import type { DockerCtx } from "./ui";
 import { place } from "../session";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
+import { sessionEditItems } from "../../app/editTargets";
 
 const Stat = ({ k, children }: { k: string; children: ReactNode }) => (
   <div className="dk-stat">
@@ -83,7 +84,15 @@ export function HostStrip({
         triggerClass="ibtn dk-ib"
         popupClass="dk-menu"
         itemClass="dk-mi"
-        items={[{ id: "refresh", label: "Refresh now", onClick: onRefresh }]}
+        items={[
+          { id: "refresh", label: "Refresh now", onClick: onRefresh },
+          // The host it runs on, read as the menu opens (owner, 2026-12-05); none on a local tab.
+          ...(menu.openFor !== null && !d.local
+            ? sessionEditItems(d.hostId)
+                .filter((x) => x.id === "edit-host")
+                .map((x) => ({ ...x, sep: true }))
+            : []),
+        ]}
       />
     </section>
   );

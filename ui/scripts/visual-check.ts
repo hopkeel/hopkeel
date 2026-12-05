@@ -24,6 +24,10 @@ const REST_MS = 10_000;
 
 /** Scene name (the `?s=` value), window size, and an element to hold in :hover (forced through DevTools), or with
  * `pointer:` an element to move a real pointer over (script hover: a tooltip). */
+/** Scenes that show keyboard focus: the headless page gets emulated window focus, so :focus-visible draws its ring.
+ * Only these, so every other scene renders as before. */
+const FOCUS = new Set(["edit-route"]);
+
 const SCENES: [string, number, number, string?][] = [
   ["flyover-new", 1400, 820],
   ["flyover-new-min", 1400, 820],
@@ -650,6 +654,7 @@ async function main(): Promise<number> {
       origin: new URL(base).origin,
       storageTypes: "all",
     });
+    await send("Emulation.setFocusEmulationEnabled", { enabled: FOCUS.has(scene) });
     await send("Page.navigate", { url: `${base}visual.html?s=${scene}` });
     thrown = [];
     const ready = await until("document.documentElement.dataset.visualReady === '1'", 20_000);
