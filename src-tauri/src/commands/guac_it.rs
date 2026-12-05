@@ -48,8 +48,11 @@ impl Emitter for Events {
     }
 }
 
-/// Every request path the TLS proxy logged since `since` (RFC 3339).
-fn proxy_paths(since: &str) -> Vec<String> {
+/// Every request the sign-in window made through the TLS proxy since `since` (RFC 3339), by
+/// path. The core's REST calls and tunnels send `User-Agent: hopkeel`; the window sends its
+/// browser's. (Telling them apart matters: nginx logs a WebSocket when it closes, which can be
+/// after an earlier test has finished.)
+fn window_paths(since: &str) -> Vec<String> {
     let out = std::process::Command::new("docker")
         .args(["logs", "--since", since, "hopkeel-it-guac-tls-1"])
         .output()
@@ -58,10 +61,14 @@ fn proxy_paths(since: &str) -> Vec<String> {
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     text.lines()
         .filter_map(|l| {
-            let req = l.split('"').nth(1)?;
-            let mut parts = req.split(' ');
-            let (_method, path) = (parts.next()?, parts.next()?);
-            Some(path.to_string())
+            // Combined format: … "METHOD PATH PROTO" status bytes "referer" "user agent"
+            let quoted: Vec<&str> = l.split('"').collect();
+            let req = quoted.get(1)?;
+            let agent = quoted.get(5)?;
+            if *agent == "hopkeel" {
+                return None;
+            }
+            req.split(' ').nth(1).map(str::to_string)
         })
         .collect()
 }
@@ -232,19 +239,17 @@ fn single_sign_on_in_the_real_window_never_loads_the_server_page() {
     for r in &results {
         assert!(r.is_ok(), "{results:?}");
     }
-    // The servers' own pages never loaded: every path asked of the proxy since the start is
-    // Keycloak's, or the core's API calls.
+    // The servers' own pages never loaded: everything the window asked of the proxy since the
+    // start is Keycloak's, or the identity provider's POST to the SAML callback.
     std::thread::sleep(Duration::from_millis(500));
-    let paths = proxy_paths(&since);
+    let paths = window_paths(&since);
     assert!(paths.iter().any(|p| p.starts_with("/realms/")), "{paths:?}");
     let stray: Vec<_> = paths
         .iter()
         .filter(|p| {
             !(p.starts_with("/realms/")
                 || p.starts_with("/resources/")
-                || p.starts_with("/api/tokens")
-                || p.starts_with("/api/session/")
-                || p.starts_with("/api/ext/saml/callback"))
+                || p.as_str() == "/api/ext/saml/callback")
         })
         .collect();
     assert!(stray.is_empty(), "the window asked for: {stray:?}");
