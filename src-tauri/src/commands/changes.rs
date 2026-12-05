@@ -70,6 +70,10 @@ pub struct ChangeDto {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub mine: bool,
+    /// What it touched that can still be edited here (its row's "Edit <thing>…").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub edits: Vec<super::targets::EditRefDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -620,6 +624,10 @@ impl<'a> Ctx<'a> {
             too_large,
             ignored: false,
             mine: own.as_ref().is_ok_and(|s| s.id == me),
+            edits: super::targets::edits_in(
+                self.v,
+                &diff.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            ),
         };
         Ok((dto, diff))
     }
@@ -1309,6 +1317,14 @@ mod tests {
             card.summary,
             vec!["db · address db.example.com → evil.example.com"]
         );
+        // Both rows offer "Edit host…" on the host it touched, which still exists here.
+        let db = s.list_hosts().unwrap().remove(0);
+        let edit = vec![super::super::targets::EditRefDto::Host {
+            id: db.id.clone(),
+            label: "db".into(),
+        }];
+        assert_eq!(card.edits, edit);
+        assert_eq!(g.edits, edit);
         let log = super::super::activity::log_path(&s.paths.trust, id);
         assert!(log.exists());
         s.remove_vault(vid.clone()).unwrap();

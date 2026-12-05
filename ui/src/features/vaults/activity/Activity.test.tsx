@@ -154,3 +154,17 @@ it("a reload that fails is said over the last list; a link to a change not liste
   expect(await screen.findByRole("alert")).toHaveTextContent("this vault is syncing: try again");
   expect(screen.getByRole("article", { name: /Priya changed 3 hosts/ })).toBeInTheDocument();
 });
+
+it("a change whose host still exists edits it from the card's menu", async () => {
+  const { useHosts } = await import("../../../state/hosts");
+  const { useUi } = await import("../../../state/ui");
+  useHosts.setState({ vaults: [vault], navVault: null });
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
+  vi.mocked(commands.listActivity).mockResolvedValue({
+    rounds: [{ at: 1, groups: [{ ...B, edits: [{ kind: "host", id: "w1", label: "worker" }] }] }],
+  });
+  render(<Activity vault={vault} />);
+  await userEvent.click(await screen.findByRole("button", { name: /^More actions for e03aa91/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host worker…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "w1", folder: [] });
+});

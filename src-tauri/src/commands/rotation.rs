@@ -66,6 +66,10 @@ pub struct RotationItemDto {
     pub replaced: bool,
     /// Why this person can't change it here (core's words); none when they can.
     pub blocked: Option<String>,
+    /// Where it lives (a host, identity, key or folder that still exists): its row's "Edit…".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub place: Option<super::targets::EditRefDto>,
 }
 
 /// One removal's list with something left to do.
@@ -138,6 +142,10 @@ fn item_dto(
         changed_at: i.changed_at.map(secs),
         replaced: !i.done && i.replaced_by.is_some(),
         blocked,
+        place: it
+            .owner
+            .as_deref()
+            .and_then(|o| super::targets::place_of(v, o)),
     })
 }
 
@@ -311,6 +319,19 @@ mod tests {
             ("ops", RotateKind::Password, 1, false)
         );
         assert_eq!(item.blocked, None);
+        // Its place, for the row's "Edit identity…".
+        assert_eq!(
+            item.place,
+            Some(super::super::targets::EditRefDto::Identity {
+                id: t.ops.clone(),
+                label: "ops".into()
+            })
+        );
+        // The host list names the identity db signs in with by id too (the tab menu's "Edit identity…").
+        let db = t.db.to_string();
+        let h = t.a.list_hosts().unwrap();
+        let h = h.iter().find(|h| h.id == db).unwrap();
+        assert_eq!(h.identity_id.as_deref(), Some(t.ops.as_str()));
         send(&t.a, t.tid).await.unwrap();
         round(&t.cara, emitter(), t.tid, Op::SyncNow).await.unwrap();
         let theirs = t.cara.rotation_lists(&vid).unwrap();

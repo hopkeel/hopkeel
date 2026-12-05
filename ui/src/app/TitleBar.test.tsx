@@ -100,9 +100,9 @@ it("route card shows the hops from progress on focus and hides on Escape", async
   s.applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Authenticating" } } });
   render(<Shell />);
   const tab = screen.getByRole("tab", { name: /db/ });
-  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
   act(() => tab.focus());
-  const card = screen.getByRole("tooltip");
+  const card = screen.getByRole("group", { name: "Route" });
   expect(tab).toHaveAttribute("aria-describedby", card.id);
   expect(card).toHaveTextContent("Connecting · hop 2");
   expect(card).not.toHaveTextContent(" of ");
@@ -110,7 +110,7 @@ it("route card shows the hops from progress on focus and hides on Escape", async
   expect(within(card).getByText("Connected")).toBeInTheDocument();
   expect(within(card).getByText("Authenticating")).toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
-  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
   expect(tab).not.toHaveAttribute("aria-describedby");
 });
 
@@ -120,13 +120,13 @@ it("route card opens on hover, closes on unhover, and Esc dismisses it with focu
   render(<Shell />);
   const tab = screen.getByRole("tab", { name: /db/ });
   await userEvent.hover(tab);
-  expect(screen.getByRole("tooltip")).toHaveTextContent("Connected · direct");
+  expect(screen.getByRole("group", { name: "Route" })).toHaveTextContent("Connected · direct");
   await userEvent.unhover(tab);
-  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
   await userEvent.hover(tab);
   expect(document.activeElement).toBe(document.body);
   await userEvent.keyboard("{Escape}");
-  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
 });
 
 it("the route card of a direct connection has only its status line; a multi-hop route keeps the hop line", async () => {
@@ -142,9 +142,9 @@ it("the route card of a direct connection has only its status line; a multi-hop 
   s.markUp(multi, "b");
   render(<Shell />);
   await userEvent.hover(screen.getByRole("tab", { name: /edge/ }));
-  expect(screen.getByRole("tooltip").textContent).toBe("Connected · direct");
+  expect(screen.getByRole("group", { name: "Route" }).textContent).toBe("Connected · direct");
   await userEvent.hover(screen.getByRole("tab", { name: /db/ }));
-  const card = screen.getByRole("tooltip");
+  const card = screen.getByRole("group", { name: "Route" });
   expect(card).toHaveTextContent("Connected through 1 jump");
   expect(card).toHaveTextContent("bastion");
   expect(card.querySelector(".route-line")).not.toBeNull();

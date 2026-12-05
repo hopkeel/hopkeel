@@ -8,12 +8,14 @@ import { setActive } from "../state/ui";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { MenuNote } from "./ItemMenu";
 import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
+import { TabEditItems } from "./TabEditItems";
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
 export type TabMenuTarget = { id: string; byKey: boolean };
 
 /**
- * The tab context menu, anchored to the tab: Pin/Unpin, Connection log, Save output…, Split right/down, Broadcast…,
+ * The tab context menu, anchored to the tab (a tab in "+N": that button): Pin/Unpin, Connection log, Save output…,
+ * Edit host… / Edit identity… / Edit folder settings… (a saved host's), Split right/down, Broadcast…,
  * Close pane, Close tab,
  * Close other tabs, Close tabs to the right. Pane actions act on the tab's focused pane.
  * `order` is the strip's visual order; pinned tabs are never closed from here.
@@ -38,6 +40,8 @@ export function TabMenu({
   const toLog = useRef<string | null>(null);
   // Set by "Close pane": focus then goes into the pane that takes over, as the pane header's × does.
   const toPane = useRef<string | null>(null);
+  // Set by an edit item: the editor that opens has taken focus, so it stays there.
+  const toEditor = useRef(false);
   const id = menu?.id;
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
@@ -77,7 +81,11 @@ export function TabMenu({
       <Menu.Portal>
         <Menu.Positioner
           className="tab-menu-pos"
-          anchor={() => (id ? (document.getElementById(`tab-${id}`)?.parentElement ?? null) : null)}
+          anchor={() => {
+            const wrap = id ? document.getElementById(`tab-${id}`)?.parentElement : null;
+            // A tab in "+N" is out of the strip: the menu opens at that button instead.
+            return wrap?.hasAttribute("data-over") ? document.querySelector(".tov-more") : (wrap ?? null);
+          }}
           side="bottom"
           align="start"
           sideOffset={2}
@@ -89,6 +97,10 @@ export function TabMenu({
             aria-label="Tab actions"
             finalFocus={() => {
               if (menuReplaced("tabs")) return false;
+              if (toEditor.current) {
+                toEditor.current = false;
+                return false;
+              }
               const log = toLog.current;
               toLog.current = null;
               const heir = toPane.current;
@@ -127,6 +139,7 @@ export function TabMenu({
                     {save.note}
                   </Menu.Item>
                 )}
+                <TabEditItems sessionId={savePane} onPick={() => void (toEditor.current = true)} />
                 <Menu.Separator className="tab-menu-sep" />
                 <Menu.Item
                   className="tab-mi"

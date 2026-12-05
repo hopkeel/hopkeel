@@ -37,6 +37,14 @@ export function Keychain() {
     [],
   );
 
+  // "Edit key…" from elsewhere: the Keys section (Keys selects the key and clears the request).
+  const keyAsked = useUi((s) => (s.itemFocus?.kind === "key" ? s.itemFocus : null));
+  const [tookKey, setTookKey] = useState<typeof keyAsked>(null);
+  if (keyAsked && keyAsked !== tookKey) {
+    setTookKey(keyAsked);
+    setSub("Keys");
+  }
+
   function onKey(e: KeyboardEvent) {
     const i = SUBS.indexOf(sub);
     const to = { ArrowRight: i + 1, ArrowLeft: i - 1 }[e.key];

@@ -13,7 +13,7 @@ import { useMenu, viaBackdrop } from "./menus";
 import { MARK_LABEL, rowMark, statusWords, type Mark } from "./sessionMarks";
 import { STATUS_LABEL } from "./tabInfo";
 import { progressFill, useSessionView } from "./tabView";
-import { RowCardHost, rowCard, useRowDescribedBy } from "./RouteCard";
+import { RowCardHost, rowCard, useRowDescribedBy, type Leave } from "./RouteCard";
 import { percentWords, type ProgressState } from "../features/session/finished";
 import { isPickClick, togglePick } from "../features/split/split";
 import { PickNum, pickHandlers, useSplitFace, type SplitFace } from "../features/split/pickFace";
@@ -278,7 +278,7 @@ export function Row(p: {
   percent?: number | null;
   progress?: ProgressState;
   /** Full session rows: the hover card (on hover and keyboard focus) in place of the tooltip. */
-  peek?: { describedBy: string | undefined; show: (el: Element) => void; hide: () => void };
+  peek?: { describedBy: string | undefined; show: (el: Element) => void; hide: (e?: Leave) => void };
 }) {
   const split = p.split;
   const peek = p.peek;

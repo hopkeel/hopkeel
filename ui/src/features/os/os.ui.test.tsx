@@ -91,7 +91,7 @@ it("tabs: a restored idle tab shows its host's cached glyph with the idle badge;
   expect(tab.querySelector(".osg svg > path")).toHaveAttribute("d", MARKS.rocky.path);
   expect(tab.querySelector(".osg > .dot")).toHaveAttribute("data-state", "idle");
   fireEvent.mouseEnter(tab);
-  expect(screen.getByRole("tooltip")).toHaveTextContent("Rocky Linux 9.4");
+  expect(screen.getByRole("group", { name: "Route" })).toHaveTextContent("Rocky Linux 9.4");
 });
 
 const table = (p: { connected?: string[]; connecting?: string[] } = {}) =>

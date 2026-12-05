@@ -630,3 +630,36 @@ it("row_buttons_wait_while_a_send_runs_and_view_diff_opens_in_place", async () =
     "true",
   );
 });
+
+it("a To send or Came in row whose change touched a host still there edits it from the row's menu", async () => {
+  const { host } = await import("../../../extensions/testManifest");
+  vi.mocked(commands.readyToSend).mockResolvedValue([
+    { ...outgoing[1]!, edits: [{ kind: "host", id: "h1", label: "ARIA-Utility-ATL2" }] },
+    outgoing[2]!,
+  ]);
+  vi.mocked(commands.listChanges).mockResolvedValue(
+    changesDto([
+      change(A, "infra/db-primary · address", NOW - 800, { edits: [{ kind: "host", id: "h2", label: "db-primary" }] }),
+    ]),
+  );
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
+  show(
+    [personal, vault({ ready_to_send: 2, unverified: 1, state: { type: "WaitingForReview", unverified: 1 } })],
+    "t1",
+  );
+  useHosts.setState({ hosts: [host({ id: "h1", vault_id: "t1" }), host({ id: "h2", vault_id: "t1" })] });
+  const [first, second] = await waitFor(() => {
+    const r = rowsOf("To send");
+    expect(r).toHaveLength(2);
+    return r;
+  });
+  await userEvent.click(within(first as HTMLElement).getByRole("button", { name: /^More actions for / }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host ARIA-Utility-ATL2…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+  // A row with nothing to edit has no menu.
+  expect(within(second as HTMLElement).queryByRole("button", { name: /^More actions for / })).toBeNull();
+  const came = await waitFor(() => rowsOf("Came in"));
+  await userEvent.click(within(came[0] as HTMLElement).getByRole("button", { name: /^More actions for / }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host db-primary…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h2", folder: [] });
+});

@@ -125,6 +125,10 @@ pub struct ActivityGroupDto {
     /// The folder holding the hosts it touched, for Show hosts in Hosts ([] is the vault's top);
     /// None when it touched no host.
     pub folder: Option<Vec<String>>,
+    /// What it touched that can still be edited here (its row's "Edit <thing>…").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub edits: Vec<super::targets::EditRefDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -186,6 +190,8 @@ impl AppState {
         };
         let st = history::open(&path)?;
         let incoming = st.get_ref(INCOMING)?;
+        // Each listed group's files, in listing order, for its edits (read under the lock below).
+        let mut touched: Vec<Vec<String>> = vec![];
         // A round or group that can't be read (a history rewritten since) is left out, never
         // the whole page; an unreadable id never drops its round.
         for r in log.round.iter().rev().take(MAX_LISTED) {
@@ -217,12 +223,24 @@ impl AppState {
                         })
                         .collect(),
                     text: g.text,
+                    edits: vec![],
                 });
+                touched.push(super::targets::changed_paths(&*st, c));
             }
             if !groups.is_empty() {
                 rounds.push(ActivityRoundDto { at: r.at, groups });
             }
         }
+        // What each change touched that can still be edited, as the vault is now.
+        self.with(|u| {
+            if let Some(o) = u.vaults.get(id) {
+                let groups = rounds.iter_mut().flat_map(|r| r.groups.iter_mut());
+                for (g, paths) in groups.zip(&touched) {
+                    g.edits = super::targets::edits_in(&o.vault, paths);
+                }
+            }
+            Ok(())
+        })?;
         Ok(ActivityDto { rounds })
     }
 }

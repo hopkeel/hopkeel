@@ -37,6 +37,10 @@ pub struct OutgoingDto {
     pub detail: Option<String>,
     /// When it was saved on this device, unix seconds; None when it can't be read (no made-up time).
     pub time: Option<u32>,
+    /// What it touched that can still be edited here (its row's "Edit <thing>…").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub edits: Vec<super::targets::EditRefDto>,
 }
 
 /// The first-secret confirm for a team vault (owner R2 D2).
@@ -147,6 +151,7 @@ fn words(st: &dyn VaultStore, view: &TeamView, c: ChangeId) -> OutgoingDto {
         text,
         detail,
         time,
+        edits: vec![],
     }
 }
 
@@ -218,7 +223,11 @@ impl AppState {
         };
         let (st, rows) = waiting_at(&s, &*signer)?;
         let view = TeamView::new(&*st, &s.trust);
-        Ok(rows
+        let touched: Vec<Vec<String>> = rows
+            .iter()
+            .map(|c| super::targets::changed_paths(&*st, c))
+            .collect();
+        let mut rows: Vec<OutgoingDto> = rows
             .into_iter()
             .map(|c| {
                 let mut row = words(&*st, &view, c);
@@ -232,7 +241,17 @@ impl AppState {
                 }
                 row
             })
-            .collect())
+            .collect();
+        // What each touched that can still be edited, as the vault is now.
+        self.with(|u| {
+            if let Some(o) = u.vaults.get(id) {
+                for (row, paths) in rows.iter_mut().zip(&touched) {
+                    row.edits = super::targets::edits_in(&o.vault, paths);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(rows)
     }
 
     /// Sends waiting change `upto` (and every one beneath it: history is a line), then syncs now.
@@ -804,6 +823,32 @@ mod tests {
 
     /// R1-1: Waiting for review never hides this device's own waiting change: it is listed and
     /// counted, Send marks it sent (it goes out once the review clears), and a revoke then works.
+    /// To send rows name what they touched that can still be edited (its "Edit host…").
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_waiting_row_names_the_host_it_touched_while_it_exists() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let id = team(&s, &url).await;
+        let vid = id.to_string();
+        round(&s, emitter(), id, Op::SyncNow).await.unwrap();
+        s.set_send_review(&vid, true).unwrap();
+        let hid = s
+            .save_host(crate::commands::vaults::tests::host(&vid, "web"))
+            .unwrap();
+        let rows = s.ready_to_send(&vid).unwrap();
+        assert_eq!(
+            rows.last().map(|r| r.edits.clone()),
+            Some(vec![super::super::targets::EditRefDto::Host {
+                id: hid.clone(),
+                label: "web".into()
+            }]),
+            "{rows:?}"
+        );
+        s.delete_hosts(vec![hid]).unwrap();
+        let rows = s.ready_to_send(&vid).unwrap();
+        assert!(rows.iter().all(|r| r.edits.is_empty()), "gone: {rows:?}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn waiting_for_review_lists_own_changes_and_send_works() {
         let (_r, url) = bare();

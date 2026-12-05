@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, type FocusEvent, type MouseEvent } from "react";
 import { create } from "zustand";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
@@ -7,6 +7,8 @@ import { useFocused } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
 import { duration, finishedLine, percentWords, taskFace, useTasks } from "../features/session/finished";
 import { Icon } from "./icons";
+import { HostPen, IdentityLine, staysWithCard, useHopHost } from "./RouteEdit";
+import type { ChainProgressDto } from "../bindings";
 import {
   hopStatus,
   hopText,
@@ -18,8 +20,29 @@ import {
   useUnverified,
 } from "./tabInfo";
 
-/** Hover/focus card for a session tab: status line, the OS once detected, the unverified-change line (M3Signing), then (multi-hop only) hop line and one row per hop, from the session's progress. A split tab shows its focused pane's. */
-export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string; top: number; left: number }) {
+/** Where a leave or blur went (the card stays when it went between the tab and its card). */
+export type Leave = { readonly relatedTarget: EventTarget | null };
+
+/** Hover/focus card for a session tab: status line, the OS once detected, the unverified-change line (M3Signing), then (multi-hop only) hop line and one row per hop, from the session's progress, then the identity line. A split tab shows its focused pane's.
+ * A saved host's names carry a pencil (owner, 2026-12-05): the card stays while the pointer or focus is in it
+ * (`onLeave` decides), and Esc in it goes back to the tab. */
+export function RouteCard({
+  id,
+  tabId,
+  top,
+  left,
+  side = "below",
+  onLeave,
+}: {
+  id: string;
+  tabId: string;
+  top: number;
+  left: number;
+  /** Below a top tab, or beside a left row: where the pointer's bridge from the tab sits. */
+  side?: "below" | "beside";
+  /** The pointer or focus left the card (to anywhere: the handler keeps it when that is its tab). */
+  onLeave?: (e: Leave) => void;
+}) {
   const sessionId = useFocused(tabId) ?? tabId;
   const s = useSessions((st) => st.sessions[sessionId]);
   const hops = useChainHops(s?.hostId);
@@ -39,9 +62,30 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
   if (!s) return null;
   const route = isDirect(s, hops) ? [] : s.progress;
   const os = s.target.local ? localOs : (s.os ?? cached);
+  const leave = (e: MouseEvent | FocusEvent) => onLeave?.(e);
   return (
-    <div ref={ref} role="tooltip" id={id} className="route-card" style={{ top, left }} data-tauri-drag-region="false">
-      <span className="route-status">{routeLine(s, hops)}</span>
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- pointer and focus leaving the card hide it, and Esc in it returns to its tab; its pencils are buttons
+    <div
+      ref={ref}
+      role="group"
+      aria-label="Route"
+      id={id}
+      className="route-card"
+      data-side={side}
+      style={{ top, left }}
+      data-tauri-drag-region="false"
+      onMouseLeave={leave}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && leave(e)}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        // Back to the tab; the strip's own Esc then hides the card.
+        document.getElementById(`tab-${tabId}`)?.focus();
+      }}
+    >
+      <span className="route-status">
+        {routeLine(s, hops)}
+        {route.length === 0 && <HostPen hostId={s.hostId} />}
+      </span>
       {os && <span className="route-os">{osName(os)}</span>}
       {program && !running && <span className="route-run">Running: {program}</span>}
       {unverified > 0 && (
@@ -61,15 +105,27 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
         </span>
       )}
       {route.map((p) => (
-        <div key={p.hop_index} className="route-hop">
-          <i className="node" data-state={hopStatus(p)} aria-hidden="true" />
-          <span className="route-name">{p.label}</span>
-          <span className="route-note" data-state={hopStatus(p)}>
-            {hopText(p)}
-          </span>
-        </div>
+        <HopRow key={p.hop_index} p={p} hostId={s.hostId} />
       ))}
+      <IdentityLine hostId={s.hostId} />
       <TaskLines sessionId={sessionId} />
+    </div>
+  );
+}
+
+/** One hop of the route: its node, name (with its pencil while that host may be edited here) and state. */
+function HopRow({ p, hostId }: { p: ChainProgressDto; hostId: string | null }) {
+  const hop = useHopHost(hostId, p.hop_index, p.label);
+  return (
+    <div className="route-hop">
+      <i className="node" data-state={hopStatus(p)} aria-hidden="true" />
+      <span className="route-name">
+        {p.label}
+        <HostPen hostId={hop} />
+      </span>
+      <span className="route-note" data-state={hopStatus(p)}>
+        {hopText(p)}
+      </span>
     </div>
   );
 }
@@ -83,7 +139,12 @@ export const rowCard = {
     // Whole pixels, beside the row (RouteCard keeps it inside the window).
     useRowPeek.setState({ peek: { id, top: Math.round(r.top), left: Math.round(r.right + 8) } });
   },
-  hide: () => useRowPeek.setState({ peek: null }),
+  /** Hides it, unless the pointer or focus went between the row and its card. */
+  hide: (e?: Leave) => {
+    const peek = useRowPeek.getState().peek;
+    if (peek && staysWithCard(e?.relatedTarget, peek.id)) return;
+    useRowPeek.setState({ peek: null });
+  },
 };
 /** The row's `aria-describedby` while its card shows. */
 export const useRowDescribedBy = (id: string) => useRowPeek((s) => (s.peek?.id === id ? `route-${id}` : undefined));
@@ -91,7 +152,7 @@ export const useRowDescribedBy = (id: string) => useRowPeek((s) => (s.peek?.id =
 export function RowCardHost() {
   const peek = useRowPeek((s) => s.peek);
   const shown = peek !== null;
-  useEffect(() => rowCard.hide, []);
+  useEffect(() => () => rowCard.hide(), []);
   useEffect(() => {
     if (!shown) return;
     const onEsc = (e: KeyboardEvent) => {
@@ -100,7 +161,18 @@ export function RowCardHost() {
     document.addEventListener("keydown", onEsc);
     return () => document.removeEventListener("keydown", onEsc);
   }, [shown]);
-  return peek && <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} />;
+  return (
+    peek && (
+      <RouteCard
+        id={`route-${peek.id}`}
+        tabId={peek.id}
+        top={peek.top}
+        left={peek.left}
+        side="beside"
+        onLeave={rowCard.hide}
+      />
+    )
+  );
 }
 
 /** Task 21: what is running and how far along, or how the last command finished. */

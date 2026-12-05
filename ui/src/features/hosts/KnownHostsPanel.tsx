@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { commands, type KnownHostSummary } from "../../bindings";
-import { errText } from "../../state/hosts";
+import { errText, useHosts, useInView } from "../../state/hosts";
+import { knownHostEditItem } from "../../app/editTargets";
 import { Confirm } from "./common";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
@@ -11,6 +12,9 @@ export function KnownHostsPanel() {
   const [del, setDel] = useState<KnownHostSummary | null>(null);
   // A row's Delete button as its context menu (A-09); Shift+F10 from the button opens it.
   const menu = useItemMenu();
+  // The one host in view that a key belongs to: its row's "Edit host <name>…" (owner, 2026-12-05).
+  const inView = useInView();
+  useHosts((s) => s.hosts);
   const load = useCallback(
     () =>
       commands.listKnownHosts().then(
@@ -65,7 +69,16 @@ export function KnownHostsPanel() {
                 <ItemMenu
                   m={menu}
                   id={k.id}
-                  items={[{ id: "delete", label: "Delete…", danger: true, onClick: () => setDel(k) }]}
+                  items={[
+                    ...(menu.openFor === k.id ? knownHostEditItem(k.host, k.port, inView) : []),
+                    {
+                      id: "delete",
+                      label: "Delete…",
+                      danger: true,
+                      sep: menu.openFor === k.id,
+                      onClick: () => setDel(k),
+                    },
+                  ]}
                   menuLabel={`Actions for ${addr(k)}`}
                 />
               </td>

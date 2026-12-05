@@ -72,6 +72,15 @@ const OUT = [
     text: "You added host ARIA-Utility-ATL2",
     detail: "198.51.100.31, in ARIA / DigitalOcean",
     time: today(9, 40),
+    // owner-sc-edit: the host it added still exists, so the row's menu edits it (owner, 2026-12-05).
+    ...(SCENE === "owner-sc-edit"
+      ? {
+          edits: [
+            { kind: "host" as const, id: "h-aria-atl2", label: "ARIA-Utility-ATL2" },
+            { kind: "folder" as const, folder: ["ARIA", "DigitalOcean"] },
+          ],
+        }
+      : {}),
   },
   {
     id: "c".repeat(40),

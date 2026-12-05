@@ -7,6 +7,7 @@ import { StartupAsk } from "../snippets/StartupAsk";
 import { closePane, edgeAt, focusPane, focusedOf, movePane, paneMoves, type Edge } from "./panes";
 import { Icon } from "../../app/icons";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
+import { sessionEditItems } from "../../app/editTargets";
 
 /** Drag payload: the dragged pane's session id. */
 export const PANE_MIME = "application/x-hopkeel-pane";
@@ -82,8 +83,12 @@ export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Pro
 
 function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: string; title: string }) {
   const menu = useItemMenu();
-  // Read while the menu is open (opening re-renders); a split pane always has a neighbour.
-  const items = menu.openFor !== null ? paneMoves(tabId, sessionId) : [];
+  // Read while the menu is open (opening re-renders); a split pane always has a neighbour. A saved host's pane edits
+  // its host, identity and folder first (owner, 2026-12-05).
+  const hostId = useSessions((s) => s.sessions[sessionId]?.hostId ?? null);
+  const edits = menu.openFor !== null ? sessionEditItems(hostId) : [];
+  const moves = menu.openFor !== null ? paneMoves(tabId, sessionId) : [];
+  const items = [...edits, ...moves.map((m, i) => (i === 0 && edits.length ? { ...m, sep: true } : m))];
   return (
     // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the header's right-click is a pointer shortcut for its ⋯ menu; Shift+F10 on its buttons opens it
     <div className="pane-head" onContextMenu={menu.onContextMenu()} onKeyDown={(e) => void menu.onKey("", e)}>

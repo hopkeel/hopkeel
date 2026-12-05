@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSnippets } from "../../state/snippets";
+import { useUi } from "../../state/ui";
 import "../hosts/hosts.css";
 import { SnippetEditor } from "./SnippetEditor";
 import { Icon } from "../../app/icons";
@@ -13,6 +14,18 @@ export function SnippetsTab() {
   const [asking, setAsking] = useState(false);
   useEffect(() => void refresh(), [refresh]);
   const sel = snippets.find((s) => s.id === selId) ?? null;
+  // "Edit snippet…" from elsewhere (a change in the Sync center, Activity): select it as the request arrives (each
+  // request is a new object), then the request is done.
+  const asked = useUi((s) => (s.itemFocus?.kind === "snippet" ? s.itemFocus : null));
+  const [took, setTook] = useState<typeof asked>(null);
+  if (asked && asked !== took) {
+    setTook(asked);
+    setSelId(asked.id);
+    setAsking(false);
+  }
+  useEffect(() => {
+    if (asked) useUi.setState({ itemFocus: null });
+  }, [asked]);
   const pick = (id: string | null) => {
     setSelId(id);
     setAsking(false);

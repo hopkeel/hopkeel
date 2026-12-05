@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { copyText } from "../../app/clipboard";
+import { identityEditItem } from "../../app/editTargets";
+import { useUi } from "../../state/ui";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
 import {
   createVaultId,
@@ -55,6 +57,8 @@ function keyItems(
       onClick: () => open("rotate"),
     },
     { id: "pass", label: "Change passphrase…", disabled: secretWhy ?? undefined, onClick: () => open("pass") },
+    // One identity signs in with it: its editor is one click away (owner, 2026-12-05).
+    ...identityEditItem(k.used_by.length === 1 ? k.used_by[0] : undefined),
     {
       id: "delete",
       label: "Delete…",
@@ -84,6 +88,16 @@ export function KeysPanel() {
   const [dlg, setDlg] = useState<{ d: KeyDialog; id: string } | null>(null);
   const menu = useItemMenu();
   const sel = keys.find((k) => k.id === selId) ?? null;
+  // "Edit key…" from elsewhere (a credential to rotate, a change): select it, then the request is done.
+  const asked = useUi((s) => (s.itemFocus?.kind === "key" ? s.itemFocus : null));
+  const [took, setTook] = useState<typeof asked>(null);
+  if (asked && asked !== took) {
+    setTook(asked);
+    setSelId(asked.id);
+  }
+  useEffect(() => {
+    if (asked) useUi.setState({ itemFocus: null });
+  }, [asked]);
   const usedBy = (k: KeySummary) =>
     k.used_by.map((id) => identities.find((i) => i.id === id)?.label ?? "unknown identity");
   const opener = (id: string) => (d: KeyDialog) => setDlg({ d, id });

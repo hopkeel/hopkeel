@@ -17,6 +17,9 @@ import {
 } from "./runs";
 import { Icon, IconButton } from "../../app/icons";
 import { StatusCell } from "../../app/StatusCell";
+import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
+import { sessionEditItems } from "../../app/editTargets";
+import { useHosts } from "../../state/hosts";
 import "./run.css";
 
 /** The Run tool tab: each multi-host run, newest first, with every host's status, exit code and output. */
@@ -118,9 +121,21 @@ function HostRow({ h }: { h: HostRun }) {
   // The output's <pre> exists only while its row is open (up to 1 MiB per host).
   const [open, setOpen] = useState(false);
   const state = isFailed(s) || endedBadly(s) ? "failed" : s.type === "Done" ? "ok" : "live";
+  // A host that still exists and may be edited: its row's ⋯ and context menu have Edit host… (owner, 2026-12-05).
+  const menu = useItemMenu();
+  useHosts((x) => x.hosts);
+  useHosts((x) => x.vaults);
+  const items = sessionEditItems(h.hostId).filter((x) => x.id === "edit-host");
+  const has = items.length > 0;
   return (
-    <tr>
-      <td className="run-host">{visible(h.label)}</td>
+    <tr
+      onContextMenu={has ? menu.onContextMenu() : undefined}
+      onKeyDown={has ? (e) => void menu.onKey("", e) : undefined}
+    >
+      <td className="run-host">
+        {visible(h.label)}
+        {has && <ItemMenu m={menu} items={items} label={`Actions for ${visible(h.label)}`} />}
+      </td>
       <td>
         <StatusCell state={state}>{visible(statusText(s))}</StatusCell>
         {h.warning && <div className="warn-text run-note">{visible(h.warning)}</div>}

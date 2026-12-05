@@ -60,3 +60,16 @@ it("a snippet's context menu offers Edit and Delete…, which asks first (A-09)"
   // Behind the dialog, the editor shows the snippet the menu was for.
   expect(document.querySelector("form.editor h2")).toHaveTextContent("Beta");
 });
+
+it("Edit snippet… from elsewhere selects that snippet in its editor", async () => {
+  const { useUi } = await import("../../state/ui");
+  fake.store = [
+    { id: "s1", label: "uptime", body: "uptime" },
+    { id: "s2", label: "disk", body: "df -h" },
+  ];
+  useUi.setState({ itemFocus: { kind: "snippet", id: "s2" } });
+  render(<SnippetsTab />);
+  expect(await screen.findByRole("button", { name: "disk" })).toHaveAttribute("aria-current", "true");
+  expect(screen.getByLabelText("Text")).toHaveValue("df -h");
+  expect(useUi.getState().itemFocus).toBeNull();
+});

@@ -653,3 +653,44 @@ body:has([role="dialog"][data-open]) :is(.tablist, .tov, .new-tab, .bar-actions)
 .item-menu {
   display: contents;
 }
+/* Edit from the route card (owner, 2026-12-05): a pencil after each name, shown on hover or keyboard focus; a bridge
+   across the gap from the tab keeps the card while the pointer crosses into it. */
+.route-card::before {
+  content: "";
+  position: absolute;
+}
+.route-card[data-side="below"]::before {
+  inset: -7px 0 auto;
+  height: 7px;
+}
+.route-card[data-side="beside"]::before {
+  inset: 0 auto 0 -10px;
+  width: 10px;
+}
+.route-status,
+.route-name,
+.route-ident {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.route-ident {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.route-edit {
+  margin: -7px 0;
+  opacity: 0;
+}
+.route-status:hover .route-edit,
+.route-hop:hover .route-edit,
+.route-ident:hover .route-edit,
+.route-edit:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .route-edit {
+    opacity: 1;
+  }
+}

@@ -11,6 +11,7 @@ import { isCollapsed, isHidden, moveBy, moveCard, orderedCards, setCollapsed, se
 import "./builtin";
 import "./rail.css";
 import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
+import { sessionEditItems } from "../../app/editTargets";
 
 const BUILT_IN = "Built into Hopkeel";
 
@@ -37,12 +38,31 @@ const cardItems = (card: RailCard, onMove: (dir: -1 | 1) => void): MenuItem[] =>
     : []),
 ];
 
-function CardMenu({ m, card, onMove }: { m: ItemMenuState; card: RailCard; onMove: (dir: -1 | 1) => void }) {
+/** What a card about host `hostId` edits (owner, 2026-12-05): the Login card its identity, any other card its host. */
+const editItems = (card: RailCard, hostId: string | null): MenuItem[] => {
+  const want = card.id === "core.login" ? "edit-identity" : "edit-host";
+  return sessionEditItems(hostId).filter((x) => x.id === want);
+};
+
+function CardMenu({
+  m,
+  card,
+  hostId,
+  onMove,
+}: {
+  m: ItemMenuState;
+  card: RailCard;
+  hostId: string | null;
+  onMove: (dir: -1 | 1) => void;
+}) {
+  // Read as the menu opens (opening re-renders it).
+  const edits = m.openFor !== null ? editItems(card, hostId) : [];
+  const items = cardItems(card, onMove);
   return (
     // 3px under the ⋯ button, right edge 2px inside it, as on the board.
     <ItemMenu
       m={m}
-      items={cardItems(card, onMove)}
+      items={[...edits, ...items.map((x, i) => (i === 0 && edits.length ? { ...x, sep: true } : x))]}
       label={`Actions for ${card.title} card`}
       variant="card"
       triggerClass="rcard-more"
@@ -165,7 +185,12 @@ function CardView({
           </button>
         </h3>
         {action && <span className="rcard-sum rcard-act">{action}</span>}
-        <CardMenu m={menu} card={card} onMove={(dir) => move(dir, false)} />
+        <CardMenu
+          m={menu}
+          card={card}
+          hostId={ctx.session?.target.local ? null : (ctx.host?.id ?? null)}
+          onMove={(dir) => move(dir, false)}
+        />
       </div>
       {!empty && (
         <div id={`${uid}-b`} className="rcard-body" hidden={collapsed}>

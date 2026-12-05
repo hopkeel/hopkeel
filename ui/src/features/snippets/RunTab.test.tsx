@@ -207,3 +207,21 @@ it("A-08 header: Cancel and Copy all icon-only, Re-run failed text, Run again…
   expect(cell(2, "Connection refused").querySelector("path")).toHaveAttribute("d", "M4 4l8 8M12 4l-8 8");
   expect(cell(3, "Running…").querySelector("svg")).toHaveClass("status-spin");
 });
+
+it("a run's host row edits that host while it exists (its ⋯ and its context menu)", async () => {
+  const { useUi } = await import("../../state/ui");
+  const { host: saved } = await import("../../extensions/testManifest");
+  useHosts.setState({
+    hosts: [saved({ id: "a", label: "host-a" })],
+    vaults: [{ id: "v", role: "owner", read_only: false } as never], // why: only id, role and read_only are read
+  });
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
+  useRuns.setState({
+    runs: [{ key: 1, runId: "r", command: "uptime", error: null, hosts: [host("a", done(0)), host("gone", done(0))] }],
+  });
+  render(<RunTab />);
+  await userEvent.click(screen.getByRole("button", { name: "Actions for host-a" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "a", folder: [] });
+  expect(screen.queryByRole("button", { name: "Actions for host-gone" })).toBeNull();
+});

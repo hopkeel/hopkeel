@@ -3,6 +3,7 @@ import { commands, type ActivityDto, type ActivityGroupDto, type VaultSummaryDto
 import { copyText } from "../../../app/clipboard";
 import { Icon } from "../../../app/icons";
 import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../../app/ItemMenu";
+import { refItems } from "../../../app/editTargets";
 import { errText } from "../../../state/hosts";
 import { showInHosts } from "../../hosts/reveal";
 import { runSyncNow, useSync } from "../sync";
@@ -15,11 +16,13 @@ import "./activity.css";
 
 const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 
-/** The ⋯ and right-click menu, in card order (M3-R17): View diff, Show hosts in Hosts, Copy commit id. */
+/** The ⋯ and right-click menu, in card order (M3-R17): View diff, Edit <thing>… for what it touched that still exists
+ * (owner, 2026-12-05), Show hosts in Hosts, Copy commit id. */
 function menuOf(vaultId: string, g: ActivityGroupDto, view: () => void, said: (s: string) => void): MenuItem[] {
   const folder = g.folder;
   return [
     { id: "view", label: "View diff", onClick: view },
+    ...refItems(g.edits, vaultId),
     ...(folder ? [{ id: "hosts", label: "Show hosts in Hosts", onClick: () => showInHosts(vaultId, folder) }] : []),
     {
       id: "copy",

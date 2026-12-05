@@ -41,3 +41,28 @@ it("a known host's context menu offers Delete…, from a right-click or Shift+F1
   await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
   expect(await screen.findByRole("button", { name: "Forget key" })).toBeInTheDocument();
 });
+
+it("a saved host key's menu edits the one host it belongs to", async () => {
+  const { useHosts } = await import("../../state/hosts");
+  const { useUi } = await import("../../state/ui");
+  const { host } = await import("../../extensions/testManifest");
+  useHosts.setState({
+    hosts: [host({ id: "h1", label: "db", hostname: "db.example.com", port: 22 })],
+    vaults: [{ id: "v", role: "owner", read_only: false } as never], // why: only id, role and read_only are read
+    navVault: null,
+  });
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
+  rows.splice(
+    0,
+    rows.length,
+    { id: "a", host: "db.example.com", port: 22, key_type: "ssh-ed25519", fingerprint: "x" },
+    { id: "b", host: "other.example.com", port: 2222, key_type: "ssh-ed25519", fingerprint: "y" },
+  );
+  render(<KnownHostsPanel />);
+  fireEvent.contextMenu(await screen.findByRole("row", { name: "db.example.com" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host db…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+  fireEvent.contextMenu(screen.getByRole("row", { name: "other.example.com:2222" }));
+  const menu = await screen.findByRole("menu");
+  expect(within(menu).queryByRole("menuitem", { name: /^Edit host/ })).toBeNull();
+});

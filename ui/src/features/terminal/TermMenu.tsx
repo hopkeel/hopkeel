@@ -1,3 +1,4 @@
+import { sessionEditItems } from "../../app/editTargets";
 import type { MenuItem } from "../../app/ItemMenu";
 import { IS_MAC } from "../../app/platform";
 import { keyOf } from "../../app/shortcuts";
@@ -12,7 +13,8 @@ const FIND_KEY = { kbd: keyOf("Find in terminal"), keys: IS_MAC ? "Meta+F" : "Co
 
 /**
  * A terminal's text menu (P97, A-09): clipboard first (Copy, Paste, Paste selection, Select all), then Clear and
- * Find…, then the tab's Split right / Split down / Broadcast…, then the pane's Move items. Built when the menu opens,
+ * Find…, then Edit host… (a saved host's, owner 2026-12-05), then the tab's Split right / Split down / Broadcast…, then
+ * the pane's Move items. Built when the menu opens,
  * so Copy's state and the moves are current.
  */
 export function termMenuItems(sessionId: string, tab: string | null): MenuItem[] {
@@ -24,6 +26,9 @@ export function termMenuItems(sessionId: string, tab: string | null): MenuItem[]
   const split = !!tab && usePanes.getState().trees[tab]?.kind === "split";
   const moves = tab ? paneMoves(tab, sessionId) : [];
   const full = tab ? splitRefusal(tab) : null;
+  const editHost = sessionEditItems(useSessions.getState().sessions[sessionId]?.hostId).filter(
+    (x) => x.id === "edit-host",
+  );
   return [
     { id: "copy", label: "Copy", onClick: a.copy, ...COPY_KEY, ...(sel ? {} : { disabled: "Select text first." }) },
     ...(up ? [{ id: "paste", label: "Paste", onClick: a.paste, ...PASTE_KEY }] : []),
@@ -31,6 +36,7 @@ export function termMenuItems(sessionId: string, tab: string | null): MenuItem[]
     { id: "all", label: "Select all", onClick: a.selectAll },
     { id: "clear", label: "Clear", onClick: a.clear, sep: true },
     { id: "find", label: "Find…", onClick: a.find, ...FIND_KEY },
+    ...editHost.map((x) => ({ ...x, sep: true })),
     ...(tab
       ? [
           {

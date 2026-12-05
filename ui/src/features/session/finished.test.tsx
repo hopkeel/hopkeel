@@ -160,15 +160,15 @@ it("hover_card_shows_running_and_progress", () => {
   at(12 * 60_000);
   act(() => sessionOutput(b));
   fireEvent.focus(tab(/bravo/));
-  const card = screen.getByRole("tooltip");
+  const card = screen.getByRole("group", { name: "Route" });
   expect(card).toHaveTextContent("Running ./sync-checkpoints.sh");
   expect(card).toHaveTextContent("12 min so far, 42% done");
   act(() => osc9(b, "4;0"));
-  expect(screen.getByRole("tooltip")).toHaveTextContent("No progress reported");
+  expect(screen.getByRole("group", { name: "Route" })).toHaveTextContent("No progress reported");
   // Without command text: "a command".
   act(() => onOsc133(b, "D;0"));
   act(() => onOsc133(b, "C"));
-  expect(screen.getByRole("tooltip")).toHaveTextContent("Running a command");
+  expect(screen.getByRole("group", { name: "Route" })).toHaveTextContent("Running a command");
 });
 
 it("finished_card_shows_exit", () => {
@@ -178,12 +178,12 @@ it("finished_card_shows_exit", () => {
   act(() => onOsc133(b, "D;2"));
   at(20_000 + 5 * 60_000);
   fireEvent.focus(tab(/bravo/));
-  expect(screen.getByRole("tooltip")).toHaveTextContent("Finished 5 min ago, exit 2");
+  expect(screen.getByRole("group", { name: "Route" })).toHaveTextContent("Finished 5 min ago, exit 2");
   // An unknown exit is left out.
   act(() => onOsc133(b, "C"));
   at(20_000 + 6 * 60_000);
   act(() => onOsc133(b, "A"));
-  expect(screen.getByRole("tooltip")).toHaveTextContent(/Finished just now$/);
+  expect(screen.getByRole("group", { name: "Route" })).toHaveTextContent(/Finished just now$/);
 });
 
 it("finished_notice_show_jumps_to_the_tab", () => {
@@ -351,18 +351,18 @@ it("left bar: hovering or focusing a row opens the same card; the collapsed bar 
   at(18 * 60_000);
   act(() => sessionOutput(b));
   fireEvent.focus(tab(/bravo/));
-  const card = screen.getByRole("tooltip");
+  const card = screen.getByRole("group", { name: "Route" });
   expect(card).toHaveTextContent("Running train.sh");
   expect(card).toHaveTextContent("18 min so far");
   expect(tab(/bravo/)).toHaveAttribute("aria-describedby", card.id);
   fireEvent.blur(tab(/bravo/));
-  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
   fireEvent.mouseEnter(tab(/bravo/));
-  expect(screen.getByRole("tooltip")).toHaveTextContent("No progress reported");
+  expect(screen.getByRole("group", { name: "Route" })).toHaveTextContent("No progress reported");
   fireEvent.mouseLeave(tab(/bravo/));
   act(() => setSetting({ barCollapsed: true }));
   fireEvent.focus(tab(/bravo/));
-  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
   expect(tab(/bravo/)).toHaveAttribute("title", expect.stringMatching(/running 18 min/));
   setSetting({ barCollapsed: false });
 });
@@ -377,7 +377,7 @@ it("error and paused progress read differently from normal progress, on the tab,
   expect(tab(/bravo/)).toHaveTextContent("42% paused");
   expect(tab(/bravo/).closest(".tab-wrap")).toHaveAttribute("data-prog", "paused");
   fireEvent.focus(tab(/bravo/));
-  expect(screen.getByRole("tooltip")).toHaveTextContent("so far, paused at 42%");
+  expect(screen.getByRole("group", { name: "Route" })).toHaveTextContent("so far, paused at 42%");
   act(() => setSetting({ tabMode: "left" }));
   expect(tab(/bravo/)).toHaveTextContent("paused at 42%");
 });
@@ -531,7 +531,7 @@ it("the left row's card stays inside the window: near the bottom it opens upward
   });
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(120);
   fireEvent.focus(row);
-  const card = screen.getByRole("tooltip");
+  const card = screen.getByRole("group", { name: "Route" });
   expect(parseInt(card.style.top, 10)).toBeLessThanOrEqual(window.innerHeight - 120 - 8);
   height.mockRestore();
 });

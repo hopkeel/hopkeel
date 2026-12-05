@@ -101,3 +101,28 @@ it("a tunnel row's context menu offers its button's verb, from a right-click or 
   await userEvent.click(await screen.findByRole("menuitem", { name: "Start" }));
   expect(commands.startTunnel).toHaveBeenCalled();
 });
+
+it("a tunnel row's menu edits the tunnel (its host's or folder's Tunnels) and its host", async () => {
+  const { useHosts } = await import("../../state/hosts");
+  const { useUi } = await import("../../state/ui");
+  const { host } = await import("../../extensions/testManifest");
+  useHosts.setState({
+    hosts: [host({ id: "h1", label: "db-1" })],
+    // why: only id and read_only matter to the edit items
+    vaults: [{ id: "v", role: "owner", read_only: false } as never],
+  });
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
+  rows.current = [row({ id: "a", label: "pg" }), row({ id: "f", label: "web", folder: ["prod"] })];
+  render(<TunnelsTab />);
+  const table = await screen.findByRole("table");
+  const [, pg, web] = within(table).getAllByRole("row");
+  fireEvent.contextMenu(pg as HTMLElement);
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit tunnel…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [], section: "tunnels" });
+  fireEvent.contextMenu(pg as HTMLElement);
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+  fireEvent.contextMenu(web as HTMLElement);
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit tunnel…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "folder", folder: ["prod"] });
+});

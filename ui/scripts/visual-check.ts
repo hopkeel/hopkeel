@@ -324,7 +324,11 @@ const SCENES: [string, number, number, string?][] = [
     "owner-sc-many",
     "owner-sc-problem",
     "owner-sc-header",
+    "owner-sc-edit",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  // Edit everywhere (owner, 2026-12-05): the tab menu's edit group on top and in the left bar; the route card with
+  // its first pencil focused from the keyboard (ArrowDown from the tab).
+  ...["edit-tab-menu", "edit-tab-menu-left", "edit-route"].map((s): [string, number, number] => [s, 1400, 820]),
   ["owner-sc-accept", 1400, 820, "pointer:.sc-row:nth-child(3) .sc-go"],
   ["owner-sc-many-narrow", 900, 700],
   // Owner R3 (OwnerCopyMove): A the folder menu, B the picker, C the confirm, D1 the result line, D2 Ready to send in

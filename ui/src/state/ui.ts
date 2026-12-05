@@ -35,6 +35,9 @@ type Store = {
   editorGone: string | null;
   /** Why a clean editor is reloading in place (the reload branch of `markEditorGone`); null when it is not. */
   editorReloading: string | null;
+  /** A key or snippet asked for from elsewhere ("Edit key…", "Edit snippet…"): the Keychain or Snippets tab shows
+   * and selects it, then clears this. */
+  itemFocus: { kind: "key" | "snippet"; id: string } | null;
   /** The open identity editor's key as it loaded (null: none), to spot a rotation under it. */
   editorKey: string | null;
   /** The control that asked for the open editor; focus goes back to it on close. */
@@ -92,6 +95,7 @@ export const useUi = create<Store>(() => ({
   discardAsk: null,
   editorGone: null,
   editorReloading: null,
+  itemFocus: null,
   editorKey: null,
   editorInvoker: null,
   flyoverWidth: 480,
@@ -193,6 +197,11 @@ export const toggleRail = () => {
   } catch {
     /* not persisted */
   }
+};
+/** Shows key or snippet `id` in its own tab, selected (keys and snippets are edited there, not in the flyover). */
+export const showItem = (kind: "key" | "snippet", id: string) => {
+  useUi.setState({ itemFocus: { kind, id } });
+  useUi.getState().openTool(kind === "key" ? "tool:keychain" : "tool:snippets");
 };
 export const setCardsOpen = (cardsOpen: string | null) => useUi.setState({ cardsOpen });
 /** Opens Settings at Extensions (the rail's Extensions… and Extension settings…). */
