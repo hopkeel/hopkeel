@@ -344,9 +344,10 @@ describe("a remote desktop tab", () => {
     expect(JSON.stringify(useSessions.getState().sessions[id])).not.toMatch(/token/i);
   });
 
-  // M3: no display update for a size the desktop already has. N3: a change of pixel ratio reconnects, because only
-  // the handshake carries the dpi (a size sent mid-session has none).
-  it("skips sizes already sent, and reconnects with the new dpi when the pixel ratio changes", () => {
+  // M3: no display update for a size the desktop already has. N3 (lead): a change of pixel ratio never drops the live
+  // session; it sends the new device-pixel size, and the new dpi (which only a handshake carries) waits for the next
+  // connect.
+  it("skips sizes already sent, and follows a change of pixel ratio without reconnecting", () => {
     vi.useFakeTimers();
     const listeners: (() => void)[] = [];
     vi.stubGlobal("matchMedia", (q: string) => ({
@@ -358,7 +359,7 @@ describe("a remote desktop tab", () => {
     const dpr = window.devicePixelRatio;
     const resizes = () => last().calls.filter((c) => c.startsWith("resize"));
     try {
-      openTab();
+      const id = openTab();
       act(() => last().opts.onState("up"));
       act(() => vi.advanceTimersByTime(1000));
       expect(resizes()).toEqual([]); // the size it opened with
@@ -368,12 +369,14 @@ describe("a remote desktop tab", () => {
       expect(resizes()).toEqual([]);
       Object.defineProperty(window, "devicePixelRatio", { value: 2, configurable: true });
       act(() => listeners.forEach((f) => f()));
-      const first = last();
       act(() => vi.advanceTimersByTime(1000));
-      expect(first.calls.filter((c) => c.startsWith("resize"))).toEqual([]);
+      expect(resizes()).toEqual(["resize 2000x1200"]);
+      expect(engines).toHaveLength(1);
+      expect(screen.queryByText(/Reconnecting/)).toBeNull();
+      // The next connect opens with the new dpi.
+      act(() => useSessions.getState().reconnect(id));
       expect(engines).toHaveLength(2);
       expect(last().opts.size()).toEqual({ width: 2000, height: 1200, dpi: 192 });
-      expect(screen.getByRole("status")).toHaveTextContent("Reconnecting to Office RDP…");
     } finally {
       Object.defineProperty(window, "devicePixelRatio", { value: dpr, configurable: true });
       vi.unstubAllGlobals();

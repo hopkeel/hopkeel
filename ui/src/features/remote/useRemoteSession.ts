@@ -88,8 +88,7 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
   const engine = useRef<Remote | null>(null);
   const boxNow = useRef(box);
   const dpr = useDpr();
-  /** The size the desktop has now, in device pixels: what it opened with, then each size sent; and the dpi it
-   * opened with, which only a new handshake can change. */
+  /** The size the desktop has now, in device pixels: what it opened with, then each size sent. */
   const sent = useRef<DisplaySize | null>(null);
   // Read once per attempt: a renamed tab must not reopen its session.
   const titleNow = useRef(title);
@@ -240,15 +239,9 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
     if (!up || protocol === "vnc") return;
     const d = deviceSize(box.w, box.h, dpr);
     const had = sent.current;
-    // A new pixel ratio (the window moved to another screen) needs a new dpi, which only the handshake carries: a
-    // size alone would leave the desktop's text half or twice as big. Reconnect, as the automatic try shows it.
-    if (had && had.dpi !== d.dpi) {
-      const t = setTimeout(() => {
-        setReconnecting(id, true);
-        useSessions.getState().reconnect(id);
-      }, RESIZE_MS);
-      return () => clearTimeout(t);
-    }
+    // A new pixel ratio (the window moved to another screen) sends the new device-pixel size and the display rescales
+    // here; the new dpi, which only a handshake carries, waits for the next connect. A live session is never dropped
+    // for it (lead, N3).
     // A size the desktop already has is not sent again (each display update can make it flash).
     if (had?.width === d.width && had.height === d.height) return;
     const t = setTimeout(() => {
@@ -256,7 +249,7 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
       sent.current = d;
     }, RESIZE_MS);
     return () => clearTimeout(t);
-  }, [box.w, box.h, visible, up, protocol, dpr, id]);
+  }, [box.w, box.h, visible, up, protocol, dpr]);
 
   return { engine, note, setNote };
 }
