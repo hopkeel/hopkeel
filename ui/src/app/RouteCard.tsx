@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, type FocusEvent, type MouseEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, type FocusEvent, type MouseEvent, type RefObject } from "react";
 import { create } from "zustand";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
@@ -53,47 +53,79 @@ export function RouteCard({
   const os = s.target.local ? localOs : (s.os ?? cached);
   const leave = (e: MouseEvent | FocusEvent) => onLeave?.(e);
   return (
-    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- pointer and focus leaving the card hide it, and Esc in it returns to its tab; its pencils are buttons
-    <div
-      ref={ref}
-      role="group"
-      aria-label="Route"
-      id={id}
-      className="route-card"
-      data-side={side}
-      style={{ top, left }}
-      data-tauri-drag-region="false"
-      onMouseLeave={leave}
-      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && leave(e)}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
-        // Back to the tab; the strip's own Esc then hides the card.
-        document.getElementById(`tab-${tabId}`)?.focus();
-      }}
-    >
-      <span className="route-status">
-        {routeLine(s, hops)}
-        {route.length === 0 && <HostPen hostId={s.hostId} />}
-      </span>
-      {os && <span className="route-os">{osName(os)}</span>}
-      {program && !running && <span className="route-run">Running: {program}</span>}
-      {route.length > 0 && (
-        <span className="route-line" aria-hidden="true">
-          {route.map((p, i) => (
-            <Fragment key={p.hop_index}>
-              {i > 0 && <i className="route-seg" data-state={hopStatus(p)} />}
-              <i className="node" data-state={hopStatus(p)} />
-            </Fragment>
-          ))}
+    <>
+      {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- pointer and focus leaving the card hide it, and Esc in it returns to its tab; its pencils are buttons */}
+      <div
+        ref={ref}
+        role="group"
+        aria-label="Route"
+        id={id}
+        className="route-card"
+        data-side={side}
+        style={{ top, left }}
+        data-tauri-drag-region="false"
+        onMouseLeave={leave}
+        onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && leave(e)}
+        onKeyDown={(e) => {
+          if (e.key !== "Escape") return;
+          // Back to the tab; the strip's own Esc then hides the card.
+          document.getElementById(`tab-${tabId}`)?.focus();
+        }}
+      >
+        <span className="route-status">
+          {routeLine(s, hops)}
+          {route.length === 0 && <HostPen hostId={s.hostId} />}
         </span>
-      )}
-      {route.map((p) => (
-        <HopRow key={p.hop_index} p={p} hostId={s.hostId} />
-      ))}
-      <IdentityLine hostId={s.hostId} />
-      <TaskLines sessionId={sessionId} />
-    </div>
+        {os && <span className="route-os">{osName(os)}</span>}
+        {program && !running && <span className="route-run">Running: {program}</span>}
+        {route.length > 0 && (
+          <span className="route-line" aria-hidden="true">
+            {route.map((p, i) => (
+              <Fragment key={p.hop_index}>
+                {i > 0 && <i className="route-seg" data-state={hopStatus(p)} />}
+                <i className="node" data-state={hopStatus(p)} />
+              </Fragment>
+            ))}
+          </span>
+        )}
+        {route.map((p) => (
+          <HopRow key={p.hop_index} p={p} hostId={s.hostId} />
+        ))}
+        <IdentityLine hostId={s.hostId} />
+        <TaskLines sessionId={sessionId} />
+      </div>
+      <CardText id={`${id}-text`} card={ref} />
+    </>
   );
+}
+
+/** The card's words without its pencils' names (review M6): `hidden`, it is what the tab's `aria-describedby`
+ * points at, since a description read from the card itself would list "Edit bastion…". Beside the card, not in it,
+ * so the card's own text stays its own; kept in step with it by a MutationObserver (the task line's clock updates without the card re-rendering). */
+function CardText({ id, card: cardRef }: { id: string; card: RefObject<HTMLDivElement | null> }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const self = ref.current;
+    const card = cardRef.current;
+    if (!self || !card) return;
+    const copy = () => {
+      const words: string[] = [];
+      const walk = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const at = n.parentElement;
+        if (!at || at.closest("button, [aria-hidden=true]")) continue;
+        const t = n.textContent?.trim();
+        if (t) words.push(t);
+      }
+      const text = words.join(" ");
+      if (self.textContent !== text) self.textContent = text;
+    };
+    copy();
+    const watch = new MutationObserver(copy);
+    watch.observe(card, { subtree: true, childList: true, characterData: true });
+    return () => watch.disconnect();
+  }, [cardRef]);
+  return <span ref={ref} id={id} hidden />;
 }
 
 /** One hop of the route: its node, name (with its pencil while that host may be edited here) and state. */
@@ -130,7 +162,8 @@ export const rowCard = {
   },
 };
 /** The row's `aria-describedby` while its card shows. */
-export const useRowDescribedBy = (id: string) => useRowPeek((s) => (s.peek?.id === id ? `route-${id}` : undefined));
+export const useRowDescribedBy = (id: string) =>
+  useRowPeek((s) => (s.peek?.id === id ? `route-${id}-text` : undefined));
 /** Where the card renders; Esc hides it wherever focus is (WCAG 1.4.13). Unmounted (the bar collapsed), it hides. */
 export function RowCardHost() {
   const peek = useRowPeek((s) => s.peek);

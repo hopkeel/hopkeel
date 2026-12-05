@@ -10,26 +10,16 @@ use crate::vault::paths::{FOLDER_SETTINGS_FILE, HOSTS_DIR};
 /// An editable thing a vault file holds now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditRef {
-    Host {
-        id: EntityId,
-        label: String,
-    },
+    /// A saved host (`hosts/<folder>/<slug>.toml`), named by its label.
+    Host { id: EntityId, label: String },
     /// A folder's own settings (`hosts/<folder>/_folder.toml`); never the top level's.
-    Folder {
-        path: FolderPath,
-    },
-    Identity {
-        id: EntityId,
-        label: String,
-    },
-    Key {
-        id: EntityId,
-        label: String,
-    },
-    Snippet {
-        id: EntityId,
-        label: String,
-    },
+    Folder { path: FolderPath },
+    /// An identity (`identities/`), named by its label.
+    Identity { id: EntityId, label: String },
+    /// A key (`keys/`), named by its label; it is edited in the Keychain, not a flyover.
+    Key { id: EntityId, label: String },
+    /// A snippet (`snippets/`), named by its label; it is edited in the Snippets tab.
+    Snippet { id: EntityId, label: String },
     /// A tunnel is edited in its owner's settings, at Tunnels: a host's, else a folder's.
     Tunnel {
         id: EntityId,

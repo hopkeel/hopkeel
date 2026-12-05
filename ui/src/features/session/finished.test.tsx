@@ -354,7 +354,7 @@ it("left bar: hovering or focusing a row opens the same card; the collapsed bar 
   const card = screen.getByRole("group", { name: "Route" });
   expect(card).toHaveTextContent("Running train.sh");
   expect(card).toHaveTextContent("18 min so far");
-  expect(tab(/bravo/)).toHaveAttribute("aria-describedby", card.id);
+  expect(tab(/bravo/)).toHaveAttribute("aria-describedby", `${card.id}-text`);
   fireEvent.blur(tab(/bravo/));
   expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
   fireEvent.mouseEnter(tab(/bravo/));

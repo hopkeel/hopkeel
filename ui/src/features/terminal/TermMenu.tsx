@@ -17,7 +17,12 @@ const FIND_KEY = { kbd: keyOf("Find in terminal"), keys: IS_MAC ? "Meta+F" : "Co
  * the pane's Move items. Built when the menu opens,
  * so Copy's state and the moves are current.
  */
-export function termMenuItems(sessionId: string, tab: string | null): MenuItem[] {
+export function termMenuItems(
+  sessionId: string,
+  tab: string | null,
+  /** The terminal's input, where focus goes back after an editor opened from here (review M3). */
+  input?: () => HTMLElement | null | undefined,
+): MenuItem[] {
   const a = termActions(sessionId);
   if (!a) return [];
   const sel = a.hasSelection();
@@ -26,7 +31,7 @@ export function termMenuItems(sessionId: string, tab: string | null): MenuItem[]
   const split = !!tab && usePanes.getState().trees[tab]?.kind === "split";
   const moves = tab ? paneMoves(tab, sessionId) : [];
   const full = tab ? splitRefusal(tab) : null;
-  const editHost = sessionEditItems(useSessions.getState().sessions[sessionId]?.hostId).filter(
+  const editHost = sessionEditItems(useSessions.getState().sessions[sessionId]?.hostId, input).filter(
     (x) => x.id === "edit-host",
   );
   return [

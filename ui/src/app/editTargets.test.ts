@@ -104,7 +104,7 @@ describe("refItems", () => {
     expect(items.map((i) => i.label)).toEqual([
       "Edit host prod-db…",
       "Edit identity ops…",
-      "Edit folder settings of prod…",
+      "Edit folder settings… (prod)",
       "Edit snippet uptime…",
       "Edit key deploy…",
       "Edit tunnel pg…",
@@ -115,6 +115,10 @@ describe("refItems", () => {
     expect(useUi.getState().itemFocus).toEqual({ kind: "snippet", id: "s1" });
     items[4]?.onClick();
     expect(useUi.getState().itemFocus).toEqual({ kind: "key", id: "k1" });
+  });
+
+  it("a tunnel at the top level opens no folder settings (review M10)", () => {
+    expect(refItems([{ kind: "tunnel", id: "t", label: "pg", host: null, folder: [] }], "v")).toEqual([]);
   });
 
   it("offers nothing in a read-only vault, and no key outside the vault in view", () => {

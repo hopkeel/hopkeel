@@ -3,7 +3,7 @@ import { commands, type ActivityDto, type ActivityGroupDto, type VaultSummaryDto
 import { copyText } from "../../../app/clipboard";
 import { Icon } from "../../../app/icons";
 import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../../app/ItemMenu";
-import { refItems } from "../../../app/editTargets";
+import { refItems, useEditScope } from "../../../app/editTargets";
 import { errText } from "../../../state/hosts";
 import { showInHosts } from "../../hosts/reveal";
 import { runSyncNow, useSync } from "../sync";
@@ -52,6 +52,8 @@ function Group({
   said: (s: string) => void;
 }>) {
   const stamp = `${g.short} · ${when(g.time)}`;
+  // Its Edit items follow vault, host and identity changes while the page is open (review M5).
+  useEditScope();
   return (
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the right-click is a pointer shortcut for the card's ⋯ menu, which Shift+F10 on the card's buttons opens
     <article

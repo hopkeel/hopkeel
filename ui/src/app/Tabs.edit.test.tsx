@@ -204,3 +204,25 @@ it("a tab in +N opens its tab menu from that menu's row (right-click or Shift+F1
     if (client) Object.defineProperty(Element.prototype, "clientWidth", client);
   }
 });
+
+it("Edit host… that opens nothing (that editor is already open) gives focus back to the tab (review M1)", async () => {
+  useUi.setState({ editor: { kind: "host", id: "h1", folder: [] } });
+  render(<Shell />);
+  const tab = screen.getByRole("tab", { name: /prod-db/ });
+  tab.focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  const item = await screen.findByRole("menuitem", { name: "Edit host…" });
+  item.focus();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await vi.waitFor(() => expect(tab).toHaveFocus());
+});
+
+it("an edit from a background tab's menu gives focus back to that tab when the editor closes (review M3)", async () => {
+  setActive(local);
+  render(<Shell />);
+  const tab = screen.getByRole("tab", { name: /prod-db/ });
+  fireEvent.contextMenu(tab);
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
+  expect(useUi.getState().editorInvoker).toBe(tab);
+});

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { commands, type OutgoingDto, type VaultSummaryDto } from "../../../bindings";
 import { ItemMenu, useItemMenu } from "../../../app/ItemMenu";
-import { refItems } from "../../../app/editTargets";
+import { refItems, useEditScope } from "../../../app/editTargets";
 import { errText, useHosts } from "../../../state/hosts";
 import { Confirm } from "../../hosts/common";
 import { useNow } from "../sync";
@@ -38,7 +38,7 @@ function Row({
   const diff = useInlineDiff(vaultId, o.id, DIFF_LABELS);
   // What it touched that still exists here: the row's ⋯ and context menu (owner, 2026-12-05).
   const menu = useItemMenu();
-  useHosts((s) => s.hosts);
+  useEditScope();
   const edits = refItems(o.edits, vaultId);
   const at = stamp(o.time, now);
   const detail = [o.detail, at].filter(Boolean).join(" · ");

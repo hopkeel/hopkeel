@@ -18,8 +18,7 @@ import {
 import { Icon, IconButton } from "../../app/icons";
 import { StatusCell } from "../../app/StatusCell";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
-import { sessionEditItems } from "../../app/editTargets";
-import { useHosts } from "../../state/hosts";
+import { sessionEditItems, useEditScope } from "../../app/editTargets";
 import "./run.css";
 
 /** The Run tool tab: each multi-host run, newest first, with every host's status, exit code and output. */
@@ -123,8 +122,7 @@ function HostRow({ h }: { h: HostRun }) {
   const state = isFailed(s) || endedBadly(s) ? "failed" : s.type === "Done" ? "ok" : "live";
   // A host that still exists and may be edited: its row's ⋯ and context menu have Edit host… (owner, 2026-12-05).
   const menu = useItemMenu();
-  useHosts((x) => x.hosts);
-  useHosts((x) => x.vaults);
+  useEditScope();
   const items = sessionEditItems(h.hostId).filter((x) => x.id === "edit-host");
   const has = items.length > 0;
   return (

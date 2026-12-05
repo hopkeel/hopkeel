@@ -139,3 +139,39 @@ it("a host in a read-only vault shows no pencils; a jump host that is gone has n
   expect(within(card()).queryByRole("button", { name: "Edit bastion…" })).toBeNull();
   expect(within(card()).getByRole("button", { name: "Edit db-host…" })).toBeInTheDocument();
 });
+
+it("after the route changes under the session, a jump host's row never takes the destination's pencil (review M2)", async () => {
+  // db-host's jump is removed in its editor; the live session still shows bastion, then db-host.
+  useHosts.setState((h) => ({
+    hosts: h.hosts.map((x) => (x.id === "db" ? { ...x, chain_ids: [], chain_labels: [] } : x)),
+  }));
+  render(<Shell />);
+  await userEvent.hover(screen.getByRole("tab", { name: /db-host/ }));
+  expect(within(card()).queryByRole("button", { name: "Edit db-host…" })).toBeNull();
+});
+
+it("ArrowDown on a tab whose card has no pencil leaves a dismissed card dismissed (review M4)", async () => {
+  const local = useSessions.getState().open({ local: true }, "This device");
+  useSessions.getState().markUp(local, "b3");
+  render(<Shell />);
+  const tab = screen.getByRole("tab", { name: /This device/ });
+  await userEvent.click(tab);
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
+  expect(tab).toHaveFocus();
+});
+
+it("the tab's description is the card's text only, not its pencils' names (review M6)", async () => {
+  render(<Shell />);
+  const tab = screen.getByRole("tab", { name: /db-host/ });
+  await userEvent.hover(tab);
+  expect(within(card()).getByRole("button", { name: "Edit bastion…" })).toBeInTheDocument();
+  expect(tab).toHaveAccessibleDescription(/Signs in as ops/);
+  expect(tab).not.toHaveAccessibleDescription(/Edit/);
+  // What it points at holds no controls: a browser reads a described control's button names into the description.
+  const target = document.getElementById(tab.getAttribute("aria-describedby") ?? "");
+  expect(target?.querySelector("button, [tabindex]")).toBeNull();
+  expect(target?.textContent).toContain("Connected through 1 jump");
+});

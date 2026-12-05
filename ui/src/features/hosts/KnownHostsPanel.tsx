@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { commands, type KnownHostSummary } from "../../bindings";
-import { errText, useHosts, useInView } from "../../state/hosts";
-import { knownHostEditItem } from "../../app/editTargets";
+import { errText, useInView } from "../../state/hosts";
+import { knownHostEditItem, useEditScope } from "../../app/editTargets";
 import { Confirm } from "./common";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
@@ -14,7 +14,7 @@ export function KnownHostsPanel() {
   const menu = useItemMenu();
   // The one host in view that a key belongs to: its row's "Edit host <name>…" (owner, 2026-12-05).
   const inView = useInView();
-  useHosts((s) => s.hosts);
+  useEditScope();
   const load = useCallback(
     () =>
       commands.listKnownHosts().then(

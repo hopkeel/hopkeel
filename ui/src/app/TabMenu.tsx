@@ -6,7 +6,7 @@ import { PICK_KEY, togglePick, useSplit } from "../features/split/split";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
 import { CLOSE_KEY, IS_MAC } from "./platform";
-import { MenuNote } from "./ItemMenu";
+import { MenuNote, focusLeft } from "./ItemMenu";
 import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
 import { TabEditItems } from "./TabEditItems";
 
@@ -40,8 +40,6 @@ export function TabMenu({
   const toLog = useRef<string | null>(null);
   // Set by "Close pane": focus then goes into the pane that takes over, as the pane header's × does.
   const toPane = useRef<string | null>(null);
-  // Set by an edit item: the editor that opens has taken focus, so it stays there.
-  const toEditor = useRef(false);
   const id = menu?.id;
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
@@ -97,10 +95,9 @@ export function TabMenu({
             aria-label="Tab actions"
             finalFocus={() => {
               if (menuReplaced("tabs")) return false;
-              if (toEditor.current) {
-                toEditor.current = false;
-                return false;
-              }
+              // An item put focus outside the menu (an edit item's editor took it): it stays there. An edit that opened
+              // nothing leaves it in the menu, so it comes back to the tab below (review M1).
+              if (focusLeft(popup.current)) return false;
               const log = toLog.current;
               toLog.current = null;
               const heir = toPane.current;
@@ -139,7 +136,7 @@ export function TabMenu({
                     {save.note}
                   </Menu.Item>
                 )}
-                <TabEditItems sessionId={savePane} onPick={() => void (toEditor.current = true)} />
+                <TabEditItems sessionId={savePane} tabId={id} />
                 <Menu.Separator className="tab-menu-sep" />
                 <Menu.Item
                   className="tab-mi"

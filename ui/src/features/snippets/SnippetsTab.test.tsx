@@ -73,3 +73,33 @@ it("Edit snippet… from elsewhere selects that snippet in its editor", async ()
   expect(screen.getByLabelText("Text")).toHaveValue("df -h");
   expect(useUi.getState().itemFocus).toBeNull();
 });
+
+it("Edit snippet… from elsewhere asks before replacing a dirty draft, as the host editor does (review I1)", async () => {
+  const { act } = await import("@testing-library/react");
+  const { showItem, useUi } = await import("../../state/ui");
+  fake.store = [
+    { id: "s1", label: "uptime", body: "uptime" },
+    { id: "s2", label: "disk", body: "df -h" },
+  ];
+  useUi.setState({ itemFocus: null });
+  render(<SnippetsTab />);
+  await userEvent.click(await screen.findByRole("button", { name: "uptime" }));
+  const text = screen.getByLabelText("Text");
+  await userEvent.type(text, " -p");
+  act(() => showItem("snippet", "s2"));
+  const ask = await screen.findByRole("dialog", { name: "Discard your changes to uptime?" });
+  await userEvent.click(within(ask).getByRole("button", { name: "Keep editing" }));
+  expect(screen.getByLabelText("Text")).toHaveValue("uptime -p");
+  expect(screen.getByRole("button", { name: "uptime" })).toHaveAttribute("aria-current", "true");
+  act(() => showItem("snippet", "s2"));
+  await userEvent.click(
+    within(await screen.findByRole("dialog", { name: "Discard your changes to uptime?" })).getByRole("button", {
+      name: "Discard",
+    }),
+  );
+  expect(screen.getByLabelText("Text")).toHaveValue("df -h");
+  // A clean editor switches without asking.
+  act(() => showItem("snippet", "s1"));
+  expect(await screen.findByLabelText("Text")).toHaveValue("uptime");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

@@ -432,4 +432,6 @@ it("a saved host's terminal menu offers Edit host…, which opens its editor; a 
   await userEvent.pointer({ keys: "[MouseRight]", target: term2 });
   await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
   expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+  // The editor gives focus back to the terminal, not to whatever is left once the menu item is gone (review M3).
+  expect(useUi.getState().editorInvoker).toBe(term2.querySelector("textarea"));
 });

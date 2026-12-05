@@ -80,7 +80,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const menuKey = useRef((_e: globalThis.KeyboardEvent) => {});
   useEffect(() => {
     menuKey.current = (e) => {
-      setMenuItems(termMenuItems(sessionId, tab));
+      setMenuItems(termMenuItems(sessionId, tab, () => term?.textarea));
       menu.onKey("", e);
     };
   });
@@ -329,7 +329,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
               e.preventDefault();
               termActions(sessionId)?.paste();
             } else {
-              setMenuItems(termMenuItems(sessionId, tab));
+              setMenuItems(termMenuItems(sessionId, tab, () => term?.textarea));
               menu.onContextMenu()(e);
             }
           }}

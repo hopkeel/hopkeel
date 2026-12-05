@@ -826,6 +826,18 @@ const V_RESULTS: Record<string, unknown> = {
     ...(R3
       ? [host({ id: "h-team-stg", label: "stage-1", hostname: "10.1.2.5", folder: ["staging"], vault_id: "t1" })]
       : []),
+    // owner-sc-edit: the host a waiting row added, still there, so its row offers to edit it (edit everywhere).
+    ...(SCENE === "owner-sc-edit"
+      ? [
+          host({
+            id: "h-aria-atl2",
+            label: "ARIA-Utility-ATL2",
+            hostname: "198.51.100.31",
+            folder: ["ARIA", "DigitalOcean"],
+            vault_id: "t1",
+          }),
+        ]
+      : []),
   ],
   ...(CONFLICT ? CONFLICT_RESULTS : {}),
   list_identities: [

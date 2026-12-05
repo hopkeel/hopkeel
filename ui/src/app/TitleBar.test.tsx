@@ -103,7 +103,7 @@ it("route card shows the hops from progress on focus and hides on Escape", async
   expect(screen.queryByRole("group", { name: "Route" })).toBeNull();
   act(() => tab.focus());
   const card = screen.getByRole("group", { name: "Route" });
-  expect(tab).toHaveAttribute("aria-describedby", card.id);
+  expect(tab).toHaveAttribute("aria-describedby", `${card.id}-text`);
   expect(card).toHaveTextContent("Connecting · hop 2");
   expect(card).not.toHaveTextContent(" of ");
   expect(within(card).getByText("bastion")).toBeInTheDocument();

@@ -1,7 +1,9 @@
 import { flushSync } from "react-dom";
+import { focusedOf } from "../features/panes/panes";
 import { useHosts } from "../state/hosts";
+import { useSessions } from "../state/sessions";
 import { requestEditor } from "../state/ui";
-import { hostTarget, sessionEditItems } from "./editTargets";
+import { hostTarget, sessionEditItems, useEditScope } from "./editTargets";
 import { IconButton } from "./icons";
 
 /**
@@ -17,9 +19,19 @@ export function staysWithCard(to: EventTarget | null | undefined, tabId: string)
   return !!card?.contains(to) || !!tab?.contains(to);
 }
 
+/** Whether tab `tabId`'s card has a pencil: its focused pane's host, a jump host or (through the host) its identity
+ * may be edited here. */
+function cardEditable(tabId: string): boolean {
+  const sid = focusedOf(tabId) ?? tabId;
+  const hostId = useSessions.getState().sessions[sid]?.hostId;
+  const h = hostId ? useHosts.getState().hosts.find((x) => x.id === hostId) : undefined;
+  return !!h && [h.id, ...h.chain_ids].some((id) => sessionEditItems(id).length > 0);
+}
+
 /** Moves focus into tab `tabId`'s card, to its first pencil; false when it has none (the key does nothing). A card
- * dismissed with Esc comes back first (`show`, rendered at once). */
+ * dismissed with Esc comes back first (`show`, rendered at once), but only when it has a pencil to go to (review M4). */
 export function enterCard(tabId: string, show: () => void): boolean {
+  if (!cardEditable(tabId)) return false;
   if (!document.getElementById(`route-${tabId}`)) flushSync(show);
   const first = document.getElementById(`route-${tabId}`)?.querySelector<HTMLElement>("button");
   first?.focus();
@@ -33,7 +45,8 @@ export function useHopHost(hostId: string | null, index: number, label: string):
     const h = hostId ? s.hosts.find((x) => x.id === hostId) : undefined;
     if (!h) return null;
     if (index < h.chain_ids.length) return h.chain_labels[index] === label ? (h.chain_ids[index] ?? null) : null;
-    return index === h.chain_ids.length ? h.id : null;
+    // The destination by position and name both: a route changed under a live session never shifts it onto a jump.
+    return index === h.chain_ids.length && label === h.label ? h.id : null;
   });
 }
 
@@ -41,7 +54,7 @@ export function useHopHost(hostId: string | null, index: number, label: string):
 export function HostPen({ hostId }: { hostId: string | null }) {
   const label = useHosts((s) => (hostId ? s.hosts.find((x) => x.id === hostId)?.label : undefined));
   // Re-checked as vaults change (a vault turning read-only takes the pencil away).
-  useHosts((s) => s.vaults);
+  useEditScope();
   if (!hostId || label === undefined || !sessionEditItems(hostId).length) return null;
   return (
     <IconButton
@@ -56,8 +69,7 @@ export function HostPen({ hostId }: { hostId: string | null }) {
 /** "Signs in as ops", with its pencil while that identity may be edited here. */
 export function IdentityLine({ hostId }: { hostId: string | null }) {
   const name = useHosts((s) => (hostId ? s.hosts.find((x) => x.id === hostId)?.identity : null));
-  useHosts((s) => s.identities);
-  useHosts((s) => s.vaults);
+  useEditScope();
   if (!hostId || !name) return null;
   const edit = sessionEditItems(hostId).find((x) => x.id === "edit-identity");
   return (

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ItemMenu, useItemMenu } from "../../../app/ItemMenu";
-import { refItems } from "../../../app/editTargets";
+import { refItems, useEditScope } from "../../../app/editTargets";
 import { commands, type RotationItemDto, type RotationListDto, type VaultSummaryDto } from "../../../bindings";
 import { errText } from "../../../state/hosts";
 import { BlockedHint } from "../../hosts/common";
@@ -105,6 +105,7 @@ function Item({
   const [now] = useState(Date.now);
   // Where it lives, while it still exists: "Change it on the server, then save the new one here" (owner, 2026-12-05).
   const menu = useItemMenu();
+  useEditScope();
   const edits = item.done ? [] : refItems(item.place ? [item.place] : [], vault.id);
   const [err, setErr] = useState<string | null>(null);
   const why = `rot-why-${removal}-${item.secret}`;

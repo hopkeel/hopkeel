@@ -10,6 +10,20 @@ import type { MenuItem } from "./ItemMenu";
  * not read-only here; nothing ever switches the open vault.
  */
 
+/**
+ * Subscribes a component to everything these items read (hosts, identities, keys, vaults, the vault in view), so a
+ * shown item or ⋯ never outlives what allowed it: a vault turning read-only, a delete, a vault switch (review M5).
+ */
+export function useEditScope(): void {
+  useHosts((s) => s.hosts);
+  useHosts((s) => s.identities);
+  useHosts((s) => s.keys);
+  useHosts((s) => s.vaults);
+  useHosts((s) => s.navVault);
+}
+
+const hostExists = (id: string | null | undefined) => !!id && useHosts.getState().hosts.some((h) => h.id === id);
+
 /** This device may edit things in vault `id` (an unknown vault: no). */
 const writable = (id: string) => {
   const v = useHosts.getState().vaults.find((x) => x.id === id);
@@ -26,45 +40,61 @@ const folderTarget = (folder: readonly string[], vaultId: string): EditorTarget 
     ? { kind: "folder", folder: [...folder], vaultId }
     : { kind: "folder", folder: [...folder] };
 
-const item = (id: string, label: string, to: EditorTarget): MenuItem => ({
+/** Where focus goes back when the editor closes, read as the item is chosen (see `requestEditor`). */
+type Back = () => HTMLElement | null | undefined;
+
+const item = (id: string, label: string, to: EditorTarget, back?: Back): MenuItem => ({
   id,
   label,
-  onClick: () => requestEditor(to),
+  onClick: () => requestEditor(to, back?.()),
 });
 
 /**
  * A session's items (tab, pane title, terminal and rail menus): Edit host…, Edit identity… (the identity it signs in
  * with) and Edit folder settings… (the folder it sits in). None for a local shell, a quick connect or a deleted host.
  */
-export function sessionEditItems(hostId: string | null | undefined): MenuItem[] {
+export function sessionEditItems(hostId: string | null | undefined, back?: Back): MenuItem[] {
   const { hosts, identities } = useHosts.getState();
   const h = hostId ? hosts.find((x) => x.id === hostId) : undefined;
   if (!h || !writable(h.vault_id)) return [];
   const ident = h.identity_id ? identities.find((i) => i.id === h.identity_id) : undefined;
   return [
-    item("edit-host", "Edit host…", hostTarget(h.id)),
+    item("edit-host", "Edit host…", hostTarget(h.id), back),
     ...(ident && writable(ident.vault_id)
-      ? [item("edit-identity", "Edit identity…", { kind: "identity", id: ident.id })]
+      ? [item("edit-identity", "Edit identity…", { kind: "identity", id: ident.id }, back)]
       : []),
-    ...(h.folder.length > 0 ? [item("edit-folder", "Edit folder settings…", folderTarget(h.folder, h.vault_id))] : []),
+    ...(h.folder.length > 0
+      ? [item("edit-folder", "Edit folder settings…", folderTarget(h.folder, h.vault_id), back)]
+      : []),
   ];
 }
 
 /** What opening `r` (a thing in vault `vaultId`) means; null when it can't open here. */
 function refTarget(r: EditRefDto, vaultId: string): { label: string; open: () => void } | null {
   switch (r.kind) {
+    // A row lists what its change touched when it loaded; a host or identity deleted since is no longer offered.
     case "host":
-      return { label: `Edit host ${r.label}…`, open: () => requestEditor(hostTarget(r.id)) };
+      return hostExists(r.id) ? { label: `Edit host ${r.label}…`, open: () => requestEditor(hostTarget(r.id)) } : null;
     case "identity":
-      return { label: `Edit identity ${r.label}…`, open: () => requestEditor({ kind: "identity", id: r.id }) };
+      return useHosts.getState().identities.some((i) => i.id === r.id)
+        ? { label: `Edit identity ${r.label}…`, open: () => requestEditor({ kind: "identity", id: r.id }) }
+        : null;
     case "folder":
       return {
-        label: `Edit folder settings of ${r.folder.join("/")}…`,
+        // The brief's label, then which folder (review M8).
+        label: `Edit folder settings… (${r.folder.join("/")})`,
         open: () => requestEditor(folderTarget(r.folder, vaultId)),
       };
     case "tunnel": {
       const { host, folder } = r;
-      const to = host ? hostTarget(host, "tunnels") : folder ? folderTarget(folder, vaultId) : null;
+      // A folder tunnel's folder, never the top level's (which has no folder settings, review M10).
+      const to = host
+        ? hostExists(host)
+          ? hostTarget(host, "tunnels")
+          : null
+        : folder?.length
+          ? folderTarget(folder, vaultId)
+          : null;
       return to && { label: `Edit tunnel ${r.label}…`, open: () => requestEditor(to) };
     }
     case "snippet":
@@ -100,15 +130,14 @@ export function tunnelEditItems(t: {
   readonly folder: readonly string[] | null;
 }): MenuItem[] {
   if (!writable(t.vault_id)) return [];
-  const exists = (id: string | null) => !!id && useHosts.getState().hosts.some((h) => h.id === id);
   const tunnel = t.folder?.length
     ? folderTarget(t.folder, t.vault_id)
-    : exists(t.host_id) && t.host_id
+    : hostExists(t.host_id) && t.host_id
       ? hostTarget(t.host_id, "tunnels")
       : null;
   return [
     ...(tunnel ? [item("edit-tunnel", "Edit tunnel…", tunnel)] : []),
-    ...(t.host_id && exists(t.host_id) ? [item("edit-host", "Edit host…", hostTarget(t.host_id))] : []),
+    ...(t.host_id && hostExists(t.host_id) ? [item("edit-host", "Edit host…", hostTarget(t.host_id))] : []),
   ];
 }
 

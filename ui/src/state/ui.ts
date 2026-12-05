@@ -108,12 +108,14 @@ const invoker = () => {
   const a = document.activeElement;
   return a instanceof HTMLElement && a !== document.body && !a.closest(".flyover") ? a : null;
 };
-/** Opens `next` in the flyover (null closes it); unsaved changes ask first. Re-opening the open editor does nothing. */
-export const requestEditor = (next: EditorTarget | null) => {
+/** Opens `next` in the flyover (null closes it); unsaved changes ask first. Re-opening the open editor does nothing.
+ * `back` is where focus returns when it closes, when the focused control won't be there by then (a menu item: the
+ * terminal or the tab whose menu it was, review M3); otherwise the focused control. */
+export const requestEditor = (next: EditorTarget | null, back?: HTMLElement | null) => {
   const { editor, editorDirty, editorGone } = useUi.getState();
   if (sameTarget(editor, next)) return;
   // Taken now, not when the editor mounts: by then a palette or the previous editor has moved focus.
-  if (next && !document.activeElement?.closest(".flyover")) useUi.setState({ editorInvoker: invoker() });
+  if (next && !document.activeElement?.closest(".flyover")) useUi.setState({ editorInvoker: back ?? invoker() });
   // Gone: the changes can't be saved, so there is nothing to keep.
   if (editor && editorDirty !== null && editorGone === null) useUi.setState({ discardAsk: { next } });
   else showEditor(next);

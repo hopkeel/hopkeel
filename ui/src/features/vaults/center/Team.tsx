@@ -8,7 +8,7 @@ import {
 } from "../../../bindings";
 import { errText, useHosts } from "../../../state/hosts";
 import { ItemMenu, useItemMenu } from "../../../app/ItemMenu";
-import { refItems } from "../../../app/editTargets";
+import { refItems, useEditScope } from "../../../app/editTargets";
 import { Confirm } from "../../hosts/common";
 import { serverName } from "../serverName";
 import { useNow } from "../sync";
@@ -156,7 +156,7 @@ export function FromTeam({ v }: Readonly<{ v: VaultSummaryDto }>) {
   const [groups, setGroups] = useState<readonly ActivityGroupDto[]>([]);
   // A row whose change touched things that still exist edits them from its ⋯ and context menu (owner, 2026-12-05).
   const menu = useItemMenu();
-  useHosts((s) => s.vaults);
+  useEditScope();
   useEffect(() => {
     let live = true;
     commands.listActivity(v.id).then(

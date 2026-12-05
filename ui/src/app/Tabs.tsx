@@ -174,7 +174,7 @@ export function Tabs({
     <SessionTab
       key={id}
       {...common(id)}
-      describedBy={peek?.id === id ? `route-${id}` : undefined}
+      describedBy={peek?.id === id ? `route-${id}-text` : undefined}
       onPeek={(el) => !menuOpen && show(id, el)}
       onUnpeek={hide}
       onMenu={() => openMenu(id)}

@@ -829,6 +829,8 @@ it("a To send or From the team row whose change touched a host still there edits
   });
   useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
   show([personal, vault({ ready_to_send: 2 })], "t1");
+  const { host } = await import("../../../extensions/testManifest");
+  useHosts.setState({ hosts: [host({ id: "h1", vault_id: "t1" }), host({ id: "h2", vault_id: "t1" })] });
   const [first, second] = await waitFor(() => {
     const r = rowsOf("To send");
     expect(r).toHaveLength(2);
@@ -863,8 +865,46 @@ it("a personal vault's Came in row edits the host its change touched", async () 
     state: { type: "WaitingForReview", unverified: 1 },
   });
   show([mine], "p");
+  const { host } = await import("../../../extensions/testManifest");
+  useHosts.setState({ hosts: [host({ id: "h2", vault_id: "p" })] });
   const came = await waitFor(() => rowsOf("Came in"));
   await userEvent.click(within(came[0] as HTMLElement).getByRole("button", { name: /^More actions for / }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host db-primary…" }));
   expect(useUi.getState().editor).toEqual({ kind: "host", id: "h2", folder: [] });
+});
+
+it("To send and From the team rows drop an item whose host was deleted after loading (review M5)", async () => {
+  const { host } = await import("../../../extensions/testManifest");
+  vi.mocked(commands.readyToSend).mockResolvedValue([
+    { ...outgoing[1]!, edits: [{ kind: "host", id: "h1", label: "ARIA-Utility-ATL2" }] },
+  ]);
+  vi.mocked(commands.listActivity).mockResolvedValue({
+    rounds: [
+      {
+        at: NOW - 720,
+        groups: [
+          {
+            id: "g2",
+            short: "2222222",
+            kind: "verified",
+            text: "Priya changed the address of db-primary",
+            time: NOW - 720,
+            items: [],
+            security: 0,
+            folder: null,
+            edits: [{ kind: "host", id: "h2", label: "db-primary" }],
+          },
+        ],
+      },
+    ],
+  });
+  show([personal, vault({ ready_to_send: 1 })], "t1");
+  useHosts.setState({ hosts: [host({ id: "h1", vault_id: "t1" }), host({ id: "h2", vault_id: "t1" })] });
+  const [send] = await waitFor(() => rowsOf("To send"));
+  const [team] = await waitFor(() => rowsOf("From the team"));
+  expect(within(send as HTMLElement).getByRole("button", { name: /^More actions for / })).toBeInTheDocument();
+  expect(within(team as HTMLElement).getByRole("button", { name: /^More actions for / })).toBeInTheDocument();
+  act(() => useHosts.setState({ hosts: [] }));
+  expect(within(send as HTMLElement).queryByRole("button", { name: /^More actions for / })).toBeNull();
+  expect(within(team as HTMLElement).queryByRole("button", { name: /^More actions for / })).toBeNull();
 });

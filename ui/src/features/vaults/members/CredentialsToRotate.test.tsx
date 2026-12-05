@@ -224,7 +224,11 @@ it("says so when the old key came off but marking it changed failed", async () =
 it("a credential whose place still exists edits that place from its row's menu", async () => {
   const { useHosts } = await import("../../../state/hosts");
   const { useUi } = await import("../../../state/ui");
-  useHosts.setState({ vaults: [vault], navVault: null });
+  useHosts.setState({
+    vaults: [vault],
+    navVault: null,
+    identities: [{ id: "i1", label: "db-login", username: "db", auth_type: "password", vault_id: "t1" }],
+  });
   useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
   commands.rotationLists.mockResolvedValue([
     list([{ ...DB, place: { kind: "identity", id: "i1", label: "db-login" } }, PROXY]),
@@ -236,4 +240,21 @@ it("a credential whose place still exists edits that place from its row's menu",
   await userEvent.click(await screen.findByRole("menuitem", { name: "Edit identity db-login…" }));
   expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
   expect(within(rows[1]!).queryByRole("button", { name: /^More actions/ })).toBeNull();
+});
+
+it("the row's menu goes as the vault turns read-only here, without a reload (review M5)", async () => {
+  const { useHosts } = await import("../../../state/hosts");
+  useHosts.setState({
+    vaults: [vault],
+    navVault: null,
+    identities: [{ id: "i1", label: "db-login", username: "db", auth_type: "password", vault_id: "t1" }],
+  });
+  commands.rotationLists.mockResolvedValue([
+    list([{ ...DB, place: { kind: "identity", id: "i1", label: "db-login" } }]),
+  ]);
+  render(<CredentialsToRotate vault={vault} />);
+  const s = await screen.findByRole("region", { name: /Credentials to rotate/ });
+  expect(within(s).getByRole("button", { name: "More actions for prod-db" })).toBeInTheDocument();
+  act(() => useHosts.setState({ vaults: [{ ...vault, read_only: true }] }));
+  expect(within(s).queryByRole("button", { name: "More actions for prod-db" })).toBeNull();
 });
