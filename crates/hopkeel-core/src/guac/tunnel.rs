@@ -7,9 +7,9 @@
 //!   here and never reach the app. A ping goes out every 500 ms, and a tunnel that hears
 //!   nothing for 15 s is ended, as the server's own client does.
 //! - Instructions reach the app in batches, one per frame (a batch ends at `sync`), capped in
-//!   size and held at most one frame time. The queue to the app is bounded: when the app falls
-//!   behind, the relay stops reading, and the server is held back by TCP. Memory never grows
-//!   with a slow consumer.
+//!   size and held at most half a display frame, so nothing reaches the app a frame late. The
+//!   queue to the app is bounded: when the app falls behind, the relay stops reading, and the
+//!   server is held back by TCP. Memory never grows with a slow consumer.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,8 +30,10 @@ use crate::{CoreError, Result};
 pub const PING_EVERY: Duration = Duration::from_millis(500);
 /// A tunnel that hears nothing for this long has failed (the server's client's default).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a part-built batch may wait for the rest of its frame.
-pub const FRAME_TIME: Duration = Duration::from_millis(16);
+/// How long a part-built batch may wait for the rest of its frame: half a 60 Hz display frame,
+/// so even a batch the timer sends reaches the app inside one (G6: guacd starts each frame
+/// straight after the last one's `sync`, so the next frame's head waits here every time).
+pub const FRAME_TIME: Duration = Duration::from_millis(8);
 /// The largest batch handed to the app; a bigger frame goes in several.
 pub const BATCH_MAX: usize = 512 * 1024;
 /// Batches waiting for the app before the relay stops reading.
@@ -72,6 +74,8 @@ pub struct Control(Arc<ControlInner>);
 struct ControlInner {
     closed: tokio::sync::watch::Sender<bool>,
     share_clipboard: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-perf")]
+    stamps: Option<mpsc::UnboundedSender<perf::Stamp>>,
 }
 
 impl std::fmt::Debug for Control {
@@ -90,6 +94,20 @@ impl Control {
         Control(Arc::new(ControlInner {
             closed: tokio::sync::watch::channel(false).0,
             share_clipboard: share_clipboard.into(),
+            #[cfg(feature = "test-perf")]
+            stamps: None,
+        }))
+    }
+
+    /// Open, not sharing the clipboard, and sending a [`perf::Stamp`] to `stamps` for each
+    /// batch, before the batch itself (test-only: feature `test-perf`).
+    #[cfg(feature = "test-perf")]
+    #[must_use]
+    pub fn timed(stamps: mpsc::UnboundedSender<perf::Stamp>) -> Self {
+        Control(Arc::new(ControlInner {
+            closed: tokio::sync::watch::channel(false).0,
+            share_clipboard: false.into(),
+            stamps: Some(stamps),
         }))
     }
 
@@ -421,7 +439,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Tunnel<S> {
             control,
             ping,
             clip: ClipFilter::default(),
+            probe: Probe::default(),
         };
+        relay.probe.attach(&relay.control);
         match relay.run().await {
             Ok(never) => match never {},
             Err(end) => end,
@@ -438,6 +458,7 @@ struct Relay<S> {
     control: Control,
     ping: tokio::time::Interval,
     clip: ClipFilter,
+    probe: Probe,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
@@ -466,16 +487,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
                 }
                 () = flush_wait => {
                     flush_at = None;
-                    self.deliver(&mut batch).await?;
+                    self.deliver(&mut batch, Flush::Timer).await?;
                     // Waiting on a slow app is not the server going quiet.
                     heard = Instant::now();
                 }
                 msg = self.ws.next() => {
                     heard = Instant::now();
+                    self.probe.heard();
                     let text = match msg {
                         Some(Ok(Message::Text(t))) => t,
                         Some(Ok(Message::Close(frame))) => {
-                            self.deliver(&mut batch).await?;
+                            self.deliver(&mut batch, Flush::End).await?;
                             let (code, reason) = frame.map_or((None, String::new()), |f| {
                                 (Some(u16::from(f.code)), f.reason.to_string())
                             });
@@ -483,32 +505,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
                         }
                         Some(Ok(_)) => continue,
                         Some(Err(_)) | None => {
-                            self.deliver(&mut batch).await?;
+                            self.deliver(&mut batch, Flush::End).await?;
                             return Err(self.unreachable());
                         }
                     };
                     let Ok(instructions) = parser.push(text.as_str()) else {
-                        self.deliver(&mut batch).await?;
+                        self.deliver(&mut batch, Flush::End).await?;
                         return Err(TunnelEnd::Ended(
                             "The remote desktop server sent something Hopkeel can't read.".into(),
                         ));
                     };
                     for i in instructions {
                         let share = self.control.shares_clipboard();
+                        let had = batch.len();
                         let step = match self.clip.passes(Side::Server, &i, share) {
                             Ok(true) => relay_one(i, &mut batch),
                             Ok(false) => Step::Keep,
                             Err(end) => Step::End(end),
                         };
+                        self.probe.added(had, batch.len());
                         match step {
                             Step::Keep => {}
                             Step::FrameEnd => {
                                 flush_at = None;
-                                self.deliver(&mut batch).await?;
+                                self.deliver(&mut batch, Flush::Sync).await?;
                                 heard = Instant::now();
                             }
                             Step::End(end) => {
-                                self.deliver(&mut batch).await?;
+                                self.deliver(&mut batch, Flush::End).await?;
                                 // A server that stopped reading must not hold the end up.
                                 let _ = tokio::time::timeout(
                                     Duration::from_secs(2),
@@ -520,7 +544,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
                         }
                         if batch.len() >= BATCH_MAX {
                             flush_at = None;
-                            self.deliver(&mut batch).await?;
+                            self.deliver(&mut batch, Flush::Cap).await?;
                             heard = Instant::now();
                         }
                     }
@@ -597,16 +621,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
     /// Hands the batch to the app, waiting while its queue is full. While it waits, input
     /// still goes to the server and pings still go out, and a close (of the input or the
     /// control) ends the tunnel (review I1). The server is held back meanwhile: nothing is read.
-    async fn deliver(&mut self, batch: &mut String) -> std::result::Result<(), TunnelEnd> {
+    async fn deliver(
+        &mut self,
+        batch: &mut String,
+        why: Flush,
+    ) -> std::result::Result<(), TunnelEnd> {
         if batch.is_empty() {
             return Ok(());
         }
+        self.probe.delivering();
         // A handle of its own: the permit it gives must not hold `self` while input is sent.
         let to_app = self.to_app.clone();
         loop {
             let closed = tokio::select! {
                 permit = to_app.reserve() => match permit {
                     Ok(permit) => {
+                        self.probe.sending(why, batch.len());
                         permit.send(std::mem::take(batch));
                         return Ok(());
                     }
@@ -626,6 +656,121 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
             if closed {
                 return Err(self.hang_up().await);
             }
+        }
+    }
+}
+
+/// Why a batch went to the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flush {
+    /// Its frame ended (`sync`).
+    Sync,
+    /// It reached [`BATCH_MAX`].
+    Cap,
+    /// It waited [`FRAME_TIME`] for the rest of its frame.
+    Timer,
+    /// The tunnel is ending.
+    End,
+}
+
+/// The timings of batches handed to the app, for the frame-relay latency check (test-only:
+/// feature `test-perf`).
+#[cfg(feature = "test-perf")]
+pub mod perf {
+    use tokio::time::Instant;
+
+    /// One batch's way through the relay.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Stamp {
+        /// When the WebSocket message holding its first instruction was read.
+        pub first: Instant,
+        /// When the WebSocket message holding its last instruction was read.
+        pub last: Instant,
+        /// When the relay began handing it to the app (it waits there while the queue is full).
+        pub deliver: Instant,
+        /// When it went into the queue.
+        pub queued: Instant,
+        /// Why it went.
+        pub why: super::Flush,
+        /// Its length in bytes.
+        pub bytes: usize,
+    }
+}
+
+/// Times each batch on its way to the app when the control asks for it ([`Control::timed`]);
+/// without the `test-perf` feature every hook is empty.
+#[derive(Default)]
+struct Probe {
+    #[cfg(feature = "test-perf")]
+    timed: Option<Timed>,
+}
+
+#[cfg(feature = "test-perf")]
+struct Timed {
+    stamps: mpsc::UnboundedSender<perf::Stamp>,
+    heard: Instant,
+    first: Instant,
+    last: Instant,
+    deliver: Instant,
+}
+
+#[cfg(not(feature = "test-perf"))]
+impl Probe {
+    fn attach(&mut self, _: &Control) {}
+    fn heard(&mut self) {}
+    fn added(&mut self, _had: usize, _has: usize) {}
+    fn delivering(&mut self) {}
+    fn sending(&mut self, _: Flush, _: usize) {}
+}
+
+#[cfg(feature = "test-perf")]
+impl Probe {
+    fn attach(&mut self, control: &Control) {
+        let now = Instant::now();
+        self.timed = control.0.stamps.clone().map(|stamps| Timed {
+            stamps,
+            heard: now,
+            first: now,
+            last: now,
+            deliver: now,
+        });
+    }
+
+    /// A WebSocket message was just read.
+    fn heard(&mut self) {
+        if let Some(t) = &mut self.timed {
+            t.heard = Instant::now();
+        }
+    }
+
+    /// An instruction from the last message read took the batch from `had` bytes to `has`.
+    fn added(&mut self, had: usize, has: usize) {
+        if let Some(t) = &mut self.timed {
+            if had == 0 && has > 0 {
+                t.first = t.heard;
+            }
+            if has > had {
+                t.last = t.heard;
+            }
+        }
+    }
+
+    fn delivering(&mut self) {
+        if let Some(t) = &mut self.timed {
+            t.deliver = Instant::now();
+        }
+    }
+
+    fn sending(&mut self, why: Flush, bytes: usize) {
+        if let Some(t) = &mut self.timed {
+            let _ = t.stamps.send(perf::Stamp {
+                first: t.first,
+                last: t.last,
+                deliver: t.deliver,
+                queued: Instant::now(),
+                why,
+                bytes,
+            });
         }
     }
 }
@@ -1012,6 +1157,64 @@ mod tests {
             batch,
             "4.size,1.0,3.640,3.480;3.png,2.14,1.0,1.0,1.0,1.0;4.sync,2.10,1.0;"
         );
+    }
+
+    #[cfg(feature = "test-perf")]
+    #[tokio::test(start_paused = true)]
+    async fn each_batch_is_stamped_from_its_first_message_to_the_queue() {
+        let (t, mut server) = pair(1 << 20).await;
+        let (stamps_tx, mut stamps) = mpsc::unbounded_channel();
+        let (_in, mut out, _task, _) = start_with(t, Control::timed(stamps_tx));
+        let t0 = Instant::now();
+        server
+            .send(Message::text("5.mouse,1.1,1.2;"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        // Ends the first frame and starts the next, which the timer then flushes.
+        server
+            .send(Message::text("4.sync,1.1;5.mouse,1.3,1.4;"))
+            .await
+            .unwrap();
+        assert_eq!(out.recv().await.unwrap(), "5.mouse,1.1,1.2;4.sync,1.1;");
+        let s = stamps.try_recv().expect("a stamp before its batch");
+        assert_eq!((s.why, s.bytes), (Flush::Sync, 27));
+        assert_eq!(s.first - t0, Duration::ZERO);
+        assert_eq!(s.last - t0, Duration::from_millis(5));
+        assert!(s.queued >= s.deliver && s.deliver >= s.last);
+
+        assert_eq!(out.recv().await.unwrap(), "5.mouse,1.3,1.4;");
+        let s = stamps.try_recv().expect("a stamp before its batch");
+        assert_eq!(s.why, Flush::Timer);
+        assert_eq!(s.first - t0, Duration::from_millis(5));
+        assert_eq!(s.queued - s.first, FRAME_TIME);
+    }
+
+    /// G6: guacd sends the next frame's first instruction in the same message as the last
+    /// frame's `sync`. It must reach the app inside one display frame, and a frame that spans
+    /// messages a few milliseconds apart must still come as one batch.
+    #[tokio::test(start_paused = true)]
+    async fn what_trails_a_sync_reaches_the_app_inside_a_display_frame() {
+        const DISPLAY_FRAME: Duration = Duration::from_millis(16);
+        let (t, mut server) = pair(1 << 20).await;
+        let (_in, mut out, _task) = start(t);
+        let copy = "4.copy,1.0,1.0,1.0,1.8,1.8,2.14,2.-1,1.0,1.0;";
+        server
+            .send(Message::text(format!("4.sync,1.1;{copy}")))
+            .await
+            .unwrap();
+        assert_eq!(out.recv().await.unwrap(), "4.sync,1.1;");
+        let t0 = Instant::now();
+        assert_eq!(out.recv().await.unwrap(), copy);
+        assert!(t0.elapsed() < DISPLAY_FRAME, "held {:?}", t0.elapsed());
+
+        server
+            .send(Message::text("5.mouse,1.1,1.2;"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        server.send(Message::text("4.sync,1.2;")).await.unwrap();
+        assert_eq!(out.recv().await.unwrap(), "5.mouse,1.1,1.2;4.sync,1.2;");
     }
 
     #[tokio::test(start_paused = true)]
