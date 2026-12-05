@@ -993,7 +993,10 @@ impl AppState {
             .store
             .get_ref(engine::INCOMING)?
             .ok_or_else(|| AppError::not_found("nothing fetched"))?;
-        let a = hopkeel_core::verify::advance(&*s.store, &mut trust.clone(), &tip)?;
+        // An invite is to a team vault: it reviews nothing (N3).
+        let mut t = trust.clone();
+        t.no_review = true;
+        let a = hopkeel_core::verify::advance(&*s.store, &mut t, &tip)?;
         if a.rewritten || a.new_head.is_none() {
             return Err(AppError::new(
                 "Forbidden",
@@ -1059,7 +1062,7 @@ impl AppState {
                 t.admins = first_use.admins.iter().map(|a| a.2.clone()).collect();
                 t
             });
-            let out = engine::checkout_trusted(&mut *store, &mut trust)?;
+            let out = engine::checkout_trusted(&mut *store, &mut trust, true)?;
             // Closed before the directory moves (an open repository cannot be renamed on Windows).
             drop(store);
             if out.state == SyncState::HistoryRewritten {
@@ -2886,7 +2889,7 @@ pub(crate) mod tests {
             let mut c = engine::clone_remote(&*r, &copy2, Some(&keys2.public_key())).unwrap();
             let mut trust = TrustState::new(c.vault);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let _ = engine::checkout_trusted(&mut *c.store, &mut trust).unwrap();
+            let _ = engine::checkout_trusted(&mut *c.store, &mut trust, true).unwrap();
             trust
         })
         .await
@@ -3378,7 +3381,7 @@ pub(crate) mod tests {
             let mut c = engine::clone_remote(&*r, &root2, Some(&keys2.public_key())).unwrap();
             let mut trust = TrustState::new(c.vault);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let _ = engine::checkout_trusted(&mut *c.store, &mut trust).unwrap();
+            let _ = engine::checkout_trusted(&mut *c.store, &mut trust, true).unwrap();
             drop(c);
             let signer: Arc<dyn Signer + Send + Sync> = keys2.clone();
             let (mut v, _) =
@@ -3529,7 +3532,7 @@ pub(crate) mod tests {
             let mut store = c.store;
             let mut trust = TrustState::new(pid);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let out = engine::checkout_trusted(&mut *store, &mut trust).unwrap();
+            let out = engine::checkout_trusted(&mut *store, &mut trust, false).unwrap();
             (store.head().unwrap().unwrap().0, out.unverified.len())
         })
         .await

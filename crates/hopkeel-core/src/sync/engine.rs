@@ -205,8 +205,14 @@ fn vault_id(meta: &[u8]) -> Result<EntityId> {
 }
 
 /// The first checkout of a clone: verify the fetched history under `trust` (admins pinned) and
-/// check out the trusted head, never the fetched tip. `NotFound` when nothing is trusted.
-pub fn checkout_trusted(store: &mut dyn VaultStore, trust: &mut TrustState) -> Result<SyncOutcome> {
+/// check out the trusted head, never the fetched tip. `NotFound` when nothing is trusted. A team
+/// vault (`team`) reviews nothing: acceptances and endorses in its history count for nothing (N3).
+pub fn checkout_trusted(
+    store: &mut dyn VaultStore,
+    trust: &mut TrustState,
+    team: bool,
+) -> Result<SyncOutcome> {
+    trust.no_review |= team;
     let tip = store
         .get_ref(INCOMING)?
         .ok_or_else(|| CoreError::NotFound("nothing fetched".into()))?;
@@ -310,18 +316,7 @@ pub fn refused_preview(
             return Ok(None);
         }
     }
-    let mut judged = tip.clone();
-    let mut too_large: Option<(ChangeId, String)> = None;
-    for c in store.range(t.trusted_head.as_ref(), &tip)? {
-        if let Some(path) = store.oversized(&c)? {
-            if let Some(parent) = store.parents(&c)?.into_iter().next() {
-                judged = parent;
-            }
-            too_large = Some((c, path));
-            break;
-        }
-    }
-    let a = advance(store, &mut t, &judged)?;
+    let a = judge_removal(store, &mut t, &tip)?;
     let Some(head) = a.new_head.clone().or(t.trusted_head.clone()) else {
         return Ok(None);
     };
@@ -330,28 +325,27 @@ pub fn refused_preview(
     }
     let mut out = vec![];
     for c in store.range(Some(&head), &tip)? {
-        let reason = match (&too_large, a.unverified.iter().find(|(x, _)| *x == c)) {
-            (Some((big, path)), _) if *big == c => Reason::TooLarge { path: path.clone() },
-            (_, Some((_, r))) => r.clone(),
-            _ => Reason::UntrustedParent,
-        };
-        let by = match &reason {
-            Reason::AccessChangedSince { .. }
-            | Reason::OutsideGrants { .. }
-            | Reason::PolicyByNonAdmin => {
-                let person = crate::change::extract(&store.message(&c)?)
-                    .and_then(|s| s.ok())
-                    .map(|s| s.manifest.person);
-                let parent = store.parents(&c)?.into_iter().next();
-                match (person, parent) {
-                    (Some(p), Some(par)) => {
-                        Some(crate::verify::name_of(&policy_at(store, &par)?, p))
-                    }
-                    _ => None,
-                }
+        let reason = a
+            .unverified
+            .iter()
+            .find(|(x, _)| *x == c)
+            .map_or(Reason::UntrustedParent, |(_, r)| r.clone());
+        // Whoever signed it, checked against a trusted policy: one at a trusted parent (a
+        // revoked key's backdated change names who it was), else the head's.
+        let mut by = None;
+        let mut at: Vec<ChangeId> = vec![];
+        for q in store.parents(&c)? {
+            if q == head || store.is_ancestor(&q, &head)? {
+                at.push(q);
             }
-            _ => None,
-        };
+        }
+        at.push(head.clone());
+        for q in &at {
+            by = crate::verify::Judge::member_signer(store, &policy_at(store, q)?, &c)?;
+            if by.is_some() {
+                break;
+            }
+        }
         out.push(RefusedItem {
             at: store.time(&c)?,
             id: c,
@@ -360,6 +354,37 @@ pub fn refused_preview(
         });
     }
     Ok(Some((tip, out)))
+}
+
+/// How an admin's removal judges `tip` (review I6): every oversized change and everything built on
+/// it is held untrusted without being read; the rest is judged as a round judges it, so a
+/// member's change beside them still verifies and stays.
+fn judge_removal(
+    store: &dyn VaultStore,
+    trust: &mut TrustState,
+    tip: &ChangeId,
+) -> Result<crate::verify::Advance> {
+    let range = store.range(trust.trusted_head.as_ref(), tip)?;
+    let mut big = vec![];
+    let mut marked = std::collections::HashMap::new();
+    for c in &range {
+        if let Some(path) = store.oversized(c)? {
+            big.push(c.clone());
+            marked.insert(c.clone(), Reason::TooLarge { path });
+        }
+    }
+    for c in &range {
+        if marked.contains_key(c) {
+            continue;
+        }
+        for b in &big {
+            if store.is_ancestor(b, c)? {
+                marked.insert(c.clone(), Reason::UntrustedParent);
+                break;
+            }
+        }
+    }
+    crate::verify::advance_marked(store, trust, tip, marked)
 }
 
 /// "Remove refused changes…" (admins, team vaults; I5): a round that takes every change past the
@@ -429,20 +454,13 @@ fn after_fetch<P: SyncProvider + ?Sized>(
     let team = v.is_team();
     let store = v.repo_mut()?;
     // Checked from object headers before anything inflates an incoming file. An admin removing
-    // refused changes judges only what comes before it (`judged`); everything from it on goes.
-    let mut judged = tip.clone();
-    let mut oversized = vec![];
+    // refused changes judges past it instead (`judge_removal`).
     for c in store.range(trust.trusted_head.as_ref(), &tip)? {
+        if remove.is_some() {
+            break;
+        }
         if let Some(path) = store.oversized(&c)? {
             let first = vec![(c.clone(), Reason::TooLarge { path })];
-            if remove.is_some() {
-                oversized = first;
-                match store.parents(&c)?.into_iter().next() {
-                    Some(parent) => judged = parent,
-                    None => return Err(CoreError::Conflict("nothing to keep".into())),
-                }
-                break;
-            }
             return Ok(if team {
                 SyncOutcome {
                     refused: first,
@@ -456,7 +474,10 @@ fn after_fetch<P: SyncProvider + ?Sized>(
             });
         }
     }
-    let a = advance(&*store, trust, &judged)?;
+    let a = match remove {
+        Some(_) => judge_removal(&*store, trust, &tip)?,
+        None => advance(&*store, trust, &tip)?,
+    };
     if a.rewritten {
         return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
     }
@@ -466,8 +487,7 @@ fn after_fetch<P: SyncProvider + ?Sized>(
     // leased push), or when an admin removes them.
     let mut base =
         (a.unverified.is_empty() && a.new_head.as_ref() == Some(&tip)).then(|| tip.clone());
-    let mut refused = a.unverified;
-    refused.extend(oversized);
+    let refused = a.unverified;
     if team {
         let off = match remove {
             Some(_) => nothing_trusted_beside(&*store, a.new_head.as_ref(), &tip, &a.verified)?,

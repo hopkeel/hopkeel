@@ -318,12 +318,26 @@ impl GitRemote {
         let repo = git(s)?.repo();
         let head = git_oid(head)?;
         let lease = force_with_lease.map(git_oid).transpose()?;
-        // The replaced tip, kept under `keep` in the same push.
+        // The replaced tip, kept under `keep` on its own push first (N2): receive-pack updates
+        // refs one by one, so `main` moves only once the server has the keep ref.
         let keep_spec: Option<String> = match (keep, lease) {
             (Some(k), Some(l)) => Some(format!("+{l}:{k}")),
             _ => None,
         };
         let out = self.call(|url| {
+            if let Some(k) = &keep_spec {
+                let mut r = repo.remote_anonymous(url)?;
+                let refused = match Self::push_on(&mut r, std::slice::from_ref(k)) {
+                    Ok(None) => None,
+                    Ok(Some(m)) | Err(CoreError::Store(m)) | Err(CoreError::Conflict(m)) => Some(m),
+                    Err(e) => return Err(e),
+                };
+                if let Some(m) = refused {
+                    return Ok(PushOutcome::Rejected(format!(
+                        "the server didn't keep the changes this would replace, so nothing was sent ({m})"
+                    )));
+                }
+            }
             // One connection for the check and the push: libgit2 sends the advertised id as the
             // old value, so receive-pack refuses if `main` moved in between (compare-and-swap).
             // A local-path remote gets the same guarantee through `local_cas`.
@@ -356,8 +370,7 @@ impl GitRemote {
             if let RemoteUrl::Local(path) = &self.ctx.url {
                 // Objects go over under a temporary ref; `main` then moves by compare-and-swap.
                 let tmp = format!("refs/hopkeel/push/{}", ulid::Ulid::generate());
-                let mut specs = vec![format!("+{head}:{tmp}")];
-                specs.extend(keep_spec.clone());
+                let specs = vec![format!("+{head}:{tmp}")];
                 if let Some(m) = Self::push_on(&mut remote, &specs)? {
                     return Ok(PushOutcome::Rejected(m));
                 }
@@ -371,9 +384,7 @@ impl GitRemote {
                 });
             }
             let spec = format!("{}{head}:{MAIN}", if force { "+" } else { "" });
-            let mut specs = vec![spec];
-            specs.extend(keep_spec.clone());
-            match Self::push_on(&mut remote, &specs) {
+            match Self::push_on(&mut remote, &[spec]) {
                 Err(CoreError::Store(m)) | Err(CoreError::Conflict(m)) if behind(&m) => {
                     Ok(PushOutcome::RemoteAhead)
                 }

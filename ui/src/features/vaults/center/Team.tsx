@@ -12,6 +12,9 @@ import { serverName } from "../serverName";
 import { useNow } from "../sync";
 import { stamp } from "./words";
 
+/** How many refused changes a list shows before "and N more." (N5): every one still counts. */
+const LISTED = 20;
+
 const TITLE: Record<RefusedKind, string> = {
   outside: "A change from someone outside this vault was refused",
   not_admin: "A change to who is in this vault, by someone who isn't an admin, was refused",
@@ -45,10 +48,11 @@ export function Refused({ v }: Readonly<{ v: VaultSummaryDto }>) {
         <details className="sc-det">
           <summary>Show details</summary>
           <ul className="sc-refl">
-            {r.changes.map((c) => (
+            {r.changes.slice(0, LISTED).map((c) => (
               <li key={c.id}>{`${c.short} · ${c.why} · ${stamp(c.at, now)}${c.removed ? " · removed" : ""}`}</li>
             ))}
           </ul>
+          {r.changes.length > LISTED && <span className="dim small">and {r.changes.length - LISTED} more.</span>}
         </details>
         {r.waiting && admin && (
           <button type="button" className="btn btn-sm" onClick={() => setRemoving(true)}>
@@ -107,11 +111,19 @@ function RemoveRefused({
                 Your vault goes back to what the team trusts, with your own changes. What goes is kept on the server
                 under a separate name, so nothing is lost.
               </p>
-              <ul className="sc-refl">
-                {plan.changes.map((c) => (
-                  <li key={c.short}>{`${c.short} · ${c.by ?? "no member"} · ${c.why} · ${stamp(c.at, now)}`}</li>
+              <ul className="sc-rml">
+                {plan.changes.slice(0, LISTED).map((c) => (
+                  <li key={c.id}>
+                    <span className="mono">{c.short}</span>
+                    {` · `}
+                    <b>{c.by ?? "no member"}</b>
+                    {` · ${c.why} · ${stamp(c.at, now)}`}
+                  </li>
                 ))}
               </ul>
+              {plan.changes.length > LISTED && (
+                <span className="dim small">and {plan.changes.length - LISTED} more.</span>
+              )}
             </>
           )}
         </>

@@ -2601,3 +2601,26 @@ fn a_team_vault_trusts_neither_acceptances_nor_endorses() {
         "a personal vault still takes the endorse"
     );
 }
+
+/// Review N3: a fresh clone of a team vault (`checkout_trusted`) takes no endorse from its
+/// history either, as every device already in it doesn't; a personal vault's clone still does.
+#[test]
+fn a_team_clone_takes_no_endorse_from_history() {
+    let mut w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "u")))],
+        "host: edit (no manifest)",
+    );
+    let e = w.endorse(&w.admin, &u, &u);
+    w.store
+        .set_ref(hopkeel_core::sync::INCOMING, Some(&e))
+        .unwrap();
+    let mut t = w.trust.clone();
+    let o = hopkeel_core::sync::checkout_trusted(&mut w.store, &mut t, true).unwrap();
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team), "{o:?}");
+    assert!(t.no_review);
+    let mut t = w.trust.clone();
+    let _ = hopkeel_core::sync::checkout_trusted(&mut w.store, &mut t, false).unwrap();
+    assert_eq!(t.trusted_head.as_ref(), Some(&e));
+}

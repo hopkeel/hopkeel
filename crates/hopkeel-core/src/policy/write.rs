@@ -98,24 +98,35 @@ fn own_list_ok(
     let Some(me) = p.member(signer.id) else {
         return Ok(false);
     };
-    let honest = after
-        .read(path)?
-        .and_then(|b| parse::<RotationList>(&b))
-        .is_some_and(|l| l.person == me.id && l.name == me.name && l.device.is_some());
-    if !honest {
+    let Some(list) = after.read(path)?.and_then(|b| parse::<RotationList>(&b)) else {
+        return Ok(false);
+    };
+    if list.person != me.id || list.name != me.name {
         return Ok(false);
     }
     let file = format!("{MEMBERS_DIR}/{}.toml", me.slug);
-    let devices = |t: &dyn Tree| -> Result<Option<Vec<crate::model::EntityId>>> {
+    let devices = |t: &dyn Tree| -> Result<Option<Vec<crate::policy::Device>>> {
         Ok(t.read(&file)?
             .and_then(|b| Member::parse(&b).ok())
             .filter(|m| m.id == me.id)
-            .map(|m| m.devices.iter().map(|d| d.id).collect()))
+            .map(|m| m.devices))
     };
     let (Some(was), Some(now)) = (devices(before)?, devices(after)?) else {
         return Ok(false);
     };
-    Ok(was.iter().any(|d| !now.contains(d)))
+    // The list names exactly the devices this change takes off (N4), as a revoke writes them.
+    let mut gone: Vec<&str> = was
+        .iter()
+        .filter(|d| !now.iter().any(|n| n.id == d.id))
+        .map(|d| d.name.as_str())
+        .collect();
+    let mut named: Vec<&str> = list
+        .device
+        .as_deref()
+        .map_or(vec![], |t| t.split(", ").collect());
+    gone.sort_unstable();
+    named.sort_unstable();
+    Ok(!gone.is_empty() && gone == named)
 }
 
 /// A member's mark on a credential to rotate: spelt canonically; naming the signer; for an item of
@@ -438,6 +449,14 @@ mod tests {
             &w,
             &st,
             &[(&mine, revoked.clone()), (&path, Some(other))],
+            &path
+        ));
+        // Naming a device the change doesn't take off (N4).
+        let wrong = list_text(w.staging.id, &name, Some(&w.staging.devices[0].name));
+        assert!(!may_all(
+            &w,
+            &st,
+            &[(&mine, revoked.clone()), (&path, Some(wrong))],
             &path
         ));
         // No device named.

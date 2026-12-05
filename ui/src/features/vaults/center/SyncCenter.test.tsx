@@ -20,8 +20,8 @@ vi.mock("../../../bindings", () => ({
     previewRemoveRefused: vi.fn(async () => ({
       tip: "b".repeat(40),
       changes: [
-        { short: "bbbbbbb", by: "Marco", why: "Marco's access changed since this was made", at: 1 },
-        { short: "ccccccc", by: null, why: "Holds a file too large for a vault", at: 2 },
+        { id: "b".repeat(40), short: "bbbbbbb", by: "Marco", why: "Marco's access changed since this was made", at: 1 },
+        { id: "c".repeat(40), short: "ccccccc", by: null, why: "Holds a file too large for a vault", at: 2 },
       ],
     })),
     removeRefusedChanges: vi.fn(async () => ({ type: "UpToDate" })),
@@ -751,6 +751,22 @@ it("an_admin_removes_refused_changes_after_a_confirm", async () => {
   expect(dlg).toHaveTextContent("ccccccc · no member · Holds a file too large for a vault");
   await userEvent.click(within(dlg).getByRole("button", { name: "Remove" }));
   expect(commands.removeRefusedChanges).toHaveBeenCalledWith("t1", "b".repeat(40), true);
+});
+
+/** N5: a long list shows its first 20 and says how many more, never silently fewer than the footer counts. */
+it("a_long_refused_list_says_how_many_more", async () => {
+  const changes = Array.from({ length: 23 }, (_, i) => ({
+    id: String(i).padStart(40, "0"),
+    short: String(i).padStart(7, "0"),
+    kind: "outside" as const,
+    why: "x",
+    at: NOW,
+  }));
+  show([personal, vault({ refused: { kind: "outside", changes, waiting: true } })], "t1");
+  const block = await screen.findByRole("region", { name: "Refused change" });
+  await userEvent.click(within(block).getByText("Show details"));
+  expect(within(block).getAllByRole("listitem")).toHaveLength(20);
+  expect(block).toHaveTextContent("and 3 more.");
 });
 
 it("a_member_is_told_to_ask_an_admin_to_remove_refused_changes", async () => {

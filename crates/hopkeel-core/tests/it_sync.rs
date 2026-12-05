@@ -940,7 +940,7 @@ mod team {
         let mut c = clone_remote(&r, &root, Some(&d.ks.public_key())).unwrap();
         let mut trust = TrustState::new(c.vault);
         trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-        let o = checkout_trusted(&mut *c.store, &mut trust).unwrap();
+        let o = checkout_trusted(&mut *c.store, &mut trust, true).unwrap();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert_eq!(trust.trusted_head.as_ref(), Some(&c.tip));
         drop(c);
@@ -2609,7 +2609,7 @@ mod team {
             Where::Bare(_) => admin_fp.clone(),
         };
         let mut trust = pin_trust(c.vault, &c.first_use, &pinned).unwrap();
-        let o = checkout_trusted(&mut *c.store, &mut trust).unwrap();
+        let o = checkout_trusted(&mut *c.store, &mut trust, true).unwrap();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         let mine = KeyBundle::from_member(&member_of(&ana.ks, &ana.ks)).unwrap();
         let (name, bytes) = join_request(&mine, &code, now + 60).unwrap();
@@ -3401,6 +3401,187 @@ mod team {
         );
     }
 
+    // ---- Minimal team vaults, tiny round ----
+
+    /// Review I6: Marco's edit L, and beside it an oversized change O merged in by an unsigned
+    /// merge J. An admin's removal keeps L (it verifies) and takes off only O and J.
+    pub fn a_removal_past_an_oversized_change_keeps_a_members_change_beside_it(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        marco.edit("Db", |h| h.port = Some(2207));
+        assert_eq!(marco.sync().pushed, 1);
+        let d = TempDir::new().unwrap();
+        let (s, root, l) = scratch_at_tip(&w, &rt, &d);
+        let repo = git2::Repository::open(&root).unwrap();
+        let lc = repo
+            .find_commit(git2::Oid::from_str(&l.0).unwrap())
+            .unwrap();
+        let hc = lc.parent(0).unwrap();
+        let blob = repo
+            .blob(&vec![b'a'; hopkeel_core::store::MAX_FILE_BYTES + 1])
+            .unwrap();
+        let with_big = |base: &git2::Tree<'_>| {
+            let mut b = repo.treebuilder(Some(base)).unwrap();
+            b.insert("big.toml", blob, 0o100_644).unwrap();
+            repo.find_tree(b.write().unwrap()).unwrap()
+        };
+        let sig = git2::Signature::now("web", "web@example.com").unwrap();
+        let o = repo
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "big",
+                &with_big(&hc.tree().unwrap()),
+                &[&hc],
+            )
+            .unwrap();
+        let oc = repo.find_commit(o).unwrap();
+        let j = repo
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "merge",
+                &with_big(&lc.tree().unwrap()),
+                &[&lc, &oc],
+            )
+            .unwrap();
+        let (o, j) = (ChangeId(o.to_string()), ChangeId(j.to_string()));
+        push_raw(&w, &rt, &s, &j);
+        let r = priya.sync();
+        assert!(matches!(r.state, SyncState::ChangesRefused { .. }), "{r:?}");
+        let (tip, items) = refused_preview(&priya.vault, &priya.trust)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tip, j);
+        let ids: Vec<&ChangeId> = items.iter().map(|i| &i.id).collect();
+        assert_eq!(ids.len(), 2, "{items:?}");
+        assert!(ids.contains(&&o) && ids.contains(&&j), "{items:?}");
+        let big = items.iter().find(|i| i.id == o).unwrap();
+        assert!(matches!(big.reason, Reason::TooLarge { .. }));
+        assert!(
+            items.iter().all(|i| i.by.is_none()),
+            "no member signed them"
+        );
+        let r = remove_refused(
+            &mut priya.vault,
+            &priya.remote,
+            &mut priya.trust,
+            &*priya.dev.ks,
+            &priya.conflicts,
+            &j,
+        )
+        .unwrap();
+        assert!(r.refused_removed, "{r:?}");
+        assert_eq!(priya.remote_tip(), Some(l.clone()), "L stays on the remote");
+        assert!(kept_here(&priya, &j) && kept_on_remote(&mut priya, &j));
+        assert_eq!(priya.host("Db").port, Some(2207));
+        assert_eq!(
+            marco.sync().state,
+            SyncState::UpToDate,
+            "nothing rewritten for Marco"
+        );
+    }
+
+    /// Review N1: a change whose manifest names the wrong parent and that no member signed is
+    /// unsigned, and taken off on its own; the same mismatch signed by a member waits.
+    pub fn a_mismatch_no_member_signed_is_pushed_off_and_a_members_waits(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, marco) = team(&w, &rt);
+        let vault = priya.vault.id();
+        let eve = dev("eve-laptop");
+        for (who, port) in [(&eve, 1), (&marco.dev, 2)] {
+            let d = TempDir::new().unwrap();
+            let (s, root, p) = scratch_at_tip(&w, &rt, &d);
+            let repo = git2::Repository::open(&root).unwrap();
+            // A signed change on P, then the same signed message on a child of P: its
+            // manifest names P, its real parent is c1.
+            signed_files_as(
+                &root,
+                vault,
+                &marco.dev,
+                &[(&format!("hosts/prod/a{port}.toml"), Some(host_bytes("A")))],
+                "a",
+            );
+            let c1 = repo.head().unwrap().peel_to_commit().unwrap();
+            let pc = repo
+                .find_commit(git2::Oid::from_str(&p.0).unwrap())
+                .unwrap();
+            repo.set_head_detached(pc.id()).unwrap();
+            repo.reset(pc.as_object(), git2::ResetType::Hard, None)
+                .unwrap();
+            signed_files_as(
+                &root,
+                vault,
+                who,
+                &[(&format!("hosts/prod/b{port}.toml"), Some(host_bytes("B")))],
+                "b",
+            );
+            let c2 = repo.head().unwrap().peel_to_commit().unwrap();
+            let sig = git2::Signature::now("t", "t@localhost").unwrap();
+            let bad = repo
+                .commit(
+                    None,
+                    &sig,
+                    &sig,
+                    c2.message_raw().unwrap(),
+                    &c2.tree().unwrap(),
+                    &[&c1],
+                )
+                .unwrap();
+            let bad = ChangeId(bad.to_string());
+            push_raw(&w, &rt, &s, &bad);
+            let o = priya.sync();
+            if port == 1 {
+                assert!(o.refused_removed, "{o:?}");
+                assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+                assert_eq!(priya.remote_tip(), Some(priya.head()));
+                assert!(kept_here(&priya, &bad));
+            } else {
+                assert!(!o.refused_removed, "{o:?}");
+                assert!(o
+                    .refused
+                    .iter()
+                    .any(|(c, r)| *c == bad && *r == Reason::ParentsMismatch));
+                assert_eq!(priya.remote_tip(), Some(bad));
+            }
+        }
+    }
+
+    /// Review N2: a server that won't keep the replaced tip gets nothing: `main` stays, the round
+    /// says why, and the tip is kept on this device.
+    pub fn a_server_that_wont_keep_the_tip_gets_nothing(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, _marco) = team(&w, &rt);
+        // A ref at `refs/hopkeel/refused` itself: no ref can be created under it. (The shared
+        // Gitea repository may hold earlier tests' kept refs: they go first.)
+        let mut s = GitStore::open(&priya.root).unwrap();
+        for (name, _) in priya.remote.fetch_refs(&mut s, REFUSED).unwrap() {
+            priya.remote.delete_ref(&name).unwrap();
+        }
+        let blocker = REFUSED.trim_end_matches('/');
+        priya.remote.push_ref(&s, blocker, b"x").unwrap();
+        let u = outside_edit(&w, &rt);
+        let o = priya.sync();
+        assert!(!o.refused_removed, "{o:?}");
+        match &o.state {
+            SyncState::PushFailed(m) => assert!(
+                m.contains(
+                    "the server didn't keep the changes this would replace, so nothing was sent"
+                ),
+                "{m}"
+            ),
+            s => panic!("{s:?}"),
+        }
+        assert_eq!(priya.remote_tip(), Some(u.clone()), "main didn't move");
+        assert!(kept_here(&priya, &u));
+        priya.remote.delete_ref(blocker).unwrap();
+    }
+
     // ---- Minimal team vaults, review round ----
 
     /// The remote's main as `p`'s scratch clone reads it, and whether the remote holds the
@@ -4177,4 +4358,16 @@ scenario!(
 scenario!(
     a_merged_reseal_never_keeps_a_removed_reader,
     a_merged_reseal_never_keeps_a_removed_reader_on_gitea
+);
+scenario!(
+    a_removal_past_an_oversized_change_keeps_a_members_change_beside_it,
+    a_removal_past_an_oversized_change_keeps_a_members_change_beside_it_on_gitea
+);
+scenario!(
+    a_mismatch_no_member_signed_is_pushed_off_and_a_members_waits,
+    a_mismatch_no_member_signed_is_pushed_off_and_a_members_waits_on_gitea
+);
+scenario!(
+    a_server_that_wont_keep_the_tip_gets_nothing,
+    a_server_that_wont_keep_the_tip_gets_nothing_on_gitea
 );

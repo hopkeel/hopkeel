@@ -1452,7 +1452,7 @@ impl AppState {
             })?;
             let mut trust =
                 invite::pin_trust(vault, &fu, &anchor).map_err(|e| pin_failed(e.into()))?;
-            let out = engine::checkout_trusted(&mut *store, &mut trust)?;
+            let out = engine::checkout_trusted(&mut *store, &mut trust, false)?;
             let head = trust
                 .trusted_head
                 .clone()

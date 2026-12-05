@@ -85,9 +85,10 @@ pub trait SyncProvider: Send + Sync {
     fn clone_into(&self, dir: &Path) -> Result<Box<dyn VaultStore>>;
     /// True when the remote has no `main`.
     fn is_empty(&self) -> Result<bool>;
-    /// `push` with the lease `lease` (the tip just fetched), also setting ref `keep` (under
-    /// `refs/hopkeel/`) to `lease` on the remote in the same push, so the tip it replaces is kept,
-    /// never lost. A remote that can't keep it refuses (`InvalidInput`) and pushes nothing.
+    /// `push` with the lease `lease` (the tip just fetched), first setting ref `keep` (under
+    /// `refs/hopkeel/`) to `lease` on the remote on its own, so the tip it replaces is kept, never
+    /// lost: `main` moves only once the server has `keep`. A server that refuses `keep` gets
+    /// nothing (`Rejected`, saying so); a remote with no refs to keep refuses (`InvalidInput`).
     fn push_keeping(
         &self,
         s: &dyn VaultStore,

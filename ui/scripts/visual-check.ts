@@ -322,6 +322,7 @@ const SCENES: [string, number, number, string?][] = [
   ["simple-members", 1400, 820],
   ["simple-member-menu", 1400, 820],
   ["simple-sync-refused", 1400, 820],
+  ["simple-remove-refused", 1400, 820],
   ["simple-rotate", 1400, 820],
   ["simple-settings", 1400, 820],
   ["simple-folder-access", 1400, 820],

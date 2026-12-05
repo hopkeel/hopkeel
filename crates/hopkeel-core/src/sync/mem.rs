@@ -85,14 +85,15 @@ impl MemRemote {
         copy(local, &self.h);
         {
             let mut r = lock(&self.h);
+            // The keep ref first, as the git remote's push sets it.
+            if let (Some(k), Some(l)) = (keep, force_with_lease) {
+                r.refs.insert(k.into(), l.clone());
+            }
             // Compare-and-swap, as the git remote's push is.
             if r.refs.get(MAIN) != tip.as_ref() {
                 return Ok(PushOutcome::RemoteAhead);
             }
             r.refs.insert(MAIN.into(), head.clone());
-            if let (Some(k), Some(l)) = (keep, force_with_lease) {
-                r.refs.insert(k.into(), l.clone());
-            }
         }
         lock(local).refs.insert(INCOMING.into(), head.clone());
         Ok(PushOutcome::Pushed)

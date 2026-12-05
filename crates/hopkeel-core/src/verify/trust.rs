@@ -268,6 +268,18 @@ impl Walk<'_> {
 /// `trust.admins` starts trust, and only its ancestors count as unchecked history. The new head is
 /// the newest trusted change that descends from the old one. Updates `trust.trusted_head`.
 pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -> Result<Advance> {
+    advance_marked(store, trust, tip, HashMap::new())
+}
+
+/// `advance`, with `marked` held untrusted for their reasons before anything is judged: they are
+/// never judged, so their files are never read (an admin's removal past an oversized change,
+/// review I6). A change beside them still verifies.
+pub(crate) fn advance_marked(
+    store: &dyn VaultStore,
+    trust: &mut TrustState,
+    tip: &ChangeId,
+    marked: HashMap<ChangeId, Reason>,
+) -> Result<Advance> {
     let h0 = trust.trusted_head.clone();
     let mut kept = true;
     for p in &trust.pending_policy {
@@ -304,7 +316,7 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     // Changes held back for this pass, rerunning from scratch each time one is added: side
     // changes a merge in range shows to be stale against the other side (revocation wins, in any
     // walk order), and endorses whose verdict lapsed once more history became trusted.
-    let mut demoted: HashMap<ChangeId, Reason> = HashMap::new();
+    let mut demoted: HashMap<ChangeId, Reason> = marked;
     // Endorses judged Verified at some point of this advance: only these ever vouched.
     let mut vouched: HashSet<ChangeId> = HashSet::new();
     let (endorsed, verdicts) = loop {

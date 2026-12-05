@@ -5,12 +5,19 @@
 import { NONE } from "./devicesIpc";
 
 const SCENE = new URLSearchParams(location.search).get("s") ?? "";
-export const SC = SCENE.startsWith("owner-sc-") || SCENE === "simple-sync-refused";
+export const SC = SCENE.startsWith("owner-sc-") || SCENE === "simple-sync-refused" || SCENE === "simple-remove-refused";
 /** How many changes came in to Infra Team. */
 const IN = SCENE.startsWith("owner-sc-many") ? 12 : SCENE === "owner-sc-accept" ? 4 : 2;
 const PROBLEM = SCENE === "owner-sc-problem";
 /** Board M3SimpleTeam 3: a change from outside the team refused, and what members changed. */
 const REFUSED = SCENE === "simple-sync-refused";
+/** Review I5/N7: an admin's "Remove refused changes…" confirm over a mixed list still on the server. */
+const REMOVE = SCENE === "simple-remove-refused";
+const BLOCKING = [
+  { id: "e".repeat(40), short: "eeeeeee", why: "Signed by a device this vault doesn't list", at: 50 * 60 },
+  { id: "f".repeat(40), short: "fffffff", why: "Marco's access changed since this was made", at: 40 * 60, by: "Marco" },
+  { id: "a".repeat(40), short: "aaaaaaa", why: "Holds a file too large for a vault", at: 30 * 60 },
+];
 const now = () => Math.floor(Date.now() / 1000);
 const today = (h: number, m: number) => {
   const d = new Date();
@@ -47,20 +54,33 @@ const vaults = () => [
     state: PROBLEM ? { type: "PushFailed", reason: "the server refused the sign-in" } : { type: "UpToDate" },
     unverified: 0,
     ready_to_send: sent || REFUSED ? 0 : 3,
-    refused: REFUSED
+    refused: REMOVE
       ? {
           kind: "outside",
-          changes: [
-            {
-              id: "d".repeat(40),
-              short: "ddddddd",
-              kind: "outside",
-              why: "Signed by a device this vault doesn't list",
-              at: now() - 3 * 60,
-            },
-          ],
+          waiting: true,
+          changes: BLOCKING.map((c, i) => ({
+            id: c.id,
+            short: c.short,
+            kind: (["outside", "stale", "outside"] as const)[i],
+            why: c.why,
+            at: now() - c.at,
+            removed: false,
+          })),
         }
-      : null,
+      : REFUSED
+        ? {
+            kind: "outside",
+            changes: [
+              {
+                id: "d".repeat(40),
+                short: "ddddddd",
+                kind: "outside",
+                why: "Signed by a device this vault doesn't list",
+                at: now() - 3 * 60,
+              },
+            ],
+          }
+        : null,
   },
   {
     ...base,
@@ -227,6 +247,11 @@ export function syncCenterResult(cmd: string, args: unknown): unknown {
     }
     case "dismiss_refused":
       return null;
+    case "preview_remove_refused":
+      return {
+        tip: "a".repeat(40),
+        changes: BLOCKING.map((c) => ({ id: c.id, short: c.short, by: c.by ?? null, why: c.why, at: now() - c.at })),
+      };
     default:
       return NONE;
   }

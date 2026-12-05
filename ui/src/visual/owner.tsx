@@ -329,6 +329,14 @@ function scScene(scene: string): Scene {
       if (scene === "owner-sc-all") return at(undefined, ".sc-ar", () => settled(ready));
       if (scene === "owner-sc-came-in" || scene === "owner-sc-accept") return at("v1", ".sc-row", () => settled(ready));
       if (scene === "simple-sync-refused") return at("t1", ".sc-list .sc-row", () => settled(ready));
+      if (scene === "simple-remove-refused")
+        return at("t1", ".sc-prob .btn", () => {
+          const open = [...document.querySelectorAll<HTMLElement>(".sc-prob .btn")].find(
+            (b) => b.textContent === "Remove refused changes…",
+          );
+          open?.click();
+          when("[role=dialog] .sc-rml li", () => settled(ready));
+        });
       if (scene.startsWith("owner-sc-many"))
         return at("v1", ".sc-row:nth-child(12)", () => {
           const body = document.querySelector(".sc-body");
@@ -351,7 +359,8 @@ function scScene(scene: string): Scene {
 }
 
 export function ownerScene(scene: string): Scene | null {
-  if (scene.startsWith("owner-sc-") || scene === "simple-sync-refused") return scScene(scene);
+  if (scene.startsWith("owner-sc-") || scene === "simple-sync-refused" || scene === "simple-remove-refused")
+    return scScene(scene);
   if (scene.startsWith("owner-r4-")) return r4Scene(scene);
   if (scene.startsWith("owner-r2-")) return r2Scene(scene);
   if (scene.startsWith("owner-r3-")) return r3Scene(scene);

@@ -1669,6 +1669,8 @@ export type RemoteEntryDto = {
 
 /**  One change "Remove refused changes…" would take off, as its confirm shows it. */
 export type RemoveItemDto = {
+	id: string,
+	/**  The first 7 characters of `id`. */
 	short: string,
 	/**  The member who signed it, or None: no member did. */
 	by: string | null,

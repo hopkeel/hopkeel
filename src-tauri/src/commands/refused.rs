@@ -22,7 +22,8 @@ use crate::error::{AppError, Result};
 use crate::state::{blocking, guard, parse_id, AppState, Emitter};
 use crate::sync_service::{round, Op};
 
-/// The most refused changes kept per vault (the newest).
+/// The most changes already taken off kept per vault (the newest); every change still blocking is
+/// kept, so the list always holds what the footer counts (N5).
 const KEEP: usize = 50;
 
 /// Who a refusal is about, for the Sync center's words.
@@ -70,6 +71,8 @@ pub struct RefusedDto {
 /// One change "Remove refused changes…" would take off, as its confirm shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct RemoveItemDto {
+    pub id: String,
+    /// The first 7 characters of `id`.
     pub short: String,
     /// The member who signed it, or None: no member did.
     pub by: Option<String>,
@@ -171,7 +174,11 @@ pub(crate) fn record(
         );
         new += u32::from(said(kind));
     }
-    r.changes.truncate(KEEP);
+    let mut off = 0;
+    r.changes.retain(|c| {
+        off += usize::from(c.removed);
+        !c.removed || off <= KEEP
+    });
     let kept: Vec<String> = r.changes.iter().map(|c| c.id.clone()).collect();
     r.dismissed.retain(|d| kept.contains(d));
     if r.changes == before {
@@ -248,6 +255,7 @@ impl AppState {
                 changes: items
                     .iter()
                     .map(|i| RemoveItemDto {
+                        id: i.id.0.clone(),
                         short: i.id.0.get(..7).unwrap_or(&i.id.0).to_owned(),
                         by: i.by.clone(),
                         why: reason_text(&i.reason, false),
@@ -380,6 +388,16 @@ mod tests {
         assert_eq!(record(d.path(), v, 14, &[], false), 0, "kept after it left");
         dismiss(d.path(), v).unwrap();
         assert!(shown(d.path(), v).is_none());
+        // N5: every blocking change is kept, however many; only removed ones are capped.
+        let many: Vec<(ChangeId, Reason)> = (0..KEEP + 7)
+            .map(|i| (ChangeId(format!("{i:040}")), Reason::UnknownDevice))
+            .collect();
+        record(d.path(), v, 20, &many, false);
+        assert_eq!(shown(d.path(), v).unwrap().changes.len(), KEEP + 7);
+        record(d.path(), v, 21, &many, true);
+        assert_eq!(record(d.path(), v, 22, &[], false), 0);
+        assert_eq!(shown(d.path(), v).unwrap().changes.len(), KEEP);
+        dismiss(d.path(), v).unwrap();
         assert_eq!(
             record(
                 d.path(),
