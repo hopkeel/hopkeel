@@ -277,6 +277,10 @@ async fn connect(host: &url::Host<String>, port: u16) -> std::io::Result<tokio::
 }
 
 /// `wss://…/websocket-tunnel?token=…&…`, every value percent-encoded, in a wiped buffer.
+///
+/// The token has to be in the query: Guacamole 1.6's tunnel doesn't read the `Guacamole-Token`
+/// header (probed against the fixture, final review M6: header only closes with 769, signed
+/// out). So a reverse proxy's access log on the server can record it; nothing on this device does.
 fn tunnel_url(base: &url::Url, s: &Session, p: &TunnelParams) -> Result<Zeroizing<String>> {
     let bad = || CoreError::Guac("has an address Hopkeel can't use".into());
     let mut u = base.join("websocket-tunnel").map_err(|_| bad())?;
@@ -349,7 +353,9 @@ pub fn status_words(code: u32) -> Option<TunnelEnd> {
     let dropped = |s: &str| Some(TunnelEnd::Dropped(s.to_string()));
     match code {
         0x0000..=0x00FF => None,
-        0x0301 | 0x0303 => Some(TunnelEnd::SignInNeeded),
+        // Only "unauthorized" means the sign-in is gone. "Forbidden" is about the connection.
+        0x0301 => Some(TunnelEnd::SignInNeeded),
+        0x0303 => ended("You don't have access to that connection."),
         0x0201 => ended("The remote desktop server is too busy. Try again in a moment."),
         // The upstream timed out, failed, wasn't found or is unavailable: the desktop's network.
         0x0202 | 0x0203 | 0x0207 | 0x0208 => dropped("The desktop couldn't be reached."),
@@ -366,10 +372,16 @@ pub fn status_words(code: u32) -> Option<TunnelEnd> {
     }
 }
 
-/// A WebSocket close code as an ending. The server closes with a WebSocket code for its own
-/// status (1008: not allowed, 1011: failed). 1001 (going away) and 1012 (restarting) are the
-/// server leaving, an end nobody chose.
-fn close_words(code: Option<u16>) -> TunnelEnd {
+/// A WebSocket close as an ending. The server puts its own Guacamole status in the reason, as a
+/// decimal number, and a WebSocket code that several statuses share (1008: not allowed, 1011:
+/// failed) in the code; the status decides, as in the server's own client (final review I1).
+/// Without a status, the code: 1008 is the sign-in refused, 1001 (going away) and 1012
+/// (restarting) are the server leaving, an end nobody chose.
+fn close_words(code: Option<u16>, reason: &str) -> TunnelEnd {
+    if let Ok(status) = reason.trim().parse::<u32>() {
+        return status_words(status)
+            .unwrap_or_else(|| TunnelEnd::Ended("The desktop closed the session.".into()));
+    }
     match code {
         Some(1008) => TunnelEnd::SignInNeeded,
         Some(1011) => TunnelEnd::Dropped("The remote desktop server failed.".into()),
@@ -464,7 +476,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
                         Some(Ok(Message::Text(t))) => t,
                         Some(Ok(Message::Close(frame))) => {
                             self.deliver(&mut batch).await?;
-                            return Err(close_words(frame.map(|f| u16::from(f.code))));
+                            let (code, reason) = frame.map_or((None, String::new()), |f| {
+                                (Some(u16::from(f.code)), f.reason.to_string())
+                            });
+                            return Err(close_words(code, &reason));
                         }
                         Some(Ok(_)) => continue,
                         Some(Err(_)) | None => {
@@ -494,7 +509,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
                             }
                             Step::End(end) => {
                                 self.deliver(&mut batch).await?;
-                                let _ = self.ws.close(None).await;
+                                // A server that stopped reading must not hold the end up.
+                                let _ = tokio::time::timeout(
+                                    Duration::from_secs(2),
+                                    self.ws.close(None),
+                                )
+                                .await;
                                 return Err(end);
                             }
                         }
@@ -550,21 +570,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
         if kept.is_empty() {
             return Ok(());
         }
-        if self.ws.send(Message::text(kept)).await.is_err() {
-            return Err(self.unreachable());
-        }
-        Ok(())
+        self.send(kept).await
     }
 
     async fn ping_now(&mut self) -> std::result::Result<(), TunnelEnd> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        let msg = protocol::encode("", &["ping", &now.to_string()]);
-        if self.ws.send(Message::text(msg)).await.is_err() {
-            return Err(self.unreachable());
+        self.send(protocol::encode("", &["ping", &now.to_string()]))
+            .await
+    }
+
+    /// Sends `text` to the server. A server that reads nothing (a black-holed connection)
+    /// holds the send up, so a close ends it too (final review M1, N2).
+    async fn send(&mut self, text: String) -> std::result::Result<(), TunnelEnd> {
+        let control = self.control.clone();
+        tokio::select! {
+            r = self.ws.send(Message::text(text)) => match r {
+                Ok(()) => Ok(()),
+                Err(_) => Err(self.unreachable()),
+            },
+            () = control.closed() => Err(self.hang_up().await),
         }
-        Ok(())
     }
 
     /// Hands the batch to the app, waiting while its queue is full. While it waits, input
@@ -612,16 +639,17 @@ enum Side {
 
 /// Holds clipboard streams back while sharing is off (M3b-R7, review M2): a `clipboard`
 /// instruction opens a stream that its `blob`s and `end` follow. Each side numbers its own
-/// streams. Only text is ever shared.
+/// streams. Only text is ever shared. A stream passes or drops whole, by the toggle when it
+/// opened (final review M1, N1): a toggle mid-stream never leaves a blob without its stream.
 #[derive(Default)]
 struct ClipFilter {
-    /// Open clipboard streams by number: whether they carry text.
+    /// Open clipboard streams by number: whether they pass (text, and sharing on when opened).
     server: std::collections::HashMap<String, bool>,
     app: std::collections::HashMap<String, bool>,
 }
 
 impl ClipFilter {
-    /// Whether `i` from `side` passes, with sharing `share` now.
+    /// Whether `i` from `side` passes, with sharing `share` now (which only a new stream reads).
     ///
     /// Errors: an ending, when a side opens more clipboard streams than any client would.
     fn passes(
@@ -643,17 +671,17 @@ impl ClipFilter {
                         "The remote desktop sent more clipboard data than Hopkeel accepts.".into(),
                     ));
                 }
-                streams.insert(stream.to_string(), text);
+                streams.insert(stream.to_string(), text && share);
                 Ok(text && share)
             }
             op @ ("blob" | "end") => {
                 let stream = i.arg(0).unwrap_or_default();
                 match streams.get(stream).copied() {
-                    Some(text) => {
+                    Some(pass) => {
                         if op == "end" {
                             streams.remove(stream);
                         }
-                        Ok(text && share)
+                        Ok(pass)
                     }
                     // Images and audio from the server; from the app, no other stream is in
                     // scope.
@@ -884,6 +912,54 @@ mod tests {
         assert_eq!(non_ping(&mut server).await, clip);
     }
 
+    /// Final review M1 (N1): a stream passes or drops as a whole, decided when it opens; a
+    /// toggle mid-stream applies to the next stream, so no blob is left without its stream and
+    /// no stream without its end.
+    #[test]
+    fn a_clipboard_stream_passes_or_drops_whole_by_the_toggle_at_its_start() {
+        let p = |s: &str| protocol::parse_all(s).unwrap().remove(0);
+        let mut f = ClipFilter::default();
+        for side in [Side::Server, Side::App] {
+            // Opened while on: the rest passes after the toggle goes off.
+            assert_eq!(
+                f.passes(side, &p("9.clipboard,1.1,10.text/plain;"), true),
+                Ok(true)
+            );
+            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), false), Ok(true));
+            assert_eq!(f.passes(side, &p("3.end,1.1;"), false), Ok(true));
+            // Opened while off: the rest stays put after the toggle goes on.
+            assert_eq!(
+                f.passes(side, &p("9.clipboard,1.2,10.text/plain;"), false),
+                Ok(false)
+            );
+            assert_eq!(f.passes(side, &p("4.blob,1.2,4.QUFB;"), true), Ok(false));
+            assert_eq!(f.passes(side, &p("3.end,1.2;"), true), Ok(false));
+            // The next stream follows the toggle now.
+            assert_eq!(
+                f.passes(side, &p("9.clipboard,1.3,10.text/plain;"), true),
+                Ok(true)
+            );
+            assert_eq!(f.passes(side, &p("3.end,1.3;"), true), Ok(true));
+        }
+    }
+
+    /// Final review M1 (N2): a send the server never reads (a black-holed connection) must not
+    /// keep the relay from its close.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_ends_a_tunnel_stuck_sending_to_a_server_that_reads_nothing() {
+        let (t, _server) = pair(1024).await;
+        let (input, _out, task, control) = start_with(t, Control::new(false));
+        input
+            .send("3.key,5.65307,1.1;".repeat(8 * 1024))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished(), "stuck in the send");
+        control.close();
+        let end = tokio::time::timeout(Duration::from_secs(5), task).await;
+        assert_eq!(end.expect("the relay ended").unwrap(), TunnelEnd::Closed);
+    }
+
     #[test]
     fn the_endpoint_of_an_ipv6_literal_is_its_bare_address() {
         // Review M4: `[::1]` with brackets is neither a host to connect to nor a TLS name.
@@ -1050,6 +1126,21 @@ mod tests {
             .unwrap();
         assert_eq!(task.await.unwrap(), TunnelEnd::SignInNeeded);
 
+        // The server's status in the reason wins over the code (final review I1).
+        let (t, mut server) = pair(1 << 20).await;
+        let (_in, _out, task) = start(t);
+        server
+            .close(Some(tungstenite::protocol::CloseFrame {
+                code: tungstenite::protocol::frame::coding::CloseCode::Policy,
+                reason: "517".into(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            task.await.unwrap(),
+            TunnelEnd::Ended("That connection is in use.".into())
+        );
+
         let (t, server) = pair(1 << 20).await;
         let (_in, _out, task) = start(t);
         drop(server);
@@ -1159,20 +1250,69 @@ mod tests {
         ] {
             assert!(chosen(status_words(code)), "{code:#06x}");
         }
-        assert!(matches!(close_words(Some(1011)), TunnelEnd::Dropped(_)));
+        assert!(matches!(close_words(Some(1011), ""), TunnelEnd::Dropped(_)));
         // The server going away or restarting (a gateway redeployed): nobody chose that end.
-        assert!(matches!(close_words(Some(1001)), TunnelEnd::Dropped(_)));
-        assert!(matches!(close_words(Some(1012)), TunnelEnd::Dropped(_)));
-        assert!(matches!(close_words(Some(1000)), TunnelEnd::Ended(_)));
-        assert!(matches!(close_words(None), TunnelEnd::Ended(_)));
-        assert_eq!(close_words(Some(1008)), TunnelEnd::SignInNeeded);
+        assert!(matches!(close_words(Some(1001), ""), TunnelEnd::Dropped(_)));
+        assert!(matches!(close_words(Some(1012), ""), TunnelEnd::Dropped(_)));
+        assert!(matches!(close_words(Some(1000), ""), TunnelEnd::Ended(_)));
+        assert!(matches!(close_words(None, ""), TunnelEnd::Ended(_)));
+        assert_eq!(close_words(Some(1008), ""), TunnelEnd::SignInNeeded);
+    }
+
+    /// Final review I1: the server's own status rides in the close reason, as a decimal number;
+    /// several statuses share close code 1008. The code is only the fallback.
+    #[test]
+    fn a_close_reads_the_status_in_its_reason_first() {
+        let ended = |s: &str| TunnelEnd::Ended(s.to_string());
+        for (code, reason, want) in [
+            (Some(1008), "517", ended("That connection is in use.")),
+            (
+                Some(1008),
+                "797",
+                ended("Too many remote desktop sessions are open."),
+            ),
+            (Some(1008), "769", TunnelEnd::SignInNeeded),
+            (
+                Some(1008),
+                "771",
+                ended("You don't have access to that connection."),
+            ),
+            (
+                Some(1008),
+                "513",
+                ended("The remote desktop server is too busy. Try again in a moment."),
+            ),
+            (
+                Some(1011),
+                "514",
+                TunnelEnd::Dropped("The desktop couldn't be reached.".into()),
+            ),
+            // No status, or not a number: the code decides, as before.
+            (Some(1008), "", TunnelEnd::SignInNeeded),
+            (Some(1008), "nope", TunnelEnd::SignInNeeded),
+            (
+                Some(1011),
+                "",
+                TunnelEnd::Dropped("The remote desktop server failed.".into()),
+            ),
+            // Success in the reason is a plain end.
+            (Some(1000), "0", ended("The desktop closed the session.")),
+        ] {
+            assert_eq!(close_words(code, reason), want, "{code:?} {reason:?}");
+        }
     }
 
     #[test]
     fn statuses_read_as_plain_words() {
         assert_eq!(status_words(0), None);
         assert_eq!(status_words(0x0301), Some(TunnelEnd::SignInNeeded));
-        assert_eq!(status_words(0x0303), Some(TunnelEnd::SignInNeeded));
+        // Forbidden is about the connection, not the sign-in: only 0x0301 asks to sign in again.
+        assert_eq!(
+            status_words(0x0303),
+            Some(TunnelEnd::Ended(
+                "You don't have access to that connection.".into()
+            ))
+        );
         assert_eq!(
             status_words(0x020B),
             Some(TunnelEnd::Ended("The desktop closed the session.".into()))

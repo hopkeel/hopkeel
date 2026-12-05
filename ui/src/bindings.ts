@@ -368,7 +368,8 @@ export const commands = {
 	/**
 	 *  Signs in to a server. With no answers: a password server answers `Needs` with its fields; a
 	 *  single sign-on server opens the sign-in window and answers once it is done. Errors in plain
-	 *  words: `Cancelled` (closed or timed out), `AuthFailed` (refused), `SignInExpired`.
+	 *  words: `Cancelled` (the window closed), `SignInTimedOut` (5 minutes passed), `SignInBlocked`
+	 *  (it tried to open an address that isn't https), `AuthFailed` (refused), `SignInExpired`.
 	 */
 	guacSignIn: (serverId: string, answers: GuacAnswer[], options?: InvokeOptions) => __TAURI_INVOKE<GuacSignIn>("guac_sign_in", { serverId, answers }, options),
 	/**  Signs out of a server, here and on the server; its tunnels close. */

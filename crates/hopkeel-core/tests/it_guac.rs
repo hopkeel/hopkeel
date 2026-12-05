@@ -773,6 +773,72 @@ fn a_signed_out_token_cannot_open_a_tunnel() {
     }
 }
 
+/// Final review I1: a connection only one session may hold, opened a second time while the
+/// first is up, is refused "in use" (close 1008, reason 517), never read as an expired sign-in.
+#[test]
+fn a_connection_in_use_is_refused_in_plain_words_not_as_a_sign_in() {
+    if !enabled() {
+        return;
+    }
+    targets_ready();
+    let session = password_sign_in("dana", "dana-it-password");
+    let g = server(PASSWORD);
+    let conn = by_name(&g.connections(&session).unwrap(), "Solo SSH").clone();
+    let params = TunnelParams {
+        data_source: conn.data_source.clone(),
+        connection: conn.id.clone(),
+        width: 1024,
+        height: 768,
+        dpi: 96,
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        // The first holds the connection: wait until it draws, so the server counts it.
+        let t = g.open_tunnel(&session, &params).await.unwrap();
+        let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+        let first = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
+        let mut all = String::new();
+        let deadline = tokio::time::Instant::now() + FIRST_FRAME;
+        while !draws_a_frame(&all) {
+            let b = tokio::time::timeout_at(deadline, out_rx.recv())
+                .await
+                .expect("Solo SSH drew no first frame")
+                .expect("Solo SSH ended before it drew");
+            for i in protocol::parse_all(&b).unwrap() {
+                if i.opcode() == "sync" {
+                    let ts = i.arg(0).unwrap().to_string();
+                    let _ = in_tx.send(protocol::encode("sync", &[&ts])).await;
+                }
+            }
+            all.push_str(&b);
+        }
+
+        // The second, with the same sign-in: in use, and the sign-in still works after.
+        let second = match g.open_tunnel(&session, &params).await {
+            Err(e) => panic!("the upgrade itself was refused: {e}"),
+            Ok(t) => {
+                let (_in2, in_rx2) = tokio::sync::mpsc::channel(4);
+                let (out_tx2, mut out_rx2) = tokio::sync::mpsc::channel(8);
+                let relay = tokio::spawn(t.run(in_rx2, out_tx2, Control::new(false)));
+                while out_rx2.recv().await.is_some() {}
+                relay.await.unwrap()
+            }
+        };
+        assert_eq!(
+            second,
+            TunnelEnd::Ended("That connection is in use.".into())
+        );
+        assert!(!g.connections(&session).unwrap().is_empty());
+
+        // Free the seat for the next run.
+        drop(in_tx);
+        drop(out_rx);
+        assert_eq!(first.await.unwrap(), TunnelEnd::Closed);
+    });
+    g.sign_out(&session).unwrap();
+}
+
 /// The token went over the wire (the proxy logs the tunnel URL, server side); it must appear in
 /// nothing the core hands the app: batches, endings, errors and their Debug forms.
 #[test]

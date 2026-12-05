@@ -21,11 +21,13 @@ Users
   lee     lee-it-password     9441, through OpenLDAP (TOTP off)
   olivia  olivia-it-password  9442, Keycloak OpenID
   sam     sam-it-password     9443, Keycloak SAML
+  dana    dana-it-password    9441, password only; sees only Solo SSH
 
-Connections, the same for every user (db/002-hopkeel.sql):
+Connections, the same for every user but dana (db/002-hopkeel.sql):
   Desktops/Office RDP    rdp:3389  xrdp + Xfce, desk / desk-it-password, security tls, ignore-cert
   Desktops/Lab/Lab VNC   vnc:5901  TigerVNC + Xfce, password vnc-it-password
   Build SSH              ssh:22    sshd, desk / desk-it-password
+  Solo SSH               ssh:22    as Build SSH, max_connections 1, dana only (the "in use" refusal)
 
 Notes
 - The TOTP extension refuses a code that was already used, so only one test signs in as ana.

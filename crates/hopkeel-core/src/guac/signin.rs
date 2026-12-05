@@ -4,9 +4,10 @@
 //! happens, and only acts on the answer: this module holds every rule, so they are tested
 //! here rather than through a webview.
 //!
-//! - Only `https:` is loaded (plus `about:blank`/`about:srcdoc`, which load nothing). Anything
-//!   else is cancelled without ending the sign-in: an identity provider's page may hold frames
-//!   or links the window simply refuses.
+//! - Only `https:` is loaded (plus `about:blank`/`about:srcdoc`, which load nothing). Scripts
+//!   and the page's own data (`javascript:`, `data:`, `blob:`, other `about:`) are cancelled
+//!   without ending the sign-in. Any other address (plain http, another app) is cancelled and
+//!   ends the sign-in at once ([`Finish::Blocked`]), since the flow can't go on without it.
 //! - The return is matched on the parsed address, never by prefix: OpenID comes back to the
 //!   `redirect_uri` (scheme, host, port, path) with `id_token` or `error` in the fragment; SAML
 //!   comes back to the server root with a non-empty `state` in the query, after the identity
@@ -49,6 +50,8 @@ pub enum Finish {
     Refused(Option<String>),
     /// It came back without an answer, or somewhere it shouldn't have.
     NotAccepted,
+    /// It tried to go to an address the window won't load: plain http, or another app.
+    Blocked,
 }
 
 #[derive(Debug)]
@@ -108,7 +111,14 @@ impl ReturnWatch {
         match url.scheme() {
             "https" => {}
             "about" if matches!(url.path(), "blank" | "srcdoc") => return Nav::Allow,
-            _ => return Nav::Block,
+            // Stays in the page (a script, the page's own data): refused, the sign-in goes on.
+            "about" | "javascript" | "data" | "blob" => return Nav::Block,
+            // Plain http, or another app: the sign-in can't go on, so it ends now rather than
+            // at the time-out (final review M4). The address is never kept or shown.
+            _ => {
+                self.done = true;
+                return Nav::Finish(Finish::Blocked);
+            }
         }
         // The OpenID return is on the server's origin (checked in `new`): any other origin is
         // the identity provider's business.
@@ -326,27 +336,48 @@ mod tests {
     }
 
     #[test]
-    fn only_https_loads_and_the_sign_in_goes_on() {
+    fn what_stays_in_the_page_is_refused_and_the_sign_in_goes_on() {
+        // Scripts and the page's own data load nothing from anywhere else: refused quietly.
         let mut w = openid(SERVER);
         for url in [
-            "http://login.idp.example/authorize",
-            "http://rdp.example.com/#id_token=t",
             "javascript:alert(1)",
             "data:text/html,<p>x</p>",
-            "file:///etc/passwd",
             "blob:https://login.idp.example/1234",
-            "tauri://localhost/",
-            "hopkeel://open/x",
-            "ms-outlook://open",
-            "mailto:help@idp.example",
             "about:config",
-            "ws://login.idp.example/",
         ] {
             assert!(matches!(check(&mut w, url), Nav::Block), "{url}");
         }
         // Still watching: the real return is taken.
         let (_, t) = answer(check(&mut w, "https://rdp.example.com/#id_token=t"));
         assert_eq!(t, "t");
+    }
+
+    /// Final review M4: an address the window won't load (plain http, or another app) ends the
+    /// sign-in at once, rather than leaving a stuck window until the time-out.
+    #[test]
+    fn an_address_off_https_ends_the_sign_in_at_once() {
+        for url in [
+            "http://login.idp.example/authorize",
+            "http://rdp.example.com/#id_token=t",
+            "file:///etc/passwd",
+            "tauri://localhost/",
+            "hopkeel://open/x",
+            "ms-outlook://open",
+            "msauth://broker",
+            "mailto:help@idp.example",
+            "ws://login.idp.example/",
+        ] {
+            let mut w = openid(SERVER);
+            assert!(
+                matches!(check(&mut w, url), Nav::Finish(Finish::Blocked)),
+                "{url}"
+            );
+            // Finished: nothing after it loads, the return included.
+            assert!(matches!(
+                check(&mut w, "https://rdp.example.com/#id_token=t"),
+                Nav::Block
+            ));
+        }
     }
 
     #[test]

@@ -52,6 +52,10 @@ pub struct Guac {
     /// One client per server address, reused by sign-in, connection lists and tunnels.
     clients: Mutex<HashMap<String, Arc<Server>>>,
     tunnels: Mutex<HashMap<String, Live>>,
+    /// Each server's clipboard toggle, once changed on this run. Read and written only with
+    /// `tunnels` held, so a tunnel starts with the toggle as it is when it is added, however
+    /// long it took to connect (final review M1, N4). A server not in it has its file value.
+    share: Mutex<HashMap<EntityId, bool>>,
     /// Tests trust the fixture CA; the app trusts what the OS trusts (M3b-R3).
     #[cfg(test)]
     pub(crate) test_ca: Option<String>,
@@ -261,6 +265,24 @@ pub(crate) fn expired() -> AppError {
     AppError::new("SignInExpired", "The sign-in expired. Try again.")
 }
 
+/// The server refused the answer the identity provider at `idp_host` sent back for `field`.
+/// Guacamole answers a spent answer and a bad one alike, so the field decides (final review
+/// M3): a SAML `state` comes from the server's own callback a moment before, so a refusal means
+/// it was spent or expired; an OpenID `id_token` carries a fresh nonce used once, so a refusal
+/// is most likely the server's single sign-on set-up (a missing user name claim, say).
+fn exchange_refused(field: &str, idp_host: &str) -> AppError {
+    if field == "state" {
+        return expired();
+    }
+    AppError::new(
+        "AuthFailed",
+        format!(
+            "The server didn't accept the sign-in from {idp_host}. Ask its administrator to \
+             check the single sign-on settings."
+        ),
+    )
+}
+
 /// The single sign-on window's ending as an error, or the answer to exchange.
 fn sso_ending(f: Finish) -> std::result::Result<(String, SecretString), AppError> {
     match f {
@@ -272,6 +294,10 @@ fn sso_ending(f: Finish) -> std::result::Result<(String, SecretString), AppError
         Finish::Refused(None) => Err(AppError::new(
             "AuthFailed",
             "The identity provider refused the sign-in.",
+        )),
+        Finish::Blocked => Err(AppError::new(
+            "SignInBlocked",
+            "The sign-in tried to open an address Hopkeel won't load (not https).",
         )),
         Finish::NotAccepted => Err(AppError::new(
             "AuthFailed",
@@ -293,6 +319,17 @@ pub fn signin_label(id: EntityId) -> String {
 #[must_use]
 pub fn signin_title(server_name: &str, idp_host: &str) -> String {
     format!("Sign in to {server_name} — at {idp_host}")
+}
+
+/// The title for a page the window loaded: the host the user is typing at now, which moves when
+/// the first identity provider hands over to another (final review M4). `None` for a page
+/// with no host (`about:blank`): the title stays.
+#[must_use]
+pub fn page_title(server_name: &str, url: &tauri::Url) -> Option<String> {
+    if url.scheme() != "https" {
+        return None;
+    }
+    url.host_str().map(|h| signin_title(server_name, h))
 }
 
 /// `<root>/<server id>/<idp host>`: the window's data, kept per identity provider host so
@@ -471,8 +508,17 @@ pub(crate) fn open_signin_window<R: Runtime, M: Manager<R>>(
         b = b.data_store_identifier(data_store_id(entry.id, host_dir));
         let _ = std::fs::create_dir_all(&dir);
     }
+    let name = entry.name.clone();
     b.data_directory(dir)
         .on_navigation(nav)
+        // The main frame only: the title names the page the user is typing on (final review
+        // M4), never a frame inside it.
+        .on_page_load(move |w, p| {
+            if let Some(t) = page_title(&name, p.url()) {
+                // Best effort: a window that is closing has no title to keep.
+                let _ = w.set_title(&t);
+            }
+        })
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_download(|_, _| false)
         .build()
@@ -553,6 +599,9 @@ impl AppState {
             ));
         }
         let file = self.guac_servers_file();
+        // A clipboard change writes the file, the flag and the open tunnels in one hold of
+        // `tunnels`, so two quick toggles can't leave the file and the flag disagreeing.
+        let tunnels = share_clipboard.map(|_| guard(&self.guac.tunnels));
         file.update(id, |e| {
             if let Some(v) = stay_signed_in {
                 e.stay_signed_in = v;
@@ -561,12 +610,11 @@ impl AppState {
                 e.share_clipboard = v;
             }
         })?;
-        if let Some(on) = share_clipboard {
-            // Open sessions follow the toggle at once: the relay checks it per instruction.
-            for t in guard(&self.guac.tunnels)
-                .values()
-                .filter(|t| t.server == id)
-            {
+        if let (Some(on), Some(tunnels)) = (share_clipboard, tunnels) {
+            // Open sessions follow the toggle at once (each new clipboard stream reads it), and
+            // so does a tunnel still connecting, which reads `share` when it is added.
+            guard(&self.guac.share).insert(id, on);
+            for t in tunnels.values().filter(|t| t.server == id) {
                 t.control.set_share_clipboard(on);
             }
         }
@@ -582,8 +630,10 @@ impl AppState {
     }
 
     pub fn guac_sign_out_local(&self, id: EntityId) -> Option<Arc<Session>> {
+        // The session first: a tunnel still connecting then finds it gone (`guac_add_tunnel`).
+        let session = self.guac.sessions.sign_out(id);
         self.guac_close_server_tunnels(id);
-        self.guac.sessions.sign_out(id)
+        session
     }
 
     /// Returns the session to sign out on the server, and the macOS data stores to forget.
@@ -628,7 +678,68 @@ impl AppState {
     pub fn guac_close(&self, session_id: &str) {
         guard(&self.guac.tunnels).remove(session_id);
     }
+
+    /// Adds the tunnel server `id` opened with `session`; returns its id and control.
+    /// `file_share` is the server's clipboard toggle as read before the tunnel connected.
+    fn guac_add_tunnel(
+        &self,
+        id: EntityId,
+        session: &Arc<Session>,
+        file_share: bool,
+        input: mpsc::Sender<String>,
+        credit: Arc<Credit>,
+    ) -> Result<(String, tunnel::Control)> {
+        let mut tunnels = guard(&self.guac.tunnels);
+        // Signed out, signed in again, or the app locked while it connected: not kept. Sign-out
+        // and lock drop the session before they clear the tunnels, so checking here, under the
+        // tunnels lock, leaves no gap.
+        let held = self
+            .guac
+            .sessions
+            .session(id)
+            .is_ok_and(|s| Arc::ptr_eq(&s, session));
+        if !held {
+            return Err(CoreError::SignInNeeded.into());
+        }
+        let share = guard(&self.guac.share)
+            .get(&id)
+            .copied()
+            .unwrap_or(file_share);
+        let control = tunnel::Control::new(share);
+        let sid = EntityId::new().to_string();
+        tunnels.insert(
+            sid.clone(),
+            Live {
+                server: id,
+                input,
+                credit,
+                control: control.clone(),
+            },
+        );
+        Ok((sid, control))
+    }
+
+    /// Locking the app (final review M5, lead's ruling): every server is signed out here and
+    /// every tunnel closed, as SSH sessions end on lock. Returns each session with its
+    /// server's client, to sign out there in the background. The kept sign-in folders stay,
+    /// so with "Stay signed in" the next sign-in is silent.
+    pub(crate) fn guac_lock(&self) -> SignOuts {
+        // The sessions first: a tunnel still connecting then finds its session gone.
+        let taken = self.guac.sessions.sign_out_all();
+        guard(&self.guac.tunnels).clear();
+        taken
+            .into_iter()
+            .filter_map(|(id, session)| {
+                // A server removed meanwhile has nobody to tell.
+                let entry = self.guac_entry(id).ok()?;
+                Some((self.guac_client(&entry).ok()?, session))
+            })
+            .collect()
+    }
 }
+
+/// Sessions held here no longer, each with its server's client: sign them out there.
+pub(crate) type SignOuts = Vec<(Arc<Server>, Arc<Session>)>;
 
 /// What removing a server leaves to do outside the state.
 pub struct Removed {
@@ -640,7 +751,7 @@ pub struct Removed {
 
 /// Signs `session` out on the server in the background, best effort: it is valid there but no
 /// longer held here (review M1).
-fn sign_out_on_server(server: Arc<Server>, session: Arc<Session>) {
+pub(crate) fn sign_out_on_server(server: Arc<Server>, session: Arc<Session>) {
     tauri::async_runtime::spawn_blocking(move || {
         // Best effort: the server forgets it on its own when it expires.
         let _ = server.sign_out(&session);
@@ -652,6 +763,17 @@ fn close_signin_window<R: Runtime>(app: &AppHandle<R>, id: EntityId) {
     if let Some(w) = app.get_webview_window(&signin_label(id)) {
         // Best effort: a window already closing is gone either way.
         let _ = w.destroy();
+    }
+}
+
+/// Closes every sign-in window, as locking the app does (final review M5): their sign-ins end
+/// as cancelled, and the lock already made them finish into nothing.
+pub(crate) fn close_signin_windows<R: Runtime>(app: &AppHandle<R>) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with(SIGNIN_LABEL) {
+            // Best effort: a window already closing is gone either way.
+            let _ = w.destroy();
+        }
     }
 }
 
@@ -800,6 +922,7 @@ async fn sign_in_round<R: Runtime>(
         SignIn::Needs(fields) => Ok(Round::Needs(fields.into_iter().filter_map(field).collect())),
         SignIn::Redirect { field, sso } => {
             let (field, value) = single_sign_on(app, state, entry, &server, &field, &sso).await?;
+            let field_name = field.clone();
             let s = server.clone();
             let session = on_blocking(move || match field.as_str() {
                 "id_token" => s.exchange_id_token(&value),
@@ -807,10 +930,8 @@ async fn sign_in_round<R: Runtime>(
             })
             .await
             .map_err(|e| {
-                // The identity provider sent the user back with an answer the server refused:
-                // its nonce or state expired, or was already used.
                 if e.kind == "AuthFailed" {
-                    expired()
+                    exchange_refused(&field_name, &sso.idp_host)
                 } else {
                     e
                 }
@@ -853,23 +974,42 @@ async fn single_sign_on<R: Runtime>(
         // Best effort; the startup sweep catches what this misses.
         let _ = std::fs::remove_dir_all(root.join(entry.id.to_string()));
     }
-    match ending {
-        Some(f) => sso_ending(f),
-        None => Err(cancelled()),
-    }
+    ending_result(ending)
 }
 
-/// Waits for the window's ending: its finish, or `None` when the user closed it or `limit`
-/// passed (both read "Sign-in was cancelled").
+/// How the sign-in window ended.
+#[derive(Debug)]
+enum Ending {
+    /// The navigation rule finished it.
+    Finish(Finish),
+    /// The user closed it.
+    Closed,
+    /// [`SIGNIN_TIMEOUT`] passed.
+    TimedOut,
+}
+
+/// Waits for the window's ending: its finish, the user's close, or `limit` passing.
 async fn wait_ending(
     finish: &mut mpsc::Receiver<Finish>,
     gone: &mut mpsc::Receiver<()>,
     limit: Duration,
-) -> Option<Finish> {
+) -> Ending {
     tokio::select! {
-        f = finish.recv() => f,
-        _ = gone.recv() => None,
-        () = tokio::time::sleep(limit) => None,
+        f = finish.recv() => f.map_or(Ending::Closed, Ending::Finish),
+        _ = gone.recv() => Ending::Closed,
+        () = tokio::time::sleep(limit) => Ending::TimedOut,
+    }
+}
+
+/// The window's ending as the answer to exchange, or an error in plain words.
+fn ending_result(e: Ending) -> std::result::Result<(String, SecretString), AppError> {
+    match e {
+        Ending::Finish(f) => sso_ending(f),
+        Ending::Closed => Err(cancelled()),
+        Ending::TimedOut => Err(AppError::new(
+            "SignInTimedOut",
+            "The sign-in took longer than 5 minutes. Try again.",
+        )),
     }
 }
 
@@ -907,20 +1047,11 @@ pub(crate) async fn open(
         }
         Err(e) => return Err(e.into()),
     };
-    let session_id = EntityId::new().to_string();
     let (in_tx, in_rx) = mpsc::channel(INPUT_QUEUE);
     let (out_tx, out_rx) = mpsc::channel::<String>(tunnel::QUEUE);
     let credit = Arc::new(Credit::new());
-    let control = tunnel::Control::new(entry.share_clipboard);
-    guard(&state.guac.tunnels).insert(
-        session_id.clone(),
-        Live {
-            server: id,
-            input: in_tx,
-            credit: credit.clone(),
-            control: control.clone(),
-        },
-    );
+    let (session_id, control) =
+        state.guac_add_tunnel(id, &session, entry.share_clipboard, in_tx, credit.clone())?;
     let forward = forward(out_rx, credit, control.clone(), on_data);
     let state = state.clone();
     let sid = session_id.clone();
@@ -1038,7 +1169,8 @@ pub async fn guac_set_server_options(
 
 /// Signs in to a server. With no answers: a password server answers `Needs` with its fields; a
 /// single sign-on server opens the sign-in window and answers once it is done. Errors in plain
-/// words: `Cancelled` (closed or timed out), `AuthFailed` (refused), `SignInExpired`.
+/// words: `Cancelled` (the window closed), `SignInTimedOut` (5 minutes passed), `SignInBlocked`
+/// (it tried to open an address that isn't https), `AuthFailed` (refused), `SignInExpired`.
 #[tauri::command]
 #[specta::specta]
 pub async fn guac_sign_in(
@@ -1459,7 +1591,7 @@ mod tests {
         let rule = navigation_rule(watch, tx);
         let u = |s: &str| -> tauri::Url { s.parse().unwrap() };
         assert!(rule(&u("https://login.idp.example/authorize")));
-        assert!(!rule(&u("http://login.idp.example/")));
+        assert!(!rule(&u("javascript:void(0)")));
         // The return is cancelled (false) and handed over.
         assert!(!rule(&u("https://desktops.example/#id_token=tok-1")));
         assert!(!rule(&u("https://desktops.example/#id_token=tok-2")));
@@ -1483,22 +1615,24 @@ mod tests {
         ftx.try_send(finish()).unwrap();
         assert!(matches!(
             wait_ending(&mut frx, &mut grx, SIGNIN_TIMEOUT).await,
-            Some(Finish::Answer { .. })
+            Ending::Finish(Finish::Answer { .. })
         ));
         // The user closes the window.
         let (_ftx, mut frx) = mpsc::channel::<Finish>(1);
         let (gtx, mut grx) = mpsc::channel(1);
         gtx.try_send(()).unwrap();
-        assert!(wait_ending(&mut frx, &mut grx, SIGNIN_TIMEOUT)
-            .await
-            .is_none());
-        // Nothing for five minutes: not a moment before.
+        assert!(matches!(
+            wait_ending(&mut frx, &mut grx, SIGNIN_TIMEOUT).await,
+            Ending::Closed
+        ));
+        // Nothing for five minutes: not a moment before, and it says so (final review M3).
         let (_ftx, mut frx) = mpsc::channel::<Finish>(1);
         let (_gtx, mut grx) = mpsc::channel::<()>(1);
         let started = tokio::time::Instant::now();
-        assert!(wait_ending(&mut frx, &mut grx, SIGNIN_TIMEOUT)
-            .await
-            .is_none());
+        assert!(matches!(
+            wait_ending(&mut frx, &mut grx, SIGNIN_TIMEOUT).await,
+            Ending::TimedOut
+        ));
         assert_eq!(started.elapsed(), Duration::from_secs(300));
     }
 
@@ -1514,8 +1648,64 @@ mod tests {
         assert_eq!(e.message, "The identity provider refused the sign-in.");
         let e = sso_ending(Finish::NotAccepted).unwrap_err();
         assert_eq!(e.message, "The single sign-on was not accepted.");
+        // Final review M4: a blocked address ends the sign-in, in words, never the address.
+        let e = sso_ending(Finish::Blocked).unwrap_err();
+        assert_eq!(e.kind, "SignInBlocked");
+        assert_eq!(
+            e.message,
+            "The sign-in tried to open an address Hopkeel won't load (not https)."
+        );
+        // Closing the window is no error to show; the time-out is (final review M3).
+        assert_eq!(ending_result(Ending::Closed).unwrap_err().kind, "Cancelled");
+        let e = ending_result(Ending::TimedOut).unwrap_err();
+        assert_eq!(e.kind, "SignInTimedOut");
+        assert_eq!(
+            e.message,
+            "The sign-in took longer than 5 minutes. Try again."
+        );
         assert_eq!(cancelled().message, "Sign-in was cancelled");
         assert_eq!(expired().message, "The sign-in expired. Try again.");
+    }
+
+    /// Final review M3: the server answers a spent answer and a bad one alike (probed on 1.6:
+    /// 403 INVALID_CREDENTIALS, the same message), so the field decides. A SAML state comes
+    /// from the server's own callback a moment before: refused, it was spent or expired. An
+    /// OpenID token comes with a fresh nonce used once: refused, the server's single sign-on
+    /// set-up is the likely cause, and trying again won't help.
+    #[test]
+    fn a_refused_exchange_says_expired_only_for_a_spent_state() {
+        let e = exchange_refused("state", "login.idp.example");
+        assert_eq!(e.kind, "SignInExpired");
+        assert_eq!(e.message, "The sign-in expired. Try again.");
+        let e = exchange_refused("id_token", "login.idp.example");
+        assert_eq!(e.kind, "AuthFailed");
+        assert_eq!(
+            e.message,
+            "The server didn't accept the sign-in from login.idp.example. Ask its administrator \
+             to check the single sign-on settings."
+        );
+    }
+
+    /// Final review M4: the title names the host of the page the user is on, so a hand-over to
+    /// a federated identity provider shows where they are typing now.
+    #[test]
+    fn the_window_title_follows_the_page_host() {
+        let u = |s: &str| -> tauri::Url { s.parse().unwrap() };
+        assert_eq!(
+            page_title("Work", &u("https://login.idp.example/authorize?x=1")).as_deref(),
+            Some("Sign in to Work — at login.idp.example")
+        );
+        assert_eq!(
+            page_title("Work", &u("https://adfs.corp.example:8443/adfs/ls")).as_deref(),
+            Some("Sign in to Work — at adfs.corp.example")
+        );
+        // A look-alike name shows as the address it really is.
+        assert_eq!(
+            page_title("Work", &u("https://lоgin.idp.example/")).as_deref(),
+            Some("Sign in to Work — at xn--lgin-55d.idp.example")
+        );
+        assert_eq!(page_title("Work", &u("about:blank")), None);
+        assert_eq!(page_title("Work", &u("http://plain.example/")), None);
     }
 
     // ---- The window's data -------------------------------------------------------------------
@@ -1703,6 +1893,76 @@ mod tests {
         assert!(mine.shares_clipboard() && !other.shares_clipboard());
         let _ = s.guac_set_options(e.id, None, Some(false)).unwrap();
         assert!(!mine.shares_clipboard());
+    }
+
+    /// A signed-in state with one server; returns it, the server's entry and its session.
+    fn signed_in() -> (tempfile::TempDir, AppState, ServerEntry, Arc<Session>) {
+        let (d, mut s) = crate::state::test_support::state();
+        s.paths.guac_signin = d.path().join("guac-signin");
+        let e = s
+            .guac_servers_file()
+            .add("A", "https://a.example/")
+            .unwrap();
+        let a = s.guac.sessions.begin(e.id).unwrap();
+        let _ = s.guac.sessions.finish(a, Session::for_tests("ana"));
+        let session = s.guac.sessions.session(e.id).unwrap();
+        (d, s, e, session)
+    }
+
+    fn add(
+        s: &AppState,
+        e: &ServerEntry,
+        session: &Arc<Session>,
+        file_share: bool,
+    ) -> Result<tunnel::Control> {
+        let (input, _rx) = mpsc::channel(1);
+        s.guac_add_tunnel(e.id, session, file_share, input, Arc::new(Credit::new()))
+            .map(|(_, c)| c)
+    }
+
+    #[test]
+    fn a_tunnel_starts_with_the_clipboard_toggle_as_it_is_now() {
+        // Final review M1 (N4): the entry was read before the tunnel connected; the user
+        // changed the toggle meanwhile. The tunnel starts with the toggle as it is now.
+        let (_d, s, e, session) = signed_in();
+        let _ = s.guac_set_options(e.id, None, Some(true)).unwrap();
+        assert!(add(&s, &e, &session, false).unwrap().shares_clipboard());
+        let _ = s.guac_set_options(e.id, None, Some(false)).unwrap();
+        assert!(!add(&s, &e, &session, true).unwrap().shares_clipboard());
+        // Never changed on this run: the file's value.
+        let (_d, s, e, session) = signed_in();
+        assert!(add(&s, &e, &session, true).unwrap().shares_clipboard());
+    }
+
+    #[test]
+    fn a_tunnel_whose_session_went_while_it_connected_is_not_kept() {
+        // Signed out (or the app locked) while the tunnel connected: it must not land after.
+        let (_d, s, e, session) = signed_in();
+        let _ = s.guac_sign_out_local(e.id);
+        let err = add(&s, &e, &session, false).unwrap_err();
+        assert_eq!(err.kind, "SignInNeeded");
+        assert!(guard(&s.guac.tunnels).is_empty());
+    }
+
+    #[tokio::test]
+    async fn locking_signs_every_server_out_and_closes_every_tunnel() {
+        // Final review M5 (lead's ruling): as SSH sessions end on lock.
+        let (_d, s, e, session) = signed_in();
+        let control = add(&s, &e, &session, false).unwrap();
+        let out = s.guac_lock();
+        assert_eq!(out.len(), 1);
+        assert!(
+            Arc::ptr_eq(&out[0].1, &session),
+            "signed out on the server too"
+        );
+        assert_eq!(out[0].0.url(), "https://a.example/");
+        assert!(control.is_closed());
+        assert_eq!(s.guac.sessions.state(e.id), SignInState::SignedOut);
+        // And locking the app does it.
+        let a = s.guac.sessions.begin(e.id).unwrap();
+        let _ = s.guac.sessions.finish(a, Session::for_tests("ana"));
+        s.lock().await.unwrap();
+        assert_eq!(s.guac.sessions.state(e.id), SignInState::SignedOut);
     }
 
     #[tokio::test(start_paused = true)]

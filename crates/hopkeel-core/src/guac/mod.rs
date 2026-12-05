@@ -53,6 +53,21 @@ pub struct Session {
     pub data_sources: Vec<String>,
 }
 
+impl Session {
+    /// A session with a made-up token, for the app's tests. Test builds only (the `test-ca`
+    /// feature).
+    #[cfg(feature = "test-ca")]
+    #[must_use]
+    pub fn for_tests(username: &str) -> Self {
+        Session {
+            token: SecretString::from("test-token".to_string()),
+            username: username.into(),
+            data_source: "postgresql".into(),
+            data_sources: vec![],
+        }
+    }
+}
+
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")

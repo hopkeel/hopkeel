@@ -192,6 +192,23 @@ impl Sessions {
             s.session.take()
         })
     }
+
+    /// Signs every server out here, as locking the app does (final review M5): returns each
+    /// held session, to sign out on its server. Sign-ins under way finish into nothing.
+    pub fn sign_out_all(&self) -> Vec<(EntityId, Arc<Session>)> {
+        let mut g = self
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.iter_mut()
+            .filter_map(|(id, s)| {
+                s.attempt += 1;
+                s.state = None;
+                s.before = None;
+                s.session.take().map(|session| (*id, session))
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -219,6 +236,30 @@ mod tests {
         let a = t.begin(id).unwrap();
         let _ = won(t.finish(a, session(user)));
         t.session(id).unwrap()
+    }
+
+    #[test]
+    fn signing_everyone_out_hands_back_every_session_and_ends_sign_ins() {
+        let t = Sessions::new();
+        let (a, b, c) = (EntityId::new(), EntityId::new(), EntityId::new());
+        let sa = sign_in(&t, a, "ana");
+        let sb = sign_in(&t, b, "ben");
+        let pending = t.begin(c).unwrap();
+        let mut out = t.sign_out_all();
+        out.sort_by_key(|(_, s)| s.username.clone());
+        assert_eq!(out.len(), 2);
+        assert!(out[0].0 == a && Arc::ptr_eq(&out[0].1, &sa));
+        assert!(out[1].0 == b && Arc::ptr_eq(&out[1].1, &sb));
+        for id in [a, b, c] {
+            assert_eq!(t.state(id), SignInState::SignedOut);
+            assert!(t.session(id).is_err());
+        }
+        // The sign-in under way when it happened signs nobody in.
+        assert!(matches!(
+            t.finish(pending, session("cara")),
+            Finished::Lost(_)
+        ));
+        assert_eq!(t.state(c), SignInState::SignedOut);
     }
 
     #[test]

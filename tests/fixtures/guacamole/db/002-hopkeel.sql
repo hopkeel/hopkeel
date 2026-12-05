@@ -8,6 +8,7 @@
 --   lee    signs in through OpenLDAP (lee-it-password); here only for permissions, TOTP off
 --   olivia signs in through Keycloak OpenID; here only for permissions
 --   sam    signs in through Keycloak SAML; here only for permissions
+--   dana   password dana-it-password, TOTP off; sees only Solo SSH
 --
 -- Connection tree (RDP first: the protocol people use most)
 --   ROOT
@@ -15,7 +16,8 @@
 --   │   ├── Office RDP   (rdp → rdp:3389)
 --   │   └── Lab/
 --   │       └── Lab VNC  (vnc → vnc:5901)
---   └── Build SSH        (ssh → ssh:22)
+--   ├── Build SSH        (ssh → ssh:22)
+--   └── Solo SSH         (ssh → ssh:22, one session at a time; dana only)
 
 CREATE FUNCTION pg_temp.add_user(username text, password text) RETURNS void AS $$
 DECLARE salt bytea := sha256(convert_to(username || '-salt', 'UTF8'));
@@ -46,7 +48,8 @@ FROM (VALUES ('lee'), ('olivia'), ('sam')) v (u);
 
 SELECT pg_temp.set_attr('ana', 'guac-totp-key-secret', 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
 SELECT pg_temp.set_attr('ana', 'guac-totp-key-confirmed', 'true');
-SELECT pg_temp.set_attr(u, 'guac-totp-disabled', 'true') FROM (VALUES ('ben'), ('lee')) v (u);
+SELECT pg_temp.add_user('dana', 'dana-it-password');
+SELECT pg_temp.set_attr(u, 'guac-totp-disabled', 'true') FROM (VALUES ('ben'), ('lee'), ('dana')) v (u);
 
 INSERT INTO guacamole_connection_group (connection_group_name, parent_id) VALUES ('Desktops', NULL);
 INSERT INTO guacamole_connection_group (connection_group_name, parent_id)
@@ -89,3 +92,21 @@ INSERT INTO guacamole_connection_group_permission (entity_id, connection_group_i
 SELECT e.entity_id, g.connection_group_id, 'READ'
 FROM guacamole_entity e CROSS JOIN guacamole_connection_group g
 WHERE e.type = 'USER' AND e.name IN ('ana', 'ben', 'cara', 'lee', 'olivia', 'sam');
+
+-- A connection only one session may hold at a time: opening it twice is refused with "in use"
+-- (final review I1). Only dana sees it, so no other user's list or test changes.
+INSERT INTO guacamole_connection (connection_name, protocol, parent_id, max_connections)
+VALUES ('Solo SSH', 'ssh', NULL, 1);
+INSERT INTO guacamole_connection_parameter (connection_id, parameter_name, parameter_value)
+SELECT c.connection_id, p.name, p.value
+FROM guacamole_connection c
+JOIN (VALUES
+  ('hostname', 'ssh'),
+  ('port', '22'),
+  ('username', 'desk'),
+  ('password', 'desk-it-password')
+) p (name, value) ON c.connection_name = 'Solo SSH';
+INSERT INTO guacamole_connection_permission (entity_id, connection_id, permission)
+SELECT e.entity_id, c.connection_id, 'READ'
+FROM guacamole_entity e CROSS JOIN guacamole_connection c
+WHERE e.type = 'USER' AND e.name = 'dana' AND c.connection_name = 'Solo SSH';

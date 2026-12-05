@@ -702,6 +702,7 @@ impl AppState {
         Vec<crate::state::Session>,
         crate::commands::tunnels::Taken,
         crate::transfers::Taken,
+        crate::commands::guac::SignOuts,
     ) {
         // `needs_code` before `inner`: a code submit holds `needs_code` until it has set `inner`, so this either stops
         // it or waits for it and then locks what it unlocked.
@@ -736,17 +737,24 @@ impl AppState {
         let transfers = self.transfers.take_all();
         // Dropping a run's stop sender cancels its hosts; after `inner`, as `run_on_hosts` checks it.
         guard(&self.runs).clear();
+        // Remote desktop sign-ins and tunnels end too (final review M5).
+        let guac = self.guac_lock();
         (
             guard(&self.sessions).drain().map(|(_, s)| s).collect(),
             runs,
             transfers,
+            guac,
         )
     }
 
     /// Locks (see `lock_now`, run on the blocking pool so a wait never stalls a runtime worker), then stops every
     /// tunnel run and closes every session.
     pub async fn lock_app(self: &Arc<Self>) -> Result<()> {
-        let (sessions, runs, transfers) = blocking(self, |s| Ok(s.lock_now())).await?;
+        let (sessions, runs, transfers, guac) = blocking(self, |s| Ok(s.lock_now())).await?;
+        for (server, session) in guac {
+            // In the background: a slow server must not hold the lock up.
+            crate::commands::guac::sign_out_on_server(server, session);
+        }
         runs.finish().await;
         transfers.finish().await;
         for s in sessions {
@@ -758,7 +766,8 @@ impl AppState {
     /// `lock_app` inline, for tests that hold a bare `AppState`.
     #[cfg(test)]
     pub async fn lock(&self) -> Result<()> {
-        let (sessions, runs, transfers) = self.lock_now();
+        // Tests reach no remote desktop server: what `lock_app` signs out there is dropped.
+        let (sessions, runs, transfers, _guac) = self.lock_now();
         runs.finish().await;
         transfers.finish().await;
         for s in sessions {
@@ -1006,8 +1015,10 @@ pub async fn passphrase_age_days(state: State<'_, Arc<AppState>>) -> Result<u32>
 
 #[tauri::command]
 #[specta::specta]
-pub async fn lock(state: State<'_, Arc<AppState>>) -> Result<()> {
-    state.inner().lock_app().await
+pub async fn lock(app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<()> {
+    state.inner().lock_app().await?;
+    crate::commands::guac::close_signin_windows(&app);
+    Ok(())
 }
 
 #[tauri::command]
