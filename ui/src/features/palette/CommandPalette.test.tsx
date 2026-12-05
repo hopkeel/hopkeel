@@ -13,6 +13,7 @@ vi.mock("../../bindings", () => ({
   },
 }));
 vi.mock("../../features/vaults/SyncHost", () => ({ SyncHost: () => null }));
+vi.mock("../../features/remote/RemoteHost", () => ({ RemoteHost: () => null }));
 vi.mock("../prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
 vi.mock("../hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));

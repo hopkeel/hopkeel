@@ -68,3 +68,39 @@ it("Split with host: offered for a query's best matches while a terminal tab is 
   expect(pane && useSessions.getState().sessions[pane]).toMatchObject({ tab, hostId: "h1", title: "host1" });
   setActive("hosts");
 });
+
+it("a query finds remote desktop connections by their plain name and opens one", async () => {
+  const { useRemote } = await import("../remote/store");
+  const { useSessions } = await import("../../state/sessions");
+  useSessions.setState({ sessions: {} });
+  useRemote.setState({
+    servers: [
+      {
+        id: "srv",
+        name: "Work desktops",
+        url: "https://desktops.example/",
+        stay_signed_in: false,
+        can_stay_signed_in: true,
+        share_clipboard: false,
+        state: { kind: "SignedIn", username: "ben" },
+      },
+    ],
+    conns: {
+      srv: {
+        status: "loaded",
+        list: [
+          { id: "1", data_source: "postgresql", name: "Office RDP", protocol: "rdp", groups: ["Lab"] },
+          { id: "2", data_source: "postgresql", name: "Kiosk", protocol: "vnc", groups: [] },
+        ],
+      },
+    },
+  });
+  const items = buildItems("office", [] as never);
+  const hit = items.find((i) => i.id === "remote:srv:postgresql:1");
+  expect(hit?.label).toBe("Remote desktop: Office RDP");
+  expect(items.some((i) => i.id === "remote:srv:postgresql:2")).toBe(false);
+  // An empty query lists none: they are found, not browsed, here.
+  expect(buildItems("", [] as never).some((i) => i.id.startsWith("remote:"))).toBe(false);
+  hit?.run();
+  expect(Object.values(useSessions.getState().sessions)[0]?.target.remote?.connectionId).toBe("1");
+});

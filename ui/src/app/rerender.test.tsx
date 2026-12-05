@@ -9,6 +9,7 @@ const count = (k: string) => void (renders[k] = (renders[k] ?? 0) + 1);
 
 vi.mock("../features/tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
 vi.mock("../features/vaults/SyncHost", () => ({ SyncHost: () => null }));
+vi.mock("../features/remote/RemoteHost", () => ({ RemoteHost: () => null }));
 vi.mock("../bindings", () => ({
   // Every command the shell's children call resolves to an empty list.
   commands: new Proxy({}, { get: () => async () => [] }),

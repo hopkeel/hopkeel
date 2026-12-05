@@ -207,10 +207,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             guac::guac_sign_in,
             guac::guac_sign_out,
             guac::guac_connections,
+            guac::guac_sign_in_method,
+            guac::guac_cancel_sign_in,
             guac::guac_open,
             guac::guac_send,
             guac::guac_ack,
-            guac::guac_resize,
             guac::guac_close,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.

@@ -9,8 +9,21 @@ export type LogEntry = Extract<SessionEvent, { type: "Log" }>["data"];
 /** Lines kept per attempt; the core caps at the same count. */
 export const LOG_MAX = 500;
 
-/** local: the built-in "This device" host, a shell on this machine (no host id, no quick target). */
-export type Target = { hostId: string | null; quick: string | null; local?: boolean };
+/** A connection on a remote desktop server (M3b): which server, and the connection as the server names it. */
+export type RemoteTarget = {
+  serverId: string;
+  /** The server's name in Settings › Remote desktop, for the hover card and the tab's second line. */
+  serverName: string;
+  dataSource: string;
+  connectionId: string;
+  /** `rdp`, `vnc`, `ssh` or the server's own word. */
+  protocol: string;
+};
+/**
+ * local: the built-in "This device" host, a shell on this machine (no host id, no quick target). remote: a remote
+ * desktop session through a server (no host id, no quick target, never a backend SSH session).
+ */
+export type Target = { hostId: string | null; quick: string | null; local?: boolean; remote?: RemoteTarget };
 /** The local terminal's tab title and row name. */
 export const LOCAL_TITLE = "This device";
 export type SessionError = { kind: string; message: string; details?: MismatchDetails | null };
@@ -70,7 +83,7 @@ type Store = {
   sessions: Record<string, Session>;
   /** With `tab`, the session is a new pane of that tab and the active tab stays as it is. */
   open: (
-    target: { hostId?: string | null; quick?: string | null; local?: boolean },
+    target: { hostId?: string | null; quick?: string | null; local?: boolean; remote?: RemoteTarget },
     title?: string,
     tab?: string,
     opts?: { initialInput?: string },
@@ -94,8 +107,8 @@ type Store = {
   applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
   /** A title the terminal's program set (untrusted); dropped while the session is not running. */
   setOscTitle: (id: string, raw: string) => void;
-  /** The connect resolved: the session is up; `backendId` is its backend session id. */
-  markUp: (id: string, backendId: string) => void;
+  /** The connect resolved: the session is up; `backendId` is its backend SSH session id (null: a remote desktop). */
+  markUp: (id: string, backendId: string | null) => void;
   setRetry: (id: string, retry: Session["retry"]) => void;
   fail: (id: string, err: SessionError) => void;
 };
@@ -129,7 +142,9 @@ export const useSessions = create<Store>((set) => ({
     const id = crypto.randomUUID();
     const target: Target = t.local
       ? { hostId: null, quick: null, local: true }
-      : { hostId: t.hostId ?? null, quick: t.quick ?? null };
+      : t.remote
+        ? { hostId: null, quick: null, remote: t.remote }
+        : { hostId: t.hostId ?? null, quick: t.quick ?? null };
     set((s) => ({
       sessions: {
         ...s.sessions,

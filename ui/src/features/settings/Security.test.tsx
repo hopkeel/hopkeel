@@ -46,6 +46,7 @@ it("Security sits between General and About and shows the passphrase row", async
     "Devices",
     "Extensions",
     "Vaults",
+    "Remote desktopBeta",
     "About",
   ]);
   await userEvent.click(screen.getByRole("button", { name: "Security" }));

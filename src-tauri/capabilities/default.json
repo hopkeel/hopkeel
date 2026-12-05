@@ -203,10 +203,11 @@
     "allow-guac-sign-in",
     "allow-guac-sign-out",
     "allow-guac-connections",
+    "allow-guac-sign-in-method",
+    "allow-guac-cancel-sign-in",
     "allow-guac-open",
     "allow-guac-send",
     "allow-guac-ack",
-    "allow-guac-resize",
     "allow-guac-close"
   ]
 }

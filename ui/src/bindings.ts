@@ -376,6 +376,20 @@ export const commands = {
 	/**  The connections the signed-in user may open on a server. */
 	guacConnections: (serverId: string, options?: InvokeOptions) => __TAURI_INVOKE<GuacConnection[]>("guac_connections", { serverId }, options),
 	/**
+	 *  How a server signs people in: asks it with an empty sign-in round, opens no window and
+	 *  changes no sign-in state. The round is `Server::sign_in`, so a single sign-on address goes
+	 *  through the same `wire::sso` checks as a real sign-in: Settings only ever shows an identity
+	 *  provider host Hopkeel would open, and an address it wouldn't comes back as that error. A
+	 *  server that lets the app straight in has its session signed out at once; no token is kept or
+	 *  logged.
+	 */
+	guacSignInMethod: (serverId: string, options?: InvokeOptions) => __TAURI_INVOKE<GuacMethod>("guac_sign_in_method", { serverId }, options),
+	/**
+	 *  Cancels server `server_id`'s sign-in, if one is under way: a late return from its window is
+	 *  dropped, and the window closes.
+	 */
+	guacCancelSignIn: (serverId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_cancel_sign_in", { serverId }, options),
+	/**
 	 *  Opens a remote desktop session: instruction batches arrive on `on_data` (UTF-8 text in an
 	 *  `ArrayBuffer`; ack each with `guac_ack`), then one `GuacTunnelEvent` on `on_event`.
 	 */
@@ -387,8 +401,6 @@ export const commands = {
 	guacSend: (sessionId: string, data: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_send", { sessionId, data }, options),
 	/**  Acknowledges `bytes` of batch data the tab has handled. */
 	guacAck: (sessionId: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_ack", { sessionId, bytes }, options),
-	/**  Tells the desktop the tab's new display size. */
-	guacResize: (sessionId: string, width: number, height: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_resize", { sessionId, width, height }, options),
 	/**  Closes a remote desktop session; its tab then gets `Closed`. */
 	guacClose: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_close", { sessionId }, options),
 };
@@ -1034,6 +1046,15 @@ export type GuacFieldKind = { kind: "Username" } | { kind: "Password" } |
  */
 { kind: "Enrol"; digits: number; period: number; issuer: string | null };
 
+/**  How a server signs people in, as the app can tell without signing in. */
+export type GuacMethod = 
+/**  A user name and password (and maybe a one-time code), in the app's own form. */
+{ kind: "Password" } | 
+/**  Single sign-on at this identity provider host, in the sign-in window. */
+{ kind: "SingleSignOn"; idp_host: string } | 
+/**  The server let the app in without asking (anonymous access). */
+{ kind: "Open" };
+
 /**  A server in the device-local list, with its sign-in state. */
 export type GuacServer = {
 	id: string,
@@ -1063,8 +1084,13 @@ export type GuacSignInState = { kind: "SignedOut" } | { kind: "SigningIn" } | { 
 export type GuacTunnelEvent = 
 /**  The tab closed it. */
 { kind: "Closed" } | 
-/**  The desktop, the server or the network ended it; a sentence for the user. */
+/**  The desktop or the server chose to end it; a sentence for the user. Never retried. */
 { kind: "Ended"; message: string } | 
+/**
+ *  Nobody chose to end it (the network, a quiet or failed server, an unreachable desktop); a
+ *  sentence for the user. The tab may try once more.
+ */
+{ kind: "Dropped"; message: string } | 
 /**  The server no longer accepts the sign-in. */
 { kind: "SignInNeeded" };
 

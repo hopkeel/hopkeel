@@ -19,6 +19,12 @@ const SHAPES: Readonly<Record<Exclude<Shape, "mark">, ReactNode>> = {
       <path d="M7 12.5 6 6M17 12.5l1-6.5M7.5 16h.01M11 16h.01" />
     </>
   ),
+  desktop: (
+    <>
+      <rect x="3" y="4" width="18" height="12.5" rx="2" />
+      <path d="M9 20h6M12 16.5V20" />
+    </>
+  ),
   unknown: (
     <>
       <circle cx="12" cy="12" r="8.5" strokeDasharray="3 2.6" />

@@ -1,3 +1,5 @@
+import { RemoteFolder } from "../remote/RemoteFolder";
+import { useRemote } from "../remote/store";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { commands, type HostSummary, type ViewForm } from "../../bindings";
@@ -228,6 +230,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const vaultName = vault?.name;
   // A removed vault's section is gone: back to the personal vault's top (adjusted during render, as below).
   if (sel.kind === "folder" && sel.vault && !teams.has(sel.vault)) setSel({ kind: "folder", path: [] });
+  // A removed remote desktop server: back to the vault's top too.
+  const remoteGone = useRemote((r) => sel.kind === "remote" && r.loaded && !r.servers.some((x) => x.id === sel.server));
+  if (remoteGone) setSel({ kind: "folder", path: [] });
   const viewForm = sel.kind === "view" ? views.find((v) => v.id === sel.id) : undefined;
   const listed = useMemo(() => {
     const ctx = { connected, vault: vaultName };
@@ -237,6 +242,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     else if (sel.kind === "connected") base = hosts.filter((h) => connected.has(h.id) && shown(h));
     else if (sel.kind === "view")
       base = viewForm ? hosts.filter((h) => shown(h) && matchesView(h, parseViewQuery(viewForm.query), ctx)) : [];
+    // A remote desktop server lists its own connections (RemoteFolder), no hosts.
+    else if (sel.kind === "remote") base = [];
     // A folder lists only the hosts directly in it, after its subfolders, as a file manager does (owner ruling);
     // All hosts (the vault's top) lists every host of the vault, and a filter searches the folder's whole subtree.
     else {
@@ -413,112 +420,116 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           },
         }}
       />
-      <main className="hosts-main canvas fade-in" key={selKey(sel)} aria-label="Hosts list">
-        <LoadErrorsBanner />
-        <header className="hosts-head">
-          <nav aria-label="Breadcrumb" className="crumbs">
-            {title ? (
-              <span aria-current="page">{title}</span>
-            ) : (
-              <>
-                <button
-                  className="link-btn"
-                  onClick={() => setSel({ kind: "folder", path: [], vault: curVault })}
-                  aria-current={path.length === 0 ? "page" : undefined}
-                >
-                  {(curVault && vaults.find((v) => v.id === curVault)?.name) || vault?.name || "Vault"}
-                </button>
-                {path.map((seg, i) => (
-                  <span key={i}>
-                    {" "}
-                    ›{" "}
-                    <button
-                      className="link-btn"
-                      aria-current={i === path.length - 1 ? "page" : undefined}
-                      onClick={() => setSel({ kind: "folder", path: path.slice(0, i + 1), vault: curVault })}
-                    >
-                      {seg}
-                    </button>
-                  </span>
-                ))}
-              </>
-            )}
-          </nav>
-          <div className="toolbar" role="toolbar" aria-label="Hosts actions">
-            <div className="seg" role="group" aria-label="Layout">
-              <IconButton icon="list" label="List" aria-pressed={view === "list"} onClick={() => setView("list")} />
-              <IconButton icon="grid" label="Grid" aria-pressed={view === "grid"} onClick={() => setView("grid")} />
+      {sel.kind === "remote" ? (
+        <RemoteFolder key={selKey(sel)} sel={sel} onSelect={setSel} />
+      ) : (
+        <main className="hosts-main canvas fade-in" key={selKey(sel)} aria-label="Hosts list">
+          <LoadErrorsBanner />
+          <header className="hosts-head">
+            <nav aria-label="Breadcrumb" className="crumbs">
+              {title ? (
+                <span aria-current="page">{title}</span>
+              ) : (
+                <>
+                  <button
+                    className="link-btn"
+                    onClick={() => setSel({ kind: "folder", path: [], vault: curVault })}
+                    aria-current={path.length === 0 ? "page" : undefined}
+                  >
+                    {(curVault && vaults.find((v) => v.id === curVault)?.name) || vault?.name || "Vault"}
+                  </button>
+                  {path.map((seg, i) => (
+                    <span key={i}>
+                      {" "}
+                      ›{" "}
+                      <button
+                        className="link-btn"
+                        aria-current={i === path.length - 1 ? "page" : undefined}
+                        onClick={() => setSel({ kind: "folder", path: path.slice(0, i + 1), vault: curVault })}
+                      >
+                        {seg}
+                      </button>
+                    </span>
+                  ))}
+                </>
+              )}
+            </nav>
+            <div className="toolbar" role="toolbar" aria-label="Hosts actions">
+              <div className="seg" role="group" aria-label="Layout">
+                <IconButton icon="list" label="List" aria-pressed={view === "list"} onClick={() => setView("list")} />
+                <IconButton icon="grid" label="Grid" aria-pressed={view === "grid"} onClick={() => setView("grid")} />
+              </div>
+              {sel.kind === "folder" && path.length > 0 && (
+                <>
+                  <IconButton
+                    icon="settings"
+                    label="Folder settings"
+                    onClick={() => requestEditor({ kind: "folder", folder: path, vaultId: curVault })}
+                  />
+                </>
+              )}
+              {sel.kind === "view" && viewForm && (
+                <IconButton icon="edit" label="Edit view" onClick={() => setDlg({ k: "view", view: viewForm })} />
+              )}
+              <button className="btn btn-sm" onClick={() => setDlg({ k: "import" })}>
+                Import
+              </button>
+              <IconButton
+                icon="add"
+                label="New folder"
+                onClick={() => setDlg({ k: "newfolder", parent: path, vault: curVault })}
+              />
+              <NewMenu folder={path} vaultId={create.id} block={create.block} />
             </div>
-            {sel.kind === "folder" && path.length > 0 && (
-              <>
-                <IconButton
-                  icon="settings"
-                  label="Folder settings"
-                  onClick={() => requestEditor({ kind: "folder", folder: path, vaultId: curVault })}
-                />
-              </>
-            )}
-            {sel.kind === "view" && viewForm && (
-              <IconButton icon="edit" label="Edit view" onClick={() => setDlg({ k: "view", view: viewForm })} />
-            )}
-            <button className="btn btn-sm" onClick={() => setDlg({ k: "import" })}>
-              Import
-            </button>
-            <IconButton
-              icon="add"
-              label="New folder"
-              onClick={() => setDlg({ k: "newfolder", parent: path, vault: curVault })}
-            />
-            <NewMenu folder={path} vaultId={create.id} block={create.block} />
-          </div>
-        </header>
-        <input
-          type="search"
-          className="filter"
-          aria-label="Filter hosts"
-          placeholder="Filter: words, #tag, folder:path, is:connected"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
-        {(err || error) && (
-          <p role="alert" className="err">
-            {err ?? error}
+          </header>
+          <input
+            type="search"
+            className="filter"
+            aria-label="Filter hosts"
+            placeholder="Filter: words, #tag, folder:path, is:connected"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          {(err || error) && (
+            <p role="alert" className="err">
+              {err ?? error}
+            </p>
+          )}
+          {notice && (
+            <p role="status" className="banner">
+              {notice} <IconButton icon="close" label="Dismiss notice" onClick={() => setNotice(null)} />
+            </p>
+          )}
+          {moved && <CopyMoveResult done={moved} onDismiss={() => setMoved(null)} />}
+          <HostTable
+            hosts={listed}
+            // This device is fixed on top of the whole list (the vault root), filtered or not.
+            local={sel.kind === "folder" && sel.path.length === 0 && !sel.vault}
+            onSelectionChange={(ids, current) => setPicked({ sel: ids, current })}
+            view={view}
+            connected={connected}
+            connecting={connecting}
+            onOpen={open}
+            onEdit={(id) => requestEditor({ kind: "host", id, folder: ROOT })}
+            onDuplicate={duplicate}
+            clip={clip}
+            folders={subs}
+            autoFocus={focusIn === selKey(sel)}
+            movingTo={(h) =>
+              moves.find((m) => waitingMove(m) && movesHost(m, h, nav ?? vault?.id ?? null))?.to_name ?? null
+            }
+            onAddTag={(ids) => setDlg({ k: "tag", ids })}
+            onExport={(ids) => setDlg({ k: "export", ids })}
+            onDelete={(ids) => setDlg({ k: "delete", ids })}
+          />
+          <p className="hint dim small">
+            Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more
           </p>
-        )}
-        {notice && (
-          <p role="status" className="banner">
-            {notice} <IconButton icon="close" label="Dismiss notice" onClick={() => setNotice(null)} />
+          <p role="status" className="dim small">
+            {clip.copied}
           </p>
-        )}
-        {moved && <CopyMoveResult done={moved} onDismiss={() => setMoved(null)} />}
-        <HostTable
-          hosts={listed}
-          // This device is fixed on top of the whole list (the vault root), filtered or not.
-          local={sel.kind === "folder" && sel.path.length === 0 && !sel.vault}
-          onSelectionChange={(ids, current) => setPicked({ sel: ids, current })}
-          view={view}
-          connected={connected}
-          connecting={connecting}
-          onOpen={open}
-          onEdit={(id) => requestEditor({ kind: "host", id, folder: ROOT })}
-          onDuplicate={duplicate}
-          clip={clip}
-          folders={subs}
-          autoFocus={focusIn === selKey(sel)}
-          movingTo={(h) =>
-            moves.find((m) => waitingMove(m) && movesHost(m, h, nav ?? vault?.id ?? null))?.to_name ?? null
-          }
-          onAddTag={(ids) => setDlg({ k: "tag", ids })}
-          onExport={(ids) => setDlg({ k: "export", ids })}
-          onDelete={(ids) => setDlg({ k: "delete", ids })}
-        />
-        <p className="hint dim small">
-          Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more
-        </p>
-        <p role="status" className="dim small">
-          {clip.copied}
-        </p>
-      </main>
+        </main>
+      )}
       <Rail tabId="hosts" hostId={railIds.length === 1 ? (railIds[0] ?? null) : null} />
       {copyMove && (
         <CopyMoveDialog

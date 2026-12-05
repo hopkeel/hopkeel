@@ -1,3 +1,4 @@
+import { RemoteTree, remoteKey } from "../remote/RemoteTree";
 import { Fragment, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { viaBackdrop } from "../../app/menus";
 import { ItemMenu, isMenuKey, useItemMenu } from "../../app/ItemMenu";
@@ -17,13 +18,17 @@ export type Sel =
   | { kind: "recent" }
   | { kind: "connected" }
   | { kind: "view"; id: string }
-  | { kind: "folder"; path: string[]; vault?: string };
+  | { kind: "folder"; path: string[]; vault?: string }
+  /** A remote desktop server's group (M3b): `path` is its connection groups, outermost first; [] the server. */
+  | { kind: "remote"; server: string; path: string[] };
 export const selKey = (s: Sel) =>
-  s.kind === "folder"
-    ? `folder${s.vault ? `@${s.vault}` : ""}:${s.path.join("/")}`
-    : s.kind === "view"
-      ? `view:${s.id}`
-      : s.kind;
+  s.kind === "remote"
+    ? remoteKey(s.server, s.path)
+    : s.kind === "folder"
+      ? `folder${s.vault ? `@${s.vault}` : ""}:${s.path.join("/")}`
+      : s.kind === "view"
+        ? `view:${s.id}`
+        : s.kind;
 /** A folder that exists only in the tab (no host or settings stored in it yet), in `vault` (absent: personal). */
 export type ExtraFolder = { vault?: string; path: string[] };
 
@@ -146,7 +151,7 @@ export function FolderTree({
   const current = selKey(sel);
   // The selected item is the tab stop unless it is gone or collapsed away; then the first item is.
   const shown = (s: Sel) =>
-    s.kind === "recent" || s.kind === "connected"
+    s.kind === "recent" || s.kind === "connected" || s.kind === "remote"
       ? true
       : s.kind === "view"
         ? views.some((v) => v.id === s.id)
@@ -430,6 +435,7 @@ export function FolderTree({
             Add team vault
           </button>
         </li>
+        <RemoteTree sel={sel} tabStop={tabStop} onSelect={onSelect} />
       </ul>
       {teams.length > 0 && (
         <ItemMenu

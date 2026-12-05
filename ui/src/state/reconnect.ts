@@ -67,7 +67,8 @@ export function scheduleReconnect(id: string) {
   );
 }
 
-// One place decides: a session that was up and was dropped starts a run; a failed automatic try continues or ends it;
+// One place decides: a session that was up and was dropped starts a run (never a remote desktop tab, which makes its
+// one automatic try itself, M3b G5); a failed automatic try continues or ends it;
 // anything else (up again, manual reconnect, idle, closed tab, lock) cancels it.
 useSessions.subscribe((s, prev) => {
   for (const id of Object.keys(prev.sessions)) if (!s.sessions[id]) cancelReconnect(id);
@@ -76,7 +77,7 @@ useSessions.subscribe((s, prev) => {
     if (!was || was === x.state) continue;
     if (x.state === "closed") {
       if (!useSettings.getState().autoReconnect) continue;
-      if (was === "up" && x.dropped && !x.target.local) {
+      if (was === "up" && x.dropped && !x.target.local && !x.target.remote) {
         tries.delete(id);
         scheduleReconnect(id);
       } else if (was === "connecting" && tries.has(id)) {

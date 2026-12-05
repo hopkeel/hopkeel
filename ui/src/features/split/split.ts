@@ -4,7 +4,17 @@
 import type { DragEvent } from "react";
 import { create } from "zustand";
 import { IS_MAC } from "../../app/platform";
-import { leaves, move, remove, neighbor, setSplitGuard, split, type Edge, type PaneNode } from "../panes/panes";
+import {
+  leaves,
+  move,
+  paneInput,
+  remove,
+  neighbor,
+  setSplitGuard,
+  split,
+  type Edge,
+  type PaneNode,
+} from "../panes/panes";
 import { tabIds, tabSessions, useSessions } from "../../state/sessions";
 import { activateTab } from "../../state/tabs";
 import { setActive, useUi } from "../../state/ui";
@@ -183,8 +193,7 @@ export function openLayout(shape: PaneNode) {
   const [first] = ids;
   if (first) requestAnimationFrame(() => focusTerminal(first));
 }
-export const focusTerminal = (tab: string) =>
-  document.querySelector<HTMLElement>(`[id="panel-${CSS.escape(tab)}"] .xterm-helper-textarea`)?.focus();
+export const focusTerminal = (tab: string) => paneInput(`[id="panel-${CSS.escape(tab)}"]`)?.focus();
 
 export const startSketch = () => useSplit.setState({ sketching: true });
 export const cancelSketch = () => useSplit.setState({ sketching: false });

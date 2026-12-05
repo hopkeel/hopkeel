@@ -1,3 +1,4 @@
+import type { GuacField } from "../bindings";
 import { create } from "zustand";
 import { useHosts } from "./hosts";
 
@@ -59,7 +60,11 @@ export type EditorTarget =
   | { kind: "share" }
   | { kind: "device" }
   | { kind: "replace"; vaultId: string; person: string; name: string }
-  | { kind: "conflict"; vaultId: string; path: string };
+  | { kind: "conflict"; vaultId: string; path: string }
+  /** Settings › Remote desktop's Add server. */
+  | { kind: "guac-add" }
+  /** A password server's sign-in form, with the fields its first round asked for. */
+  | { kind: "guac-signin"; serverId: string; fields: readonly GuacField[] };
 
 const RAIL_KEY = "hopkeel.rail.open";
 const OLD_KEY = "hopkeel.details.open";

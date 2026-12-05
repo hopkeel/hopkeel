@@ -258,3 +258,18 @@ test("keeps the quiet sign-in retry's lines per attempt", () => {
   useSessions.getState().reconnect(id);
   expect(useSessions.getState().sessions[id]?.signin).toEqual([]);
 });
+
+test("a remote desktop tab keeps its connection and is titled by it", () => {
+  const remote = {
+    serverId: "srv",
+    serverName: "Work desktops",
+    dataSource: "postgresql",
+    connectionId: "7",
+    protocol: "rdp",
+  };
+  const id = useSessions.getState().open({ remote }, "Office RDP");
+  const s = useSessions.getState().sessions[id];
+  expect(s?.target).toEqual({ hostId: null, quick: null, remote });
+  expect(s?.title).toBe("Office RDP");
+  expect(s?.hostId).toBeNull();
+});

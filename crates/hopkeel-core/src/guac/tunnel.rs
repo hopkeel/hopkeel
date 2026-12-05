@@ -167,8 +167,12 @@ impl TunnelParams {
 pub enum TunnelEnd {
     /// The app closed it.
     Closed,
-    /// The desktop or the server ended it, or the network failed; a sentence for the user.
+    /// The desktop or the server chose to end it (a disconnect, a status it sent, a normal
+    /// close); a sentence for the user. Never retried.
     Ended(String),
+    /// Nobody chose to end it: the network failed, the server went quiet or failed, or the
+    /// desktop stopped being reachable; a sentence for the user. The tab may try once more.
+    Dropped(String),
     /// The server no longer accepts the sign-in: sign in again.
     SignInNeeded,
 }
@@ -342,11 +346,13 @@ pub fn check_from_app(text: &str) -> Result<()> {
 #[must_use]
 pub fn status_words(code: u32) -> Option<TunnelEnd> {
     let ended = |s: &str| Some(TunnelEnd::Ended(s.to_string()));
+    let dropped = |s: &str| Some(TunnelEnd::Dropped(s.to_string()));
     match code {
         0x0000..=0x00FF => None,
         0x0301 | 0x0303 => Some(TunnelEnd::SignInNeeded),
         0x0201 => ended("The remote desktop server is too busy. Try again in a moment."),
-        0x0202 | 0x0203 | 0x0207 | 0x0208 => ended("The desktop couldn't be reached."),
+        // The upstream timed out, failed, wasn't found or is unavailable: the desktop's network.
+        0x0202 | 0x0203 | 0x0207 | 0x0208 => dropped("The desktop couldn't be reached."),
         0x0204 => ended("That connection no longer exists on the server."),
         0x0205 => ended("That connection is in use."),
         0x0209 => ended("The desktop closed the session because it was opened somewhere else."),
@@ -361,11 +367,13 @@ pub fn status_words(code: u32) -> Option<TunnelEnd> {
 }
 
 /// A WebSocket close code as an ending. The server closes with a WebSocket code for its own
-/// status (1008: not allowed, 1011: failed).
+/// status (1008: not allowed, 1011: failed). 1001 (going away) and 1012 (restarting) are the
+/// server leaving, an end nobody chose.
 fn close_words(code: Option<u16>) -> TunnelEnd {
     match code {
         Some(1008) => TunnelEnd::SignInNeeded,
-        Some(1011) => TunnelEnd::Ended("The remote desktop server failed.".into()),
+        Some(1011) => TunnelEnd::Dropped("The remote desktop server failed.".into()),
+        Some(1001 | 1012) => TunnelEnd::Dropped("The remote desktop server restarted.".into()),
         _ => TunnelEnd::Ended("The desktop closed the session.".into()),
     }
 }
@@ -422,7 +430,7 @@ struct Relay<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
     fn unreachable(&self) -> TunnelEnd {
-        TunnelEnd::Ended(format!("Couldn't reach {}.", self.host))
+        TunnelEnd::Dropped(format!("Couldn't reach {}.", self.host))
     }
 
     async fn run(&mut self) -> std::result::Result<std::convert::Infallible, TunnelEnd> {
@@ -442,7 +450,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
                 text = self.from_app.recv() => self.input(text).await?,
                 _ = self.ping.tick() => self.ping_now().await?,
                 () = tokio::time::sleep_until(heard + IDLE_TIMEOUT) => {
-                    return Err(TunnelEnd::Ended(format!("{} stopped answering.", self.host)));
+                    return Err(TunnelEnd::Dropped(format!("{} stopped answering.", self.host)));
                 }
                 () = flush_wait => {
                     flush_at = None;
@@ -986,7 +994,7 @@ mod tests {
         let end = task.await.unwrap();
         assert_eq!(
             end,
-            TunnelEnd::Ended("desktops.example stopped answering.".into())
+            TunnelEnd::Dropped("desktops.example stopped answering.".into())
         );
     }
 
@@ -1013,7 +1021,7 @@ mod tests {
             ("5.error,13.Access denied,3.769;", TunnelEnd::SignInNeeded),
             (
                 "5.error,7.Timeout,3.514;",
-                TunnelEnd::Ended("The desktop couldn't be reached.".into()),
+                TunnelEnd::Dropped("The desktop couldn't be reached.".into()),
             ),
             (
                 "10.disconnect;",
@@ -1047,7 +1055,7 @@ mod tests {
         drop(server);
         assert_eq!(
             task.await.unwrap(),
-            TunnelEnd::Ended("Couldn't reach desktops.example.".into())
+            TunnelEnd::Dropped("Couldn't reach desktops.example.".into())
         );
     }
 
@@ -1136,6 +1144,28 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(!e.contains("secret"), "{e}");
+    }
+
+    /// A drop (nobody chose to end it) may be retried; an end the desktop or server chose never is.
+    #[test]
+    fn drops_are_told_apart_from_ends_the_desktop_chose() {
+        let dropped = |e: Option<TunnelEnd>| matches!(e, Some(TunnelEnd::Dropped(_)));
+        let chosen = |e: Option<TunnelEnd>| matches!(e, Some(TunnelEnd::Ended(_)));
+        for code in [0x0202, 0x0203, 0x0207, 0x0208] {
+            assert!(dropped(status_words(code)), "{code:#06x}");
+        }
+        for code in [
+            0x0201, 0x0204, 0x0205, 0x0206, 0x0209, 0x020A, 0x020B, 0x0308, 0x031D, 0x0777,
+        ] {
+            assert!(chosen(status_words(code)), "{code:#06x}");
+        }
+        assert!(matches!(close_words(Some(1011)), TunnelEnd::Dropped(_)));
+        // The server going away or restarting (a gateway redeployed): nobody chose that end.
+        assert!(matches!(close_words(Some(1001)), TunnelEnd::Dropped(_)));
+        assert!(matches!(close_words(Some(1012)), TunnelEnd::Dropped(_)));
+        assert!(matches!(close_words(Some(1000)), TunnelEnd::Ended(_)));
+        assert!(matches!(close_words(None), TunnelEnd::Ended(_)));
+        assert_eq!(close_words(Some(1008)), TunnelEnd::SignInNeeded);
     }
 
     #[test]

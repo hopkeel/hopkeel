@@ -157,3 +157,13 @@ it("detectedWhen: today, yesterday, else the date", () => {
   expect(detectedWhen(t(9, 0, 1))).toBe(new Date(t(9, 0, 1)).toLocaleDateString());
   vi.useRealTimers();
 });
+
+it("a remote desktop tab carries a desktop mark named by its protocol", () => {
+  const remote = { serverId: "s", serverName: "Work desktops", dataSource: "d", connectionId: "1", protocol: "rdp" };
+  const id = s().open({ remote }, "Office RDP");
+  act(() => s().markUp(id, null));
+  tabs();
+  const tab = screen.getByRole("tab", { name: /Office RDP/ });
+  expect(within(tab).getByRole("img", { name: "RDP, connected" })).toBeInTheDocument();
+  expect(tab).toHaveAccessibleName("Office RDP, RDP, connected");
+});

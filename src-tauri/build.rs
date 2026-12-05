@@ -186,10 +186,11 @@ const COMMANDS: &[&str] = &[
     "guac_sign_in",
     "guac_sign_out",
     "guac_connections",
+    "guac_sign_in_method",
+    "guac_cancel_sign_in",
     "guac_open",
     "guac_send",
     "guac_ack",
-    "guac_resize",
     "guac_close",
 ];
 

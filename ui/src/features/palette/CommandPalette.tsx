@@ -1,3 +1,5 @@
+import { openConnection } from "../remote/RemoteFolder";
+import { useRemote } from "../remote/store";
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useReducedMotion } from "../../theme/reducedMotion";
@@ -119,6 +121,25 @@ export function buildItems(
             },
           }))
       : [];
+  // Remote desktop connections of the signed-in servers (M3b G4): found by their plain name, only with a query.
+  const remote = useRemote.getState();
+  const remoteItems: Scored[] = q
+    ? rank(
+        remote.servers.flatMap((sv) => {
+          const c = remote.conns[sv.id];
+          return c?.status === "loaded" ? c.list.map((x) => ({ sv: sv.id, x })) : [];
+        }),
+        ({ x }) => fuzzy(q, x.name),
+      ).map(({ x: { sv, x }, s }) => ({
+        s,
+        it: {
+          id: `remote:${sv}:${x.data_source}:${x.id}`,
+          section: "Hosts",
+          label: `Remote desktop: ${x.name}`,
+          run: () => openConnection(sv, x),
+        },
+      }))
+    : [];
   const actions = rank(listCommands(), (c) => fuzzy(q, `${c.title} ${c.keywords.join(" ")}`)).map(
     ({ x: c, s }): Scored => ({
       s,
@@ -148,7 +169,7 @@ export function buildItems(
   // With a query every result competes by score; with none, hosts are limited and snippets keep their room.
   const room = Math.max(0, CAP - Math.min(snippetItems.length, EMPTY_SNIPPETS));
   const picked = q
-    ? [...hostItems, ...splitItems, ...actions, ...snippetItems].sort((a, b) => b.s - a.s)
+    ? [...hostItems, ...remoteItems, ...splitItems, ...actions, ...snippetItems].sort((a, b) => b.s - a.s)
     : [...hostItems.slice(0, EMPTY_HOSTS), ...actions].slice(0, room).concat(snippetItems.slice(0, EMPTY_SNIPPETS));
   const items: Item[] = picked.map((r) => r.it);
   if (

@@ -66,6 +66,8 @@ export function TabMenu({
   const paneUp = useSessions((s) => savePane !== undefined && s.sessions[savePane]?.state === "up");
   const saving = useSessions((s) => savePane !== undefined && !!s.sessions[savePane]?.saving);
   const save = why("so", "Save output…", !paneUp && !saving && "Connect first.");
+  // A remote desktop tab: one pane and no shell, so only Pin (it is restored like any tab) and the strip's own items.
+  const remote = useSessions((s) => id !== undefined && !!s.sessions[id]?.target.remote);
   return (
     <Menu.Root
       open={open}
@@ -115,72 +117,89 @@ export function TabMenu({
                 <Menu.Item className="tab-mi" onClick={() => useSessions.getState().setPinned(id, !isPinned)}>
                   {isPinned ? "Unpin tab" : "Pin tab"}
                 </Menu.Item>
-                <Menu.Item
-                  className="tab-mi"
-                  onClick={() => {
-                    const pane = focusedOf(id) ?? id;
-                    toLog.current = pane;
-                    useSessions.getState().setLogOpen(pane, true);
-                    setActive(id);
-                  }}
-                >
-                  Connection log
-                </Menu.Item>
-                {saving ? (
-                  <Menu.Item className="tab-mi" onClick={() => savePane && void stopSaving(savePane)}>
-                    Stop saving output
-                  </Menu.Item>
-                ) : (
-                  <Menu.Item className="tab-mi" {...save.props} onClick={() => savePane && void saveOutput(savePane)}>
-                    Save output…
-                    {save.note}
-                  </Menu.Item>
+                {!remote && (
+                  <>
+                    <Menu.Item
+                      className="tab-mi"
+                      onClick={() => {
+                        const pane = focusedOf(id) ?? id;
+                        toLog.current = pane;
+                        useSessions.getState().setLogOpen(pane, true);
+                        setActive(id);
+                      }}
+                    >
+                      Connection log
+                    </Menu.Item>
+                    {saving ? (
+                      <Menu.Item className="tab-mi" onClick={() => savePane && void stopSaving(savePane)}>
+                        Stop saving output
+                      </Menu.Item>
+                    ) : (
+                      <Menu.Item
+                        className="tab-mi"
+                        {...save.props}
+                        onClick={() => savePane && void saveOutput(savePane)}
+                      >
+                        Save output…
+                        {save.note}
+                      </Menu.Item>
+                    )}
+                    {/* Remote desktop tabs offer no edit items: nothing of theirs is edited in Hopkeel. */}
+                    <TabEditItems sessionId={savePane} tabId={id} />
+                    <Menu.Separator className="tab-menu-sep" />
+                    <Menu.Item
+                      className="tab-mi"
+                      {...splitRight.props}
+                      onClick={() => {
+                        splitPane(id, "row");
+                        setActive(id);
+                      }}
+                    >
+                      Split right
+                      {splitRight.note}
+                    </Menu.Item>
+                    <Menu.Item
+                      className="tab-mi"
+                      {...splitDown.props}
+                      onClick={() => {
+                        splitPane(id, "column");
+                        setActive(id);
+                      }}
+                    >
+                      Split down
+                      {splitDown.note}
+                    </Menu.Item>
+                  </>
                 )}
-                <TabEditItems sessionId={savePane} tabId={id} />
-                <Menu.Separator className="tab-menu-sep" />
-                <Menu.Item
-                  className="tab-mi"
-                  {...splitRight.props}
-                  onClick={() => {
-                    splitPane(id, "row");
-                    setActive(id);
-                  }}
-                >
-                  Split right
-                  {splitRight.note}
-                </Menu.Item>
-                <Menu.Item
-                  className="tab-mi"
-                  {...splitDown.props}
-                  onClick={() => {
-                    splitPane(id, "column");
-                    setActive(id);
-                  }}
-                >
-                  Split down
-                  {splitDown.note}
-                </Menu.Item>
                 <Menu.Item className="tab-mi" aria-keyshortcuts="Control+Space" onClick={() => togglePick(id)}>
                   {picked ? "Unpick from split view" : "Pick for split view"}
                   <kbd aria-hidden="true">{PICK_KEY}</kbd>
                 </Menu.Item>
-                <Menu.Item className="tab-mi" {...broadcast.props} onClick={() => usePanes.setState({ picking: id })}>
-                  Broadcast…
-                  {broadcast.note}
-                </Menu.Item>
-                <Menu.Item
-                  className="tab-mi"
-                  {...closePaneWhy.props}
-                  onClick={() => {
-                    const pane = focusedOf(id);
-                    if (!pane) return;
-                    closePane(id, pane);
-                    toPane.current = focusedOf(id);
-                  }}
-                >
-                  Close pane
-                  {closePaneWhy.note}
-                </Menu.Item>
+                {!remote && (
+                  <>
+                    <Menu.Item
+                      className="tab-mi"
+                      {...broadcast.props}
+                      onClick={() => usePanes.setState({ picking: id })}
+                    >
+                      Broadcast…
+                      {broadcast.note}
+                    </Menu.Item>
+                    <Menu.Item
+                      className="tab-mi"
+                      {...closePaneWhy.props}
+                      onClick={() => {
+                        const pane = focusedOf(id);
+                        if (!pane) return;
+                        closePane(id, pane);
+                        toPane.current = focusedOf(id);
+                      }}
+                    >
+                      Close pane
+                      {closePaneWhy.note}
+                    </Menu.Item>
+                  </>
+                )}
                 <Menu.Separator className="tab-menu-sep" />
                 <Menu.Item
                   className="tab-mi"

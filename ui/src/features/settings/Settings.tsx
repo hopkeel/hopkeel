@@ -1,3 +1,5 @@
+import { Beta } from "../remote/Beta";
+import { RemoteDesktop } from "../remote/RemoteDesktop";
 import { useState, useSyncExternalStore } from "react";
 import { setSetting, useSettings } from "../../state/tabs";
 import { useUi } from "../../state/ui";
@@ -14,7 +16,7 @@ import { Highlighting } from "./Highlighting";
 import { TermThemePicker } from "./TermThemePicker";
 import { TabsSetting } from "./TabsSetting";
 
-const SECTIONS = ["General", "Security", "Devices", "Extensions", "Vaults", "About"] as const;
+const SECTIONS = ["General", "Security", "Devices", "Extensions", "Vaults", "Remote desktop", "About"] as const;
 type Section = (typeof SECTIONS)[number];
 const THEMES: readonly [ThemeChoice, string][] = [
   ["system", "System"],
@@ -49,6 +51,7 @@ export function Settings() {
             onClick={() => setSection(s)}
           >
             {s}
+            {s === "Remote desktop" && <Beta />}
           </button>
         ))}
       </nav>
@@ -62,6 +65,8 @@ export function Settings() {
         <Vaults />
       ) : section === "Devices" ? (
         <Devices />
+      ) : section === "Remote desktop" ? (
+        <RemoteDesktop />
       ) : (
         <About />
       )}
@@ -229,6 +234,19 @@ function About() {
         <dt>Licence</dt>
         <dd>Apache-2.0</dd>
       </dl>
+      <section aria-labelledby="set-inc">
+        <h3 id="set-inc">Includes</h3>
+        <ul className="set-inc" aria-labelledby="set-inc">
+          <li>
+            <span className="set-label">Apache Guacamole</span>
+            <span className="set-note">guacamole-common-js 1.6.0 · Apache License 2.0</span>
+            <span className="set-note">
+              Copyright 2020 The Apache Software Foundation. This product includes software developed at The Apache
+              Software Foundation (https://www.apache.org/).
+            </span>
+          </li>
+        </ul>
+      </section>
     </section>
   );
 }

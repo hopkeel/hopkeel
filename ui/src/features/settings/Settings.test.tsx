@@ -282,3 +282,18 @@ it("General lists the keyboard shortcuts for both platforms", () => {
   expect(row("Browse files for this host")).toBe("Ctrl+Shift+E⌘⇧E");
   expect(row("Search or connect")).toBe("Ctrl+K⌘K");
 });
+
+it("About credits the remote desktop library it includes, with its notice", async () => {
+  render(<Settings />);
+  await userEvent.click(screen.getByRole("button", { name: "About" }));
+  const inc = screen.getByRole("list", { name: "Includes" });
+  expect(within(inc).getByText(/Apache Guacamole/)).toBeInTheDocument();
+  expect(within(inc).getByText(/guacamole-common-js 1\.6\.0 · Apache License 2\.0/)).toBeInTheDocument();
+  expect(within(inc).getByText(/includes software developed at The Apache Software Foundation/)).toBeInTheDocument();
+});
+
+it("Remote desktop has its own page, marked Beta", async () => {
+  render(<Settings />);
+  await userEvent.click(screen.getByRole("button", { name: /Remote desktop/ }));
+  expect(screen.getByRole("region", { name: "Remote desktop settings" })).toBeInTheDocument();
+});

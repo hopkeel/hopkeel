@@ -2,6 +2,7 @@ import { useState, type CSSProperties, type DragEvent } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useSessions } from "../../state/sessions";
 import { TerminalView } from "../terminal/TerminalView";
+import { RemoteView } from "../remote/RemoteView";
 import { SaveStrip } from "../terminal/SaveStrip";
 import { StartupAsk } from "../snippets/StartupAsk";
 import { closePane, edgeAt, focusPane, focusedOf, movePane, paneMoves, type Edge } from "./panes";
@@ -28,6 +29,7 @@ type Props = {
 /** One pane: its session's terminal, and in a split tab a header to drag, move or close it. */
 export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Props) {
   const title = useSessions((s) => s.sessions[sessionId]?.title ?? "");
+  const remote = useSessions((s) => !!s.sessions[sessionId]?.target.remote);
   const [drop, setDrop] = useState<Edge | null>(null);
   const isPane = (e: DragEvent) => e.dataTransfer.types.includes(PANE_MIME) && draggingIn === tabId;
   const edge = (e: DragEvent) => edgeAt(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY);
@@ -68,13 +70,16 @@ export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Pro
         <PanelBoundary
           focusId={`tab-${tabId}`}
           onCrash={() =>
-            useSessions.getState().fail(sessionId, { kind: "Error", message: "The terminal view hit an error" })
+            useSessions.getState().fail(sessionId, {
+              kind: "Error",
+              message: remote ? "The remote desktop view hit an error" : "The terminal view hit an error",
+            })
           }
           onReload={() => useSessions.getState().reconnect(sessionId)}
         >
-          <TerminalView sessionId={sessionId} />
+          {remote ? <RemoteView sessionId={sessionId} /> : <TerminalView sessionId={sessionId} />}
         </PanelBoundary>
-        <StartupAsk sessionId={sessionId} />
+        {!remote && <StartupAsk sessionId={sessionId} />}
       </div>
       {drop && <div className="pane-drop" data-edge={drop} aria-hidden="true" />}
     </div>

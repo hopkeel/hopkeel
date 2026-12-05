@@ -257,3 +257,172 @@ fn single_sign_on_in_the_real_window_never_loads_the_server_page() {
         .collect();
     assert!(stray.is_empty(), "the window asked for: {stray:?}");
 }
+
+// ---- The app command path for an RDP session (M3b G5) -----------------------------------------
+
+const PASSWORD: &str = "https://localhost:9441/";
+
+#[expect(
+    clippy::print_stderr,
+    reason = "tells the developer why the test was skipped"
+)]
+fn fixture() -> bool {
+    let on = std::env::var("HOPKEEL_IT_GUAC").as_deref() == Ok("1");
+    if !on {
+        eprintln!("skipping: needs HOPKEEL_IT_GUAC=1 and the Guacamole fixture");
+    }
+    on
+}
+
+/// Waits up to `secs` for `done`, acknowledging every batch as the tab does.
+async fn pump(
+    st: &Arc<AppState>,
+    sid: &str,
+    got: &Mutex<Vec<String>>,
+    secs: u64,
+    done: impl Fn(&str) -> bool,
+) -> String {
+    let start = Instant::now();
+    let mut all = String::new();
+    while start.elapsed() < Duration::from_secs(secs) {
+        let batches: Vec<String> = std::mem::take(&mut *guard(got));
+        for b in batches {
+            let _ = st.guac_ack(sid, u32::try_from(b.len()).unwrap());
+            all.push_str(&b);
+        }
+        if done(&all) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    all
+}
+
+fn opcodes(text: &str) -> Vec<String> {
+    hopkeel_core::guac::protocol::parse_all(text)
+        .map(|v| v.iter().map(|i| i.opcode().to_string()).collect())
+        .unwrap_or_default()
+}
+
+fn draws(text: &str) -> bool {
+    let ops = opcodes(text);
+    ops.iter()
+        .any(|o| ["img", "blob", "png", "rect", "copy", "cfill", "jpeg"].contains(&o.as_str()))
+        && ops.iter().any(|o| o == "sync")
+}
+
+#[test]
+fn an_rdp_session_opens_through_the_app_command_path() {
+    if !fixture() {
+        return;
+    }
+    // The mock runtime is enough: a password server opens no window.
+    let app = tauri::test::mock_builder()
+        .build(tauri::generate_context!(test = true))
+        .unwrap();
+    let handle = app.handle().clone();
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path());
+    tauri::async_runtime::block_on(async move {
+        let entry = Servers::in_dir(&st.paths.root)
+            .add("Fixture", PASSWORD)
+            .unwrap();
+        let events = Events::default();
+        // Sign in as the form does: the first round asks, the second answers.
+        let first = sign_in(&handle, &st, &events, entry.id, vec![])
+            .await
+            .unwrap();
+        assert!(matches!(first, GuacSignIn::Needs { .. }), "{first:?}");
+        let answers = vec![
+            (
+                "username".to_string(),
+                SecretString::from("ben".to_string()),
+            ),
+            (
+                "password".to_string(),
+                SecretString::from("ben-it-password".to_string()),
+            ),
+        ];
+        let done = sign_in(&handle, &st, &events, entry.id, answers)
+            .await
+            .unwrap();
+        assert_eq!(
+            done,
+            GuacSignIn::SignedIn {
+                username: "ben".into()
+            }
+        );
+
+        // The connection list as the Hosts folder gets it.
+        let session = st.guac.sessions.session(entry.id).unwrap();
+        let server = st.guac_client(&entry).unwrap();
+        let list = tauri::async_runtime::spawn_blocking(move || server.connections(&session))
+            .await
+            .unwrap()
+            .unwrap();
+        let rdp = list
+            .iter()
+            .find(|c| c.name == "Office RDP")
+            .expect("Office RDP listed");
+
+        // Open it as the tab does: a display size in device pixels at 2×, batches and one end.
+        let got = Arc::new(Mutex::new(Vec::<String>::new()));
+        let ends = Arc::new(Mutex::new(Vec::<GuacTunnelEvent>::new()));
+        let (g, e) = (got.clone(), ends.clone());
+        let sid = open(
+            &st,
+            Arc::new(Events::default()),
+            entry.id,
+            rdp.data_source.clone(),
+            rdp.id.clone(),
+            display(2048, 1280, 192).unwrap(),
+            Arc::new(move |b| {
+                guard(&g).push(String::from_utf8(b).unwrap());
+                true // the tab took it
+            }),
+            Arc::new(move |ev| guard(&e).push(ev)),
+        )
+        .await
+        .unwrap();
+        let first = pump(&st, &sid, &got, 30, draws).await;
+
+        assert!(
+            draws(&first),
+            "no frame: {:?}",
+            &opcodes(&first)[..opcodes(&first).len().min(30)]
+        );
+        // The relay keeps its own instructions and the handshake to itself.
+        assert!(!opcodes(&first).iter().any(|o| o.is_empty() || o == "ready"));
+
+        // A key and a new size from the tab, as guac_send sends them.
+        let input = |m: String| {
+            let tx = st.guac_input(&sid, &m).unwrap();
+            async move { tx.send(m).await.unwrap() }
+        };
+        input(hopkeel_core::guac::protocol::encode("key", &["65293", "1"])).await;
+        input(hopkeel_core::guac::protocol::encode("key", &["65293", "0"])).await;
+        input(hopkeel_core::guac::protocol::encode(
+            "size",
+            &["1600", "1000"],
+        ))
+        .await;
+        let after = pump(&st, &sid, &got, 30, draws).await;
+        assert!(draws(&after), "no redraw after input");
+        // For the UI's replay check: the real batches, kept where the developer asked.
+        if let Some(path) = std::env::var_os("HOPKEEL_IT_GUAC_DUMP") {
+            std::fs::write(path, format!("{first}{after}")).unwrap();
+        }
+
+        // Closing the tab ends it with Closed, once.
+        st.guac_close(&sid);
+        let start = Instant::now();
+        while guard(&ends).is_empty() && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(*guard(&ends), vec![GuacTunnelEvent::Closed]);
+        assert!(
+            st.guac_input(&sid, "4.sync,1.0;").is_err(),
+            "the session is gone"
+        );
+    });
+}

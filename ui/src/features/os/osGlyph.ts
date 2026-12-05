@@ -4,8 +4,8 @@ import type { OsInfoDto } from "../../bindings";
 import type { MarkKey } from "./marks";
 
 export type OsInfo = OsInfoDto;
-/** `mark` is an official mark; the rest are Hopkeel's own fallbacks. `router` is drawn but no lookup reaches it yet. */
-export type Shape = "mark" | "window" | "router" | "unknown";
+/** `mark` is an official mark; the rest are Hopkeel's own fallbacks (`desktop`: a remote desktop session tab). `router` is drawn but no lookup reaches it yet. */
+export type Shape = "mark" | "window" | "router" | "desktop" | "unknown";
 export type Glyph = { readonly shape: Shape; readonly mark: MarkKey | null };
 
 const m = (mark: MarkKey): Glyph => ({ shape: "mark", mark });

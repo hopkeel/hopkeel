@@ -1,0 +1,27 @@
+/* Hosts › a remote desktop server (M3b G4): its sign-in state centred in the main area, its connections as a list. */
+.rf-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: 48px auto 0;
+  max-width: 420px;
+  text-align: center;
+}
+.rf-state p {
+  margin: 0;
+}
+.rf-title {
+  font-weight: 600;
+}
+.rf-mark,
+.rt-mark {
+  display: inline-flex;
+  color: var(--text-dim);
+}
+.rf-grid tbody tr {
+  cursor: default;
+}
+.crumbs .beta {
+  margin-left: 6px;
+}
