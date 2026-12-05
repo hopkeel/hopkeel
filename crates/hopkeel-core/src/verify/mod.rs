@@ -13,11 +13,9 @@ use sha2::Digest;
 use crate::change::{extract, Kind, Signed};
 use crate::merge::{merge3, Merged};
 use crate::model::EntityId;
-use crate::policy::{creator_of, may_write, Device, Member, Policy, Role, Tree};
+use crate::policy::{may_write, Device, Member, Policy, Role, Tree};
 use crate::store::{ChangeId, VaultStore};
-use crate::vault::paths::{
-    HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR, KNOWN_HOSTS_DIR, SECRETS_DIR, TUNNELS_DIR,
-};
+use crate::vault::paths::{HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR, KNOWN_HOSTS_DIR, TUNNELS_DIR};
 use crate::Result;
 
 pub use trust::{
@@ -94,8 +92,6 @@ pub(crate) struct Judge<'a> {
     vault: Option<EntityId>,
     /// Every policy handed in stays alive here, so its address is a stable cache key.
     held: RefCell<Vec<Rc<Policy>>>,
-    /// (policy address, before change, secret) → its creator.
-    creators: RefCell<HashMap<(usize, ChangeId, EntityId), Option<EntityId>>>,
     /// (a, b) → the policy if a were merged with b.
     merged: RefCell<HashMap<(ChangeId, ChangeId), Rc<Policy>>>,
     /// Change → every device age key a members file listed up to it (review M4).
@@ -170,7 +166,6 @@ impl<'a> Judge<'a> {
             store,
             vault,
             held: RefCell::default(),
-            creators: RefCell::default(),
             merged: RefCell::default(),
             ages: RefCell::default(),
         }
@@ -212,26 +207,6 @@ impl<'a> Judge<'a> {
         Ok((m, d))
     }
 
-    /// The secret's creator, judged at `before` (never at the change being verified).
-    fn creator(
-        &self,
-        p: &Rc<Policy>,
-        before: Option<&ChangeId>,
-        secret: EntityId,
-    ) -> Option<EntityId> {
-        let at = before?;
-        let key = (Rc::as_ptr(p) as usize, at.clone(), secret);
-        if let Some(c) = self.creators.borrow().get(&key) {
-            return *c;
-        }
-        // A creator that cannot be established (unreadable manifest, store error) is none:
-        // the secret then stays admins-only, which fails closed.
-        let path = format!("{SECRETS_DIR}/{secret}.age");
-        let c = creator_of(p, self.store, at, &path).ok().flatten();
-        self.creators.borrow_mut().insert(key, c);
-        c
-    }
-
     /// Whether a members file listed device age key `age` in the history up to `before`.
     fn retired(&self, before: Option<&ChangeId>, age: &str) -> Result<bool> {
         let Some(at) = before else {
@@ -270,10 +245,9 @@ impl<'a> Judge<'a> {
             store: self.store,
             at: Some(after),
         };
-        let creator = |secret: EntityId| Ok(self.creator(p, before, secret));
         let retired = |age: &str| self.retired(before, age);
         for path in paths {
-            if !may_write(p, member, device, path, &b, &a, &creator, &retired)? {
+            if !may_write(p, member, device, path, &b, &a, &retired)? {
                 let admin = p.member(member.id).is_some_and(|m| m.role == Role::Admin);
                 return Ok(Err(if is_policy_path(path) && !admin {
                     Reason::PolicyByNonAdmin

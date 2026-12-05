@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { create } from "zustand";
 import { tracked } from "./busy";
 import {
-  type AdminOnlyProbe,
   commands,
   type HostSummary,
   type IdentitySummary,
@@ -167,59 +166,6 @@ export function useCreateTarget(follow = false): { id: string | null; block: str
   if (!follow && id === null && now !== null) setId(now);
   const target = follow ? now : (id ?? now);
   return { id: target, block: blockFor(target) };
-}
-
-/** Why a member may not add, change or remove a key or password in a vault (core refuses with the same words). */
-export const ADMIN_ONLY_SECRETS = "Only admins can add, change or remove keys and passwords in this vault.";
-
-/** Why this person can't add, change or remove a key or password in vault `id` (the admin-only rule), null when
- * they can. */
-export function secretBlock(vaults: readonly VaultSummaryDto[], id: string | null | undefined): string | null {
-  const v = vaults.find((x) => x.id === id);
-  return v?.admin_only_secrets && v.role !== "admin" && v.role !== "owner" ? ADMIN_ONLY_SECRETS : null;
-}
-
-/** [`secretBlock`] for vault `id`, as a hook (owner R2 I2; every credential since 2026-11-22). */
-export function useSecretBlock(id: string | null | undefined): string | null {
-  return useHosts((s) => secretBlock(s.vaults, id));
-}
-
-/**
- * Under the admin-only rule, why core would refuse each of `probes` in vault `id` (null: it wouldn't), judged by core
- * read-only (re-review N2/N3), so a control is greyed exactly when its edit would be refused. Nothing is asked when
- * the rule doesn't hold this person back; while an answer is pending nothing is greyed (core still decides on save).
- */
-export function useAdminOnlyProbes(
-  id: string | null | undefined,
-  probes: readonly AdminOnlyProbe[],
-): (string | null)[] {
-  const held = useSecretBlock(id);
-  // Asked again after every refresh: a sync or a grant can change the answer (round 2 M-2).
-  const rev = useHosts((s) => s.rev);
-  const key = held && id ? `${rev}|${JSON.stringify(probes)}` : "";
-  const [got, setGot] = useState<{ key: string; out: (string | null)[] }>({ key: "", out: [] });
-  useEffect(() => {
-    if (!key || !id) return;
-    let live = true;
-    // The key is this hook's own JSON of `probes`.
-    const list = JSON.parse(key.slice(key.indexOf("|") + 1)) as AdminOnlyProbe[];
-    void Promise.all(list.map((p) => commands.adminOnlyProbe(id, p).catch(() => null))).then((out) => {
-      if (live) setGot({ key, out });
-    });
-    return () => {
-      live = false;
-    };
-  }, [key, id]);
-  return got.key === key && key ? got.out : probes.map(() => null);
-}
-
-/** Why deleting `hosts` is held back: one holds a key or password that deleting it would remove. */
-export function deleteBlock(vaults: readonly VaultSummaryDto[], hosts: readonly HostSummary[]): string | null {
-  for (const h of hosts) {
-    const why = h.holds_secrets ? secretBlock(vaults, h.vault_id) : null;
-    if (why) return why;
-  }
-  return null;
 }
 
 /** Why a create into vault `id` cannot go ahead now (null: it can), as a hook for a target that is not the open one. */

@@ -21,10 +21,9 @@ vi.mock("../../../bindings", () => ({
     stopNearby: vi.fn(async () => null),
     listMembers: vi.fn(),
     rotationLists: vi.fn(async () => []),
-    editAccess: vi.fn(async () => ({ secrets: 12 })),
+    setMemberRole: vi.fn(async () => null),
     addPerson: vi.fn(async () => ({ secrets: 3 })),
     removePerson: vi.fn(async () => ({ secrets: 31, rotate: [] })),
-    previewAccess: vi.fn(async () => ({ secrets: 12 })),
     previewRemove: vi.fn(),
     previewReplaceDevices: vi.fn(),
     replaceDevices: vi.fn(),
@@ -50,7 +49,6 @@ import { commands } from "../../../bindings";
 import { useHosts } from "../../../state/hosts";
 import { useUi } from "../../../state/ui";
 import { AddPerson } from "./AddPerson";
-import { EditAccess } from "./EditAccess";
 import { Invite } from "./Invite";
 import { Members } from "./Members";
 import { onReencrypt } from "./reencrypt";
@@ -68,10 +66,7 @@ const vault: VaultSummaryDto = {
   attention: null,
   joining: null,
   ready_to_send: 0,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
 };
 const row = (over: Partial<MemberRowDto>): MemberRowDto => ({
   id: "p",
@@ -80,7 +75,7 @@ const row = (over: Partial<MemberRowDto>): MemberRowDto => ({
   you: false,
   devices: 2,
   fingerprint: "SHA256:4dQk 9Fz2 mT7e Lw0a",
-  rules: [],
+  fingerprints: ["SHA256:4dQk 9Fz2 mT7e Lw0a", "SHA256:Zz9 Yy8"],
   ...over,
 });
 const MARCO = row({
@@ -89,15 +84,11 @@ const MARCO = row({
   role: "member",
   devices: 1,
   fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r",
-  rules: [
-    { area: "prod/", level: "viewer" },
-    { area: "staging/", level: "editor" },
-  ],
+  fingerprints: ["SHA256:Pq6s Jd0w 3nLx Bv7r"],
 });
 const members = (can_edit: boolean): MembersDto => ({
   members: [row({}), row({ id: "y", name: "You", you: true }), MARCO],
   can_edit,
-  access_toml: '[[grant]]\nperson = "m"\narea = "prod/"\nlevel = "viewer"\n',
 });
 
 beforeEach(() => {
@@ -112,13 +103,22 @@ it("members_page_admin_sees_actions_member_sees_a_read_only_list", async () => {
   const table = await screen.findByRole("table", { name: "Members" });
   const rows = within(table).getAllByRole("row").slice(1);
   expect(rows.map((r) => within(r).getAllByRole("cell")[0]?.textContent)).toEqual(["Priya", "You", "Marco"]);
-  // Role is a word, never colour alone (A-07); folders in plain words.
+  // Board M3SimpleTeam 1: name, devices, and the role as a word (A-07); no folders, no fingerprints.
   expect(rows[2]).toHaveTextContent("Member");
-  expect(rows[2]).toHaveTextContent("prod/ viewer · staging/ editor");
-  expect(rows[0]).toHaveTextContent("Everything");
-  expect(rows[2]).toHaveTextContent("SHA256:Pq6s Jd0w 3nLx Bv7r");
-  expect(screen.getByRole("button", { name: "Invite…" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Add person/ })).toBeInTheDocument();
+  expect(rows[2]).toHaveTextContent("1 device");
+  expect(rows[0]).toHaveTextContent("2 devices");
+  expect(rows[0]).toHaveTextContent("Admin");
+  expect(rows[2]).not.toHaveTextContent("SHA256");
+  expect(
+    screen.getByText(
+      "Everyone in this vault can see and change every host, key and password. Admins also add and remove people.",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("Need read-only people or access per folder? That comes with the Hopkeel service."),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Invite person" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add from key file…" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "More actions for Marco" })).toBeInTheDocument();
   unmount();
 
@@ -126,10 +126,39 @@ it("members_page_admin_sees_actions_member_sees_a_read_only_list", async () => {
   vi.mocked(commands.listMembers).mockResolvedValue(members(false));
   render(<Members vault={{ ...vault, role: "member" }} />);
   await screen.findByRole("table", { name: "Members" });
-  expect(screen.queryByRole("button", { name: "Invite…" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /Add person/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Invite person" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add from key file…" })).toBeNull();
   expect(screen.queryByRole("button", { name: /More actions/ })).toBeNull();
-  expect(screen.getByText(/Only an admin can change members and access/)).toBeInTheDocument();
+});
+
+/** Board M3SimpleTeam 2: a person's menu has only what a minimal vault needs. */
+it("a_persons_menu_makes_admin_copies_fingerprints_and_removes", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  render(<Members vault={vault} />);
+  await user.click(await screen.findByRole("button", { name: "More actions for Marco" }));
+  const items = (await screen.findAllByRole("menuitem")).map((m) => m.textContent);
+  expect(items).toEqual([
+    "Make admin",
+    "Replace devices from key file…",
+    "Copy device fingerprints",
+    "Remove from vault…",
+  ]);
+  await user.click(screen.getByRole("menuitem", { name: "Make admin" }));
+  expect(commands.setMemberRole).toHaveBeenCalledWith("t1", "m", "admin");
+  await user.click(screen.getByRole("button", { name: "More actions for Priya" }));
+  expect(await screen.findByRole("menuitem", { name: "Make member" })).toBeInTheDocument();
+  await user.click(screen.getByRole("menuitem", { name: "Copy device fingerprints" }));
+  expect(clip.copyText).toHaveBeenCalledWith("SHA256:4dQk 9Fz2 mT7e Lw0a\nSHA256:Zz9 Yy8");
+  // The last admin can't step down: core's words are shown.
+  vi.mocked(commands.setMemberRole).mockRejectedValueOnce({
+    kind: "Conflict",
+    message: "the last admin can't be made a member: make someone else an admin first",
+    details: null,
+  });
+  await user.click(screen.getByRole("button", { name: "More actions for Priya" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Make member" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("the last admin can't be made a member");
 });
 
 it("remove_confirm_lists_what_to_rotate_and_names_the_person", async () => {
@@ -199,62 +228,7 @@ it("reencrypt_card_sits_on_members_and_access", async () => {
   expect(screen.getByRole("region", { name: "Re-encryption" })).toHaveTextContent("Re-encrypting 31 secrets");
 });
 
-it("edit_access_refuses_a_bad_folder_up_front_and_previews_the_reencryption", async () => {
-  const user = userEvent.setup();
-  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
-  vi.mocked(commands.previewAccess).mockImplementation(async (_v, _p, _r, rules) => {
-    if (rules.some((r) => !/^[\x20-\x7e]*$/.test(r.area)))
-      return Promise.reject({
-        kind: "InvalidInput",
-        message: "an access rule takes a folder name in plain ASCII letters",
-        details: null,
-      });
-    return {
-      secrets: 12,
-      access_toml: rules.map((r) => `[[grant]]\narea = "${r.area}"\nlevel = "${r.level}"\n`).join(""),
-    };
-  });
-  const onClose = vi.fn();
-  render(<EditAccess vaultId="t1" person="m" onClose={onClose} />);
-  const fly = await screen.findByRole("dialog", { name: "Marco" });
-  const member = within(fly).getByRole("radio", { name: "Member" });
-  expect(member).toHaveAttribute("aria-checked", "true");
-  // Nothing saves before core has checked the rules.
-  expect(within(fly).getByRole("button", { name: "Save" })).toBeDisabled();
-  // The role group is one Tab stop; arrow keys move and choose.
-  expect(member).toHaveAttribute("tabindex", "0");
-  expect(within(fly).getByRole("radio", { name: "Admin" })).toHaveAttribute("tabindex", "-1");
-  member.focus();
-  await user.keyboard("{ArrowRight}");
-  expect(within(fly).getByRole("radio", { name: "Admin" })).toHaveAttribute("aria-checked", "true");
-  expect(within(fly).getByRole("radio", { name: "Admin" })).toHaveFocus();
-  await user.keyboard("{ArrowLeft}");
-  expect(member).toHaveAttribute("aria-checked", "true");
-  expect(within(fly).getByRole("combobox", { name: "Access to prod/" })).toHaveValue("viewer");
-  // Neutral: an edit can take access away, so never "so Marco can read them".
-  await within(fly).findByText(/Saving changes who can read 12 secrets; they are re-encrypted in the same change/);
-  expect(fly).not.toHaveTextContent("can read them");
-  // A non-ASCII folder: the reason shows, Save is off, and nothing is changed.
-  await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "café{Enter}");
-  expect(await within(fly).findByRole("alert")).toHaveTextContent("plain ASCII letters");
-  expect(within(fly).getByRole("button", { name: "Save" })).toBeDisabled();
-  await user.click(within(fly).getByRole("button", { name: "Remove café/" }));
-  await waitFor(() => expect(within(fly).getByRole("button", { name: "Save" })).toBeEnabled());
-  // Show as access.toml: the file as Save would leave it.
-  await user.selectOptions(within(fly).getByRole("combobox", { name: "Access to prod/" }), "editor");
-  await user.click(within(fly).getByRole("button", { name: "Show as access.toml" }));
-  await waitFor(() =>
-    expect(within(fly).getByLabelText(/access.toml/)).toHaveTextContent('area = "prod/" level = "editor"'),
-  );
-  await user.selectOptions(within(fly).getByRole("combobox", { name: "Access to prod/" }), "viewer");
-  await user.selectOptions(within(fly).getByRole("combobox", { name: "Access to staging/" }), "none");
-  await waitFor(() => expect(within(fly).getByRole("button", { name: "Save" })).toBeEnabled());
-  await user.click(within(fly).getByRole("button", { name: "Save" }));
-  expect(commands.editAccess).toHaveBeenCalledWith("t1", "m", "member", [{ area: "prod/", level: "viewer" }]);
-  expect(onClose).toHaveBeenCalled();
-});
-
-it("add_person_reads_the_key_file_and_adds_with_rules", async () => {
+it("add_person_reads_the_key_file_and_adds_a_member", async () => {
   const user = userEvent.setup();
   vi.mocked(commands.readKeyBundle).mockResolvedValue({
     name: "Marco",
@@ -270,14 +244,8 @@ it("add_person_reads_the_key_file_and_adds_with_rules", async () => {
   await within(fly).findByText("marco-laptop");
   expect(fly).toHaveTextContent("SHA256:Pq6s Jd0w 3nLx Bv7r");
   expect(fly).toHaveTextContent("Compare the fingerprint with Marco before you add them.");
-  await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "prod{Enter}");
-  // Waits for core's check of the new rule.
-  expect(within(fly).getByRole("button", { name: "Add Marco" })).toBeDisabled();
-  await waitFor(() => expect(within(fly).getByRole("button", { name: "Add Marco" })).toBeEnabled());
   await user.click(within(fly).getByRole("button", { name: "Add Marco" }));
-  expect(commands.addPerson).toHaveBeenCalledWith("t1", "/tmp/marco.hopkeel-keys", "member", [
-    { area: "prod/", level: "viewer" },
-  ]);
+  expect(commands.addPerson).toHaveBeenCalledWith("t1", "/tmp/marco.hopkeel-keys", "member");
 });
 
 it("invite_shows_the_code_and_text_once_and_copies_the_text", async () => {
@@ -290,13 +258,12 @@ it("invite_shows_the_code_and_text_once_and_copies_the_text", async () => {
   });
   const onClose = vi.fn();
   const { unmount } = render(<Invite vaultId="t1" onClose={onClose} />);
-  let fly = screen.getByRole("dialog", { name: "Invite someone" });
+  let fly = screen.getByRole("dialog", { name: "Invite person" });
   expect(fly).toHaveTextContent("First give them access to the vault on your sync server.");
   await user.type(within(fly).getByRole("textbox", { name: "Name" }), "Marco");
-  await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "prod{Enter}");
-  await waitFor(() => expect(within(fly).getByRole("button", { name: "Create invite" })).toBeEnabled());
+  expect(fly).toHaveTextContent("They join as a member: they can see and change every host, key and password");
   await user.click(within(fly).getByRole("button", { name: "Create invite" }));
-  expect(commands.createInvite).toHaveBeenCalledWith("t1", [{ area: "prod/", level: "viewer" }]);
+  expect(commands.createInvite).toHaveBeenCalledWith("t1");
   fly = await screen.findByRole("dialog", { name: "Invite for Marco" });
   expect(fly).toHaveTextContent("K7F4Q-X92MT");
   expect(fly).toHaveTextContent("Valid for 7 days · single use");
@@ -319,7 +286,6 @@ it("pending_invites_revoke_is_confirmed", async () => {
     {
       id: "i1",
       vault_id: "t1",
-      rules: [{ area: "prod/", level: "viewer" }],
       created: 1_700_000_000,
       expires: 1_700_600_000,
       state: "pending",
@@ -328,7 +294,7 @@ it("pending_invites_revoke_is_confirmed", async () => {
   ]);
   render(<Members vault={vault} />);
   const list = await screen.findByRole("region", { name: "Pending invites" });
-  expect(list).toHaveTextContent("prod/ viewer");
+  expect(list).toHaveTextContent("Invite from");
   await user.click(within(list).getByRole("button", { name: /^Revoke/ }));
   const d = await screen.findByRole("dialog", { name: "Revoke this invite?" });
   expect(commands.revokeInvite).not.toHaveBeenCalled();
@@ -339,7 +305,7 @@ it("pending_invites_revoke_is_confirmed", async () => {
 it("a_used_invite_offers_no_revoke", async () => {
   vi.mocked(commands.listMembers).mockResolvedValue(members(true));
   vi.mocked(commands.listInvites).mockResolvedValue([
-    { id: "i2", vault_id: "t1", rules: [], created: 0, expires: 0, state: "used", requests: [] },
+    { id: "i2", vault_id: "t1", created: 0, expires: 0, state: "used", requests: [] },
   ]);
   render(<Members vault={vault} />);
   const list = await screen.findByRole("region", { name: "Pending invites" });
@@ -415,17 +381,14 @@ it("replace_devices_refuses_another_persons_key_file", async () => {
   expect(screen.getByRole("button", { name: "Replace Marco's devices" })).toBeDisabled();
 });
 
-it("only_one_admin_warns_and_make_someone_admin_opens_edit_access", async () => {
-  const user = userEvent.setup();
+it("only_one_admin_warns", async () => {
   vi.mocked(commands.listMembers).mockResolvedValue({
     ...members(true),
     members: [row({ id: "y", name: "You", you: true }), MARCO],
   });
   const { unmount } = render(<Members vault={vault} />);
-  const warn = await screen.findByText("Only one admin — add a second so the vault survives a lost device.");
+  const warn = await screen.findByText(/^Only one admin — make a second one/);
   expect(warn.closest("[role=status]")).not.toBeNull();
-  await user.click(screen.getByRole("button", { name: "Make someone admin…" }));
-  expect(useUi.getState().editor).toEqual({ kind: "access", vaultId: "t1", person: "m" });
   unmount();
   // Two admins: no warning.
   vi.mocked(commands.listMembers).mockResolvedValue(members(true));
@@ -460,7 +423,7 @@ it("invite_waits_nearby_while_open_when_the_setting_is_on", async () => {
     expires: 1_800_000_000,
   });
   const { unmount } = render(<Invite vaultId="t1" onClose={vi.fn()} />);
-  const form = screen.getByRole("dialog", { name: "Invite someone" });
+  const form = screen.getByRole("dialog", { name: "Invite person" });
   await user.type(within(form).getByRole("textbox", { name: "Name" }), "Marco");
   await waitFor(() => expect(within(form).getByRole("button", { name: "Create invite" })).toBeEnabled());
   // Nothing nearby before the invite exists.
@@ -484,9 +447,6 @@ it("members_page_says_who_can_see_what", async () => {
   await screen.findByRole("table", { name: "Members" });
   const who = screen.getByRole("region", { name: "Who can see what" });
   expect(who).toHaveTextContent(
-    "Anyone with access to this sync address can see host names, addresses, usernames and who is on the team. Passwords, keys and one-time code secrets are encrypted, and only the people you give access can open them.",
-  );
-  expect(who).toHaveTextContent(
-    "If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
+    "Every member can see and change everything in this vault. Anyone with access to the sync address can see host names, addresses, usernames and who is on the team; passwords, keys and one-time code secrets stay encrypted to members' devices. If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
   );
 });

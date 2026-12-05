@@ -1,9 +1,9 @@
-//! Credentials to rotate after a removal (owner 2026-11-22). The admin's removal writes the list,
-//! in the same signed change, to `.hopkeel/rotate/<removal>.toml`; an item is closed by a mark at
+//! Credentials to rotate after a removal (owner 2026-11-22). A removal writes the list, in the same
+//! signed change, to `.hopkeel/rotate/<removal>.toml`; an item is closed by a mark at
 //! `.hopkeel/rotate/<removal>/<secret>.toml`. One file per removal and per mark, so concurrent
-//! removals and marks never touch one file. Peers judge both through [`super::may_write`]: a list
-//! is an admin's to write; a member may add or update only a mark that names them, for an item of
-//! a list already there, of a credential they could change.
+//! removals and marks never touch one file. Peers judge both through [`super::may_write`]: an
+//! admin's removal or a member's own device revoke adds a list; any member may mark any item
+//! (minimal git team vaults, owner 2026-11-23).
 
 use serde::{Deserialize, Serialize};
 
@@ -85,18 +85,6 @@ pub struct RotationMark {
     pub done: bool,
 }
 
-/// How long someone else's pending mark holds an item before any member who may change the
-/// credential may take it over (tiny round, N1).
-pub const MARK_TAKEOVER_SECS: i64 = 7 * 24 * 3600;
-
-/// Whether `new` may replace someone else's mark `old`: `old` is pending and at least
-/// [`MARK_TAKEOVER_SECS`] older than `new` (each `at` is its writer's clock, as every time in a
-/// vault is; a member allowed to take over could change the credential anyway).
-#[must_use]
-pub fn taken_over(old: &RotationMark, new: &RotationMark) -> bool {
-    !old.done && new.at.saturating_sub(old.at) >= MARK_TAKEOVER_SECS
-}
-
 /// `.hopkeel/rotate/<removal>.toml`.
 #[must_use]
 pub fn rotation_list_path(removal: EntityId) -> String {
@@ -149,7 +137,7 @@ pub(crate) fn items_for(
     removed: &[EntityId],
     tree: &dyn Tree,
 ) -> Result<Vec<RotationItem>> {
-    let listed = rotation_list(before, before, removed, tree)?;
+    let listed = rotation_list(before, removed, tree)?;
     let idx = Index::of(tree)?;
     let mut out = vec![];
     for r in &listed {
@@ -178,25 +166,6 @@ pub(crate) fn items_for(
         });
     }
     Ok(out)
-}
-
-/// The credential a mark on `item` is judged against in `tree` (review round 1, I1): the value in
-/// the item's place now, or, for a key whose mark already links a new key (`linked`), the new
-/// key's. None when that place is gone or nothing uses it any more: then only an admin may mark.
-pub(crate) fn mark_target(
-    tree: &dyn Tree,
-    item: &RotationItem,
-    linked: Option<EntityId>,
-) -> Result<Option<EntityId>> {
-    let idx = Index::of(tree)?;
-    let place = match (item.kind, linked, &item.owner, &item.role) {
-        (CredKind::SshKey, Some(k), _, _) => Some((format!("key:{k}"), "secret".to_owned())),
-        (_, _, Some(o), Some(r)) => Some((o.clone(), r.clone())),
-        _ => None,
-    };
-    Ok(place
-        .and_then(|(o, r)| idx.secret_at(&o, &r))
-        .filter(|s| idx.referenced(*s)))
 }
 
 /// Whether the change from `before` to `after` is a key rotation from `old_owner` (`key:<id>`)

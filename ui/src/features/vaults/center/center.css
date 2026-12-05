@@ -213,6 +213,12 @@
   gap: 14px;
   margin-top: 6px;
 }
+.sc-refl {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font: 400 12px/18px var(--font-mono);
+}
 .sc-det summary {
   color: var(--text-dim);
   cursor: pointer;

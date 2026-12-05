@@ -15,7 +15,7 @@ import { isTabPinned, useSessions } from "../state/sessions";
 import { percentWords, useTaskFace, type ProgressState } from "../features/session/finished";
 import { Icon } from "./icons";
 import { useUnseen } from "./sessionMarks";
-import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle, useUnverified, type Status } from "./tabInfo";
+import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle, type Status } from "./tabInfo";
 
 /** What a tab shows, for its tab in the strip and its row in the "+N" menu. */
 export type TabFaceProps = {
@@ -123,7 +123,6 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     return host ? envTag(host.tags) : null;
   });
   const cached = useHostOs(hostId);
-  const unverified = useUnverified(hostId) > 0;
   const localOs = useLocalInfo((x) => x.info?.os ?? null);
   const look = useVaultLook(useVaultOf(hostId));
   // A pane of the view on screen is seen, as the active tab is.
@@ -173,12 +172,10 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
         ? [pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ") +
           (broadcast ? ", broadcast on" : "") +
           (saving ? ", saving output" : "") +
-          task +
-          (unverified ? ", unverified change waiting" : "")
+          task
         : [pinned && "Pinned", state, s.title, env, broadcast && "Broadcast"].filter(Boolean).join(" ") +
           (saving ? ", saving output" : "") +
-          task +
-          (unverified ? ", unverified change waiting" : ""),
+          task,
   };
 }
 

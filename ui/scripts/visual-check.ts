@@ -188,7 +188,6 @@ const SCENES: [string, number, number, string?][] = [
     "members-admin",
     "members-member",
     "members-menu",
-    "members-edit",
     "members-add",
     "members-remove",
     "members-invite",
@@ -261,10 +260,7 @@ const SCENES: [string, number, number, string?][] = [
   // Task 17 (M3Summaries A–B): the notification panel after a sync (one row per change group, the security-relevant
   // count in amber) and Vault › Activity deep-linked to a group.
   ...["summary-notices", "summary-activity"].map((s): [string, number, number] => [s, 1400, 820]),
-  // Task 19 (M3Signing): prod-db's shield with its tooltip open (pointer over it), a session tab's route card with the
-  // unverified line, and Settings › Security › Commit signing.
-  ["signing-badge", 1400, 820, "pointer:.ht-unv"],
-  ["signing-route", 1400, 820, "pointer:.tab-wrap[data-active=true] [role=tab]"],
+  // Task 19 (M3Signing): Settings › Security › Commit signing.
   ["signing-security", 1400, 820],
   // Task 20 (M3Sessions): Run on connect, the ask card, Save output… in the tab menu, Saving alone and in a split pane.
   ...["sess-run-on-connect", "sess-ask", "sess-ask-team", "sess-save-menu", "sess-saving", "sess-saving-split"].map(
@@ -308,8 +304,6 @@ const SCENES: [string, number, number, string?][] = [
     "owner-r2-came-in",
     "owner-r2-settings",
     "owner-r2-settings-member",
-    "owner-r2-keychain-member",
-    "owner-r2-editor-member",
     "owner-r2-helper",
     "owner-r2-palette",
   ].map((s): [string, number, number] => [s, 1400, 820]),
@@ -325,6 +319,12 @@ const SCENES: [string, number, number, string?][] = [
     "owner-sc-problem",
     "owner-sc-header",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  ["simple-members", 1400, 820],
+  ["simple-member-menu", 1400, 820],
+  ["simple-sync-refused", 1400, 820],
+  ["simple-rotate", 1400, 820],
+  ["simple-settings", 1400, 820],
+  ["simple-folder-access", 1400, 820],
   ["owner-sc-accept", 1400, 820, "pointer:.sc-row:nth-child(3) .sc-go"],
   ["owner-sc-many-narrow", 900, 700],
   // Owner R3 (OwnerCopyMove): A the folder menu, B the picker, C the confirm, D1 the result line, D2 Ready to send in

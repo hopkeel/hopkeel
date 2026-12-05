@@ -12,7 +12,6 @@ use super::{
 };
 use crate::crypto::KeyStore;
 use crate::model::*;
-use crate::policy::{Level, Role};
 use crate::vault::paths::{folder_settings_file, SECRETS_DIR};
 use crate::{CoreError, Result};
 
@@ -1012,10 +1011,6 @@ impl Vault {
             for f in &written {
                 dst.check_new_folder(f)?;
             }
-            // The admin-only rule (owner R2), in its own words, before the per-file write check.
-            if !secrets.is_empty() {
-                dst.may_change_secrets()?;
-            }
             dst.check_incoming(&p.files, &p.names)?;
         }
         let n = folders.len() + hosts.len();
@@ -1228,21 +1223,16 @@ impl Vault {
         Ok(())
     }
 
-    /// The people who can read what is stored in folder `f` (admins, and members with a grant
-    /// there), by name. In a team vault only under the trusted policy (what the team verifier
-    /// accepted); with no trusted head yet, none: not known until this vault syncs.
-    fn folder_readers(&self, f: &FolderPath) -> Vec<String> {
+    /// The people who can read what is stored in folder `f` (every member), by name. In a team
+    /// vault only under the trusted policy (what the team verifier accepted); with no trusted
+    /// head yet, none: not known until this vault syncs.
+    fn folder_readers(&self, _f: &FolderPath) -> Vec<String> {
         let p = match (&self.trusted, self.team) {
             (Some(t), _) => t,
             (None, false) => &self.policy,
             (None, true) => return vec![],
         };
-        let area = f.segments().join("/");
-        p.members
-            .iter()
-            .filter(|m| m.role == Role::Admin || p.level(m.id, &area) != Level::None)
-            .map(|m| m.name.clone())
-            .collect()
+        p.members.iter().map(|m| m.name.clone()).collect()
     }
 
     /// A change writing `files` (None: removed) that this team's peers would refuse from this
@@ -1481,10 +1471,6 @@ impl Vault {
         self.guard.writable()?;
         let r = self.removal(sel)?;
         let files = r.files.iter().map(|p| (rel_text(p), None)).collect();
-        // Moving sealed values out removes them here: the admin-only rule, in its own words.
-        if r.files.iter().any(|p| p.starts_with(SECRETS_DIR)) {
-            self.may_change_secrets()?;
-        }
         if self.team {
             if let Some(p) = self.refused_write(&files)? {
                 let what = r.names.get(&p).map_or("the originals", String::as_str);

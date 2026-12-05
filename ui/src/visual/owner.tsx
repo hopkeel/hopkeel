@@ -10,7 +10,7 @@ import { useSync } from "../features/vaults/sync";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
-import { requestEditor, useUi } from "../state/ui";
+import { useUi } from "../state/ui";
 import type { PaneNode } from "../features/panes/panes";
 import {
   PRESETS,
@@ -130,15 +130,6 @@ function r2Scene(scene: string): Scene {
         return inView(() => {
           openVault("t1", "settings");
           when(".vs-swatches", () => settled(ready));
-        });
-      if (scene === "owner-r2-keychain-member") return keys(() => when(".kc-new .hint", () => settled(ready)));
-      if (scene === "owner-r2-editor-member")
-        return inView(() => {
-          requestEditor({ kind: "host", id: "h-team-api", folder: [] });
-          when<HTMLElement>(".flyover .term-ed .hint", (h) => {
-            h.scrollIntoView({ block: "center" });
-            settled(ready);
-          });
         });
       if (scene === "owner-r2-first-secret")
         return keys(() =>
@@ -336,9 +327,10 @@ function scScene(scene: string): Scene {
     after: (ready) => {
       if (scene === "owner-sc-header") return loaded(() => when(".sc-btn .bell-badge", () => settled(ready)));
       if (scene === "owner-sc-all") return at(undefined, ".sc-ar", () => settled(ready));
-      if (scene === "owner-sc-came-in" || scene === "owner-sc-accept") return at("t2", ".sc-row", () => settled(ready));
+      if (scene === "owner-sc-came-in" || scene === "owner-sc-accept") return at("v1", ".sc-row", () => settled(ready));
+      if (scene === "simple-sync-refused") return at("t1", ".sc-list .sc-row", () => settled(ready));
       if (scene.startsWith("owner-sc-many"))
-        return at("t2", ".sc-row:nth-child(12)", () => {
+        return at("v1", ".sc-row:nth-child(12)", () => {
           const body = document.querySelector(".sc-body");
           if (body) body.scrollTop = body.scrollHeight;
           settled(ready);
@@ -359,7 +351,7 @@ function scScene(scene: string): Scene {
 }
 
 export function ownerScene(scene: string): Scene | null {
-  if (scene.startsWith("owner-sc-")) return scScene(scene);
+  if (scene.startsWith("owner-sc-") || scene === "simple-sync-refused") return scScene(scene);
   if (scene.startsWith("owner-r4-")) return r4Scene(scene);
   if (scene.startsWith("owner-r2-")) return r2Scene(scene);
   if (scene.startsWith("owner-r3-")) return r3Scene(scene);

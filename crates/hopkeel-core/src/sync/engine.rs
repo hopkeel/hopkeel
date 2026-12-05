@@ -39,6 +39,12 @@ pub enum SyncState {
     WaitingForReview {
         unverified: usize,
     },
+    /// A team vault refused incoming changes (owner, 2026-11-23: nothing is reviewed) and could
+    /// not take them off the remote this round (a trusted change sits beside them): nothing past
+    /// them is applied, own changes wait.
+    ChangesRefused {
+        refused: usize,
+    },
     Conflicts {
         paths: Vec<String>,
     },
@@ -60,6 +66,11 @@ pub struct SyncOutcome {
     /// Changes the local branch gained, oldest first.
     pub applied: Vec<ChangeId>,
     pub unverified: Vec<(ChangeId, Reason)>,
+    /// A team vault's incoming changes that do not verify (a key that isn't a member's, a
+    /// non-admin's membership change): refused outright, never applied and never waiting for
+    /// review (owner, 2026-11-23). When every change past the trusted head is refused, this
+    /// round's push replaces them on the remote (leased on the fetched tip).
+    pub refused: Vec<(ChangeId, Reason)>,
     /// Paths that conflicted in this round (theirs kept; mine saved under `conflicts_dir`).
     /// `SyncState::Conflicts` lists every conflict still pending, from any round.
     pub conflicts: Vec<String>,
@@ -76,9 +87,6 @@ pub struct SyncOutcome {
     pub kept_aside: bool,
     /// The fetch reached the remote (an `Offline` state then means only the push could not).
     pub fetched: bool,
-    /// Why a member's device revoke couldn't get its Credentials to rotate list this round (an
-    /// admin's app retries every round until it does).
-    pub revoke_list_errors: Vec<String>,
 }
 
 impl SyncOutcome {
@@ -92,6 +100,7 @@ impl SyncOutcome {
             state,
             applied: vec![],
             unverified: vec![],
+            refused: vec![],
             conflicts: vec![],
             pushed: 0,
             resealed: vec![],
@@ -99,7 +108,6 @@ impl SyncOutcome {
             recovered: false,
             kept_aside: false,
             fetched: false,
-            revoke_list_errors: vec![],
         }
     }
 }
@@ -289,12 +297,22 @@ fn after_fetch<P: SyncProvider + ?Sized>(
             return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
         }
     }
+    let team = v.is_team();
+    let store = v.repo_mut()?;
     // Checked from object headers before anything inflates an incoming file.
     for c in store.range(trust.trusted_head.as_ref(), &tip)? {
         if let Some(path) = store.oversized(&c)? {
-            return Ok(SyncOutcome {
-                unverified: vec![(c, Reason::TooLarge { path })],
-                ..SyncOutcome::new(SyncState::WaitingForReview { unverified: 1 })
+            let c = vec![(c, Reason::TooLarge { path })];
+            return Ok(if team {
+                SyncOutcome {
+                    refused: c,
+                    ..SyncOutcome::new(SyncState::ChangesRefused { refused: 1 })
+                }
+            } else {
+                SyncOutcome {
+                    unverified: c,
+                    ..SyncOutcome::new(SyncState::WaitingForReview { unverified: 1 })
+                }
             });
         }
     }
@@ -303,7 +321,18 @@ fn after_fetch<P: SyncProvider + ?Sized>(
         return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
     }
     let mut out = SyncOutcome::new(SyncState::UpToDate);
-    out.unverified = a.unverified;
+    // What the push builds on: the remote's tip when it is the trusted head; in a team vault,
+    // also the trusted head when every change past it is refused (taken off by a leased push).
+    let mut base =
+        (a.unverified.is_empty() && a.new_head.as_ref() == Some(&tip)).then(|| tip.clone());
+    if team {
+        if base.is_none() && only_refused(&*store, a.new_head.as_ref(), &tip, &a.unverified)? {
+            base.clone_from(&a.new_head);
+        }
+        out.refused = a.unverified;
+    } else {
+        out.unverified = a.unverified;
+    }
     let pre = store.head()?;
     // The merge kept the other side's re-seal of a value this side re-sealed too.
     let mut took_theirs = false;
@@ -333,11 +362,7 @@ fn after_fetch<P: SyncProvider + ?Sized>(
             // No longer a member: local changes cannot be merged or pushed; nothing is applied.
             let count = store.range(Some(t), &head_of(&local)?)?.len();
             out.applied.clear();
-            let reason = if newer {
-                "This vault was written by a newer version of Hopkeel".into()
-            } else {
-                refused_reason(Some(&Reason::UnknownDevice))
-            };
+            let reason = read_only_reason(v.folder_access(), newer);
             out.state = SyncState::LocalChangesRefused { count, reason };
         } else if diverged {
             let (conflicts, took) = merge_in(v, t, signer, conflicts_dir)?;
@@ -352,21 +377,21 @@ fn after_fetch<P: SyncProvider + ?Sized>(
     }
     let mut push_failed = None;
     let refused = matches!(out.state, SyncState::LocalChangesRefused { .. });
-    if out.unverified.is_empty() && a.new_head.as_ref() == Some(&tip) && !refused {
+    // Whether this round may push what the team trusts over the remote's tip (refused changes
+    // past it are taken off only by a writable device).
+    let pushing = !refused && base.as_ref().is_some_and(|b| *b == tip || !v.read_only());
+    if let (Some(base), false) = (base, refused) {
         // An incoming device or recovery change this device may re-seal for (15a C1): a
         // follow-up signed change, pushed below. Never fails the round; one that fails stays
         // pending (`RESEAL_PENDING`) and is retried every round.
         out.resealed
             .extend(reseal_incoming(v, pre.as_ref(), &out.applied, took_theirs));
-        // A member's own-device revoke gets its Credentials to rotate list from an admin's app
-        // (owner ruling 2026-11-23), retried every round until written; never fails the round.
-        out.revoke_list_errors = v.list_pending_revokes().errors;
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
         // A re-encryption replaces the queued changes with one new change: it is sent only when
         // all of them could go (Ready to send, owner R2).
         let before_sq = v.repo_mut()?.head()?;
-        let all_go = super::outbox::push_point(v, signer, Some(&tip))? == before_sq;
-        match v.reseal_queued(&tip) {
+        let all_go = super::outbox::push_point(v, signer, Some(&base))? == before_sq;
+        match v.reseal_queued(&base) {
             Ok(items) => {
                 let s = v.repo_mut()?;
                 let now = s.head()?;
@@ -376,7 +401,7 @@ fn after_fetch<P: SyncProvider + ?Sized>(
                 out.resealed.extend(items)
             }
             Err(CoreError::Conflict(reason)) => {
-                let count = queued(v.repo_mut()?, Some(&tip))?;
+                let count = queued(v.repo_mut()?, Some(&base))?;
                 out.state = SyncState::LocalChangesRefused { count, reason };
                 out.reseal_refused = true;
                 out.recovered = v.take_recovered();
@@ -385,13 +410,18 @@ fn after_fetch<P: SyncProvider + ?Sized>(
             }
             Err(e) => return Err(e),
         }
-        match push_own(v, p, trust, signer, &tip)? {
-            Pushed::Count(n) => out.pushed = n,
-            Pushed::Refused(count, reason) => {
-                out.state = SyncState::LocalChangesRefused { count, reason }
+        let replace = (base != tip).then_some(&tip);
+        // A read-only device (removed, or a vault with folder access) never takes anything off
+        // the remote.
+        if replace.is_none() || !v.read_only() {
+            match push_own(v, p, trust, signer, &base, replace)? {
+                Pushed::Count(n) => out.pushed = n,
+                Pushed::Refused(count, reason) => {
+                    out.state = SyncState::LocalChangesRefused { count, reason }
+                }
+                Pushed::Failed(m) => push_failed = Some(m),
+                Pushed::Offline(queued) => out.state = SyncState::Offline { queued },
             }
-            Pushed::Failed(m) => push_failed = Some(m),
-            Pushed::Offline(queued) => out.state = SyncState::Offline { queued },
         }
     }
     if out.state == SyncState::UpToDate {
@@ -403,6 +433,10 @@ fn after_fetch<P: SyncProvider + ?Sized>(
         out.state = if !out.unverified.is_empty() {
             SyncState::WaitingForReview {
                 unverified: out.unverified.len(),
+            }
+        } else if !out.refused.is_empty() && !pushing {
+            SyncState::ChangesRefused {
+                refused: out.refused.len(),
             }
         } else if let Some(m) = push_failed {
             SyncState::PushFailed(m)
@@ -709,6 +743,42 @@ enum Pushed {
     Offline(usize),
 }
 
+/// Every change in `range(head, tip)` is one `refused` lists (none trusted beside them), and
+/// none was refused only against this device's own trusted head (`AccessChangedSince`: a
+/// device whose head lags judges a member's change that way for one round, and every peer may
+/// judge it differently). A leased push of `head` then drops only changes every member refuses:
+/// a key that isn't a member's, no or a broken manifest, a write the signer may not make. A child
+/// of one of them is `UntrustedParent` and goes with it.
+fn only_refused(
+    store: &dyn VaultStore,
+    head: Option<&ChangeId>,
+    tip: &ChangeId,
+    refused: &[(ChangeId, Reason)],
+) -> Result<bool> {
+    let Some(head) = head else {
+        return Ok(false);
+    };
+    let relative = refused
+        .iter()
+        .any(|(_, r)| matches!(r, Reason::AccessChangedSince { .. }));
+    if refused.is_empty() || relative || !store.is_ancestor(head, tip)? {
+        return Ok(false);
+    }
+    let range = store.range(Some(head), tip)?;
+    Ok(range.iter().all(|c| refused.iter().any(|(r, _)| r == c)))
+}
+
+/// Why a read-only vault's local changes never go out.
+fn read_only_reason(folder_access: bool, newer: bool) -> String {
+    if newer {
+        "This vault was written by a newer version of Hopkeel".into()
+    } else if folder_access {
+        crate::vault::FOLDER_ACCESS_VAULT.into()
+    } else {
+        refused_reason(Some(&Reason::UnknownDevice))
+    }
+}
+
 /// What the user is told when their own local changes do not verify (names and paths only).
 fn refused_reason(r: Option<&Reason>) -> String {
     match r {
@@ -728,21 +798,26 @@ fn refused_reason(r: Option<&Reason>) -> String {
 /// `remote` (the trusted head) when every change on top of it
 /// verifies under the trusted policy, exactly as every peer will judge it: `advance` on a copy
 /// of `trust` over HEAD must reach HEAD. A read-only vault pushes nothing and refuses them.
+/// `replace`: the remote's tip holds refused changes past `remote` (a team vault): the push goes
+/// out even with nothing local, leased on that tip, so the refused changes leave the remote.
 fn push_own<P: SyncProvider + ?Sized>(
     v: &mut Vault,
     p: &P,
     trust: &TrustState,
     signer: &dyn Signer,
     remote: &ChangeId,
+    replace: Option<&ChangeId>,
 ) -> Result<Pushed> {
-    let (read_only, newer) = (v.read_only(), v.newer_format());
+    let (read_only, newer, folder_access) = (v.read_only(), v.newer_format(), v.folder_access());
     // Only up to the first change waiting to be sent (owner R2); the rest stays local.
     let point = super::outbox::push_point(v, signer, Some(remote))?;
     let store = v.repo_mut()?;
-    let Some(head) = point else {
-        return Ok(Pushed::Count(0));
+    let head = match (point, replace) {
+        (Some(h), _) => h,
+        (None, Some(_)) => remote.clone(),
+        (None, None) => return Ok(Pushed::Count(0)),
     };
-    if *remote == head || !store.is_ancestor(remote, &head)? {
+    if (*remote == head && replace.is_none()) || !store.is_ancestor(remote, &head)? {
         return Ok(Pushed::Count(0));
     }
     let mut t = trust.clone();
@@ -755,18 +830,14 @@ fn push_own<P: SyncProvider + ?Sized>(
         ));
     }
     if read_only {
-        let reason = if newer {
-            "This vault was written by a newer version of Hopkeel".into()
-        } else {
-            refused_reason(Some(&Reason::UnknownDevice))
-        };
+        let reason = read_only_reason(folder_access, newer);
         return Ok(Pushed::Refused(
             store.range(Some(remote), &head)?.len(),
             reason,
         ));
     }
     let n = store.range(Some(remote), &head)?.len();
-    Ok(match p.push(store, &head, None) {
+    Ok(match p.push(store, &head, replace) {
         Ok(PushOutcome::Pushed) => Pushed::Count(n),
         Ok(PushOutcome::RemoteAhead) => Pushed::Failed("remote ahead".into()),
         Ok(PushOutcome::Rejected(m)) => Pushed::Failed(m),

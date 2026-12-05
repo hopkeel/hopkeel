@@ -230,7 +230,7 @@ mod tests {
 
     use super::*;
     use crate::commands::hosts::{AuthType, IdentityForm};
-    use crate::commands::members::{my_bundle, AccessRuleDto, LevelDto};
+    use crate::commands::members::my_bundle;
     use crate::commands::vaults::tests::{app, bare, emitter, form, host, send};
     use crate::sync_service::{round, Op};
 
@@ -258,13 +258,9 @@ mod tests {
         let (dm, marco) = app().await;
         let cb = cara.with(|u| my_bundle(u)).unwrap();
         let mb = marco.with(|u| my_bundle(u)).unwrap();
-        a.add_person_bundle(emitter(), tid, &cb, Role::Admin, &[])
+        a.add_person_bundle(emitter(), tid, &cb, Role::Admin)
             .unwrap();
-        let viewer = AccessRuleDto {
-            area: "gpu/".into(),
-            level: LevelDto::Viewer,
-        };
-        a.add_person_bundle(emitter(), tid, &mb, Role::Member, &[viewer])
+        a.add_person_bundle(emitter(), tid, &mb, Role::Member)
             .unwrap();
         let ops = a
             .save_identity(IdentityForm {

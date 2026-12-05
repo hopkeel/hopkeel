@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { commands, type VaultSettingsDto, type VaultSummaryDto } from "../../bindings";
-import { errText, useHosts } from "../../state/hosts";
+import { errText } from "../../state/hosts";
+import { WhoCanSee } from "./WhoCanSee";
 import { setSetting, useSettings } from "../../state/tabs";
 import { PERSONAL_COLOUR, TEAM_COLOURS, vaultInk } from "./colours";
 
@@ -64,19 +65,15 @@ function Switch({
   );
 }
 
-/** Vault settings' own rules (owner R2 I1/I2): the dot colour (this device), "Ask before sending changes" (this device)
- * and "Only admins can add, change or remove keys and passwords" (the team's, set by an admin; members see it greyed with why). */
+/** Vault settings' own rules (owner R2 I1/I2): the dot colour and "Ask before sending changes" (this device), then, for
+ * a team vault, who can see what (board M3SimpleTeam 5: no admin-only switch). */
 export function VaultRules({
   vault,
   settings,
   onChanged,
 }: Readonly<{ vault: VaultSummaryDto; settings: VaultSettingsDto; onChanged: () => Promise<unknown> }>) {
   const colour = useSettings((s) => s.vaultColours[vault.id]) ?? PERSONAL_COLOUR;
-  const refresh = useHosts((s) => s.refresh);
   const [err, setErr] = useState<string | null>(null);
-  // The admin rule as just set, until the vault list says so.
-  const [rule, setRule] = useState<boolean | null>(null);
-  const adminOnly = rule ?? vault.admin_only_secrets;
   const run = async (f: () => Promise<unknown>) => {
     setErr(null);
     try {
@@ -141,37 +138,7 @@ export function VaultRules({
           }
         />
       </Section>
-      <Section title="Keys and passwords">
-        <Switch
-          label="Only admins can add, change or remove keys and passwords"
-          sub="Off by default. Members can still use them."
-          on={adminOnly}
-          disabled={!settings.can_rename}
-          why="Only admins can change this."
-          onToggle={() =>
-            void run(() => commands.setAdminOnlySecrets(vault.id, !adminOnly)).then(async (ok) => {
-              if (!ok) return;
-              setRule(!adminOnly);
-              await refresh();
-              setRule(null);
-            })
-          }
-        />
-        {/* A rule turned on before it covered changing and removing (v1): admins update it in one click. */}
-        {adminOnly && vault.admin_only_outdated && settings.can_rename && (
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() =>
-              void run(() => commands.setAdminOnlySecrets(vault.id, true)).then(async (ok) => {
-                if (ok) await refresh();
-              })
-            }
-          >
-            Update this rule to cover changing and removing credentials too
-          </button>
-        )}
-      </Section>
+      {vault.role !== "owner" && <WhoCanSee />}
     </>
   );
 }

@@ -13,6 +13,8 @@ export function syncText(s: SyncStateDto): { label: string; detail?: string; ton
       return { label: "Sending failed", detail: s.reason, tone: "warn" };
     case "WaitingForReview":
       return { label: "Waiting for review", detail: `${s.unverified} unverified`, tone: "warn" };
+    case "ChangesRefused":
+      return { label: "Changes refused", detail: "nothing in your vault changed", tone: "warn" };
     case "Conflicts":
       return { label: "Conflicts", detail: `${s.paths.length} to resolve`, tone: "warn" };
     case "LocalChangesRefused":

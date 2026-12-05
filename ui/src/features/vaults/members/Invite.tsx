@@ -1,37 +1,33 @@
 import { useState } from "react";
-import { commands, type AccessRuleDto, type InviteCreatedDto } from "../../../bindings";
+import { commands, type InviteCreatedDto } from "../../../bindings";
 import { copyText } from "../../../app/clipboard";
 import { Icon } from "../../../app/icons";
 import { errText, useHosts } from "../../../state/hosts";
-import { BlockedHint, Flyover, SecCard } from "../../hosts/common";
+import { Flyover, SecCard } from "../../hosts/common";
 import { NearbyNotice, NearbySection } from "../../nearby/NearbySection";
 import { useNearby } from "../../nearby/useNearby";
 import { bumpMembers } from "./Members";
-import { LEVELS, RulesCard, granted, planBlock, usePreview } from "./rules";
 import "./members.css";
 
-/** Invite… (M3Invite 2a, 2b): the admin picks folder access; Hopkeel makes a one-time code and the invite text that
- * carries it. Both are shown once, here, and live only in this flyover's state: closing it drops them. */
+/** Invite person (M3Invite 2a, 2b; minimal team vaults): the joiner becomes a member; Hopkeel makes a one-time code
+ * and the invite text that carries it. Both are shown once, here, and live only in this flyover's state: closing it drops them. */
 export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose: () => void }>) {
   const vault = useHosts((s) => s.vaults.find((v) => v.id === vaultId)?.name ?? "the vault");
   const [label, setLabel] = useState("");
-  const [rules, setRules] = useState<AccessRuleDto[]>([]);
   const [made, setMade] = useState<InviteCreatedDto | null>(null);
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const plan = usePreview(vaultId, null, "member", rules);
-  const block = planBlock(plan, rules);
   const who = label.trim();
   // The created invite also waits on this network while this panel is open (M3-R21).
   const nearby = useNearby(made ? { screen: "Invite", vault_id: vaultId, invite_id: made.id } : null);
 
   async function create() {
-    if (block || busy) return;
+    if (busy) return;
     setBusy(true);
     setErr(null);
     try {
-      setMade(await commands.createInvite(vaultId, granted(rules)));
+      setMade(await commands.createInvite(vaultId));
       bumpMembers();
     } catch (e) {
       setErr(errText(e));
@@ -88,20 +84,6 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
             delivered: "Their request arrived on this network",
           }}
         />
-        <SecCard title={who ? `Access for ${who}` : "Access"}>
-          {granted(rules).length === 0 && (
-            <span className="dim small">No folders: they see nothing until you add some.</span>
-          )}
-          <ul className="m-acc">
-            {granted(rules).map((r) => (
-              <li key={r.area}>
-                <span className="m-dot" data-level={r.level} aria-hidden="true" />
-                <span className="mono">{r.area}</span>
-                <span className="v-chip">{LEVELS.find(([l]) => l === r.level)?.[1]}</span>
-              </li>
-            ))}
-          </ul>
-        </SecCard>
         <p className="v-note warn m-note">
           <Icon name="alert" />
           <span>Anyone with this invite can join as this person until you approve them. Send it privately.</span>
@@ -111,22 +93,15 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
 
   return (
     <Flyover
-      title="Invite someone"
+      title="Invite person"
       subtitle={`to ${vault}`}
       onClose={onClose}
       footer={
         <>
-          <BlockedHint reason={block} />
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy || !!block}
-            title={block ?? undefined}
-            onClick={() => void create()}
-          >
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void create()}>
             Create invite
           </button>
         </>
@@ -148,7 +123,9 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
         </label>
         <span className="dim small">Only a label for you. They are checked when they ask to join.</span>
       </SecCard>
-      <RulesCard title="Access" rules={rules} onChange={setRules} why={plan?.why ?? null} />
+      <p className="dim small">
+        They join as a member: they can see and change every host, key and password in this vault.
+      </p>
     </Flyover>
   );
 }

@@ -18,13 +18,11 @@ use super::engine::same_secret;
 use super::{DISCARDED, INCOMING};
 use crate::change::{extract, Kind, Signer};
 use crate::model::EntityId;
-use crate::policy::{secret_of, Level, Policy, Role};
+use crate::policy::{secret_of, Policy};
 use crate::store::{ChangeId, VaultStore};
 use crate::vault::Vault;
 use crate::verify::{TeamView, TrustState};
 use crate::{CoreError, Result};
-
-pub use crate::policy::ADMIN_ONLY_SECRETS;
 
 /// The newest change the person sent (device-local; never pushed).
 pub const RELEASED: &str = "refs/hopkeel/released";
@@ -303,18 +301,14 @@ pub fn sealing_readers(v: &Vault, signer: &dyn Signer, area: Option<&str>) -> BT
     readers(&v.policy_for_sealing(), area, signer.person())
 }
 
-/// Who `policy` seals a new secret to: the admins, everyone who reads `area` (a host folder such
-/// as `"prod/"`; None for a secret nothing references yet) and `me`.
-fn readers(policy: &Policy, area: Option<&str>, me: EntityId) -> BTreeSet<EntityId> {
+/// Who `policy` seals a new secret to: every member, and `me`. (`area` no longer narrows it:
+/// every member reads everything.)
+fn readers(policy: &Policy, _area: Option<&str>, me: EntityId) -> BTreeSet<EntityId> {
     policy
         .members
         .iter()
-        .filter(|m| {
-            m.role == Role::Admin
-                || m.id == me
-                || area.is_some_and(|a| policy.level(m.id, a) >= Level::Viewer)
-        })
         .map(|m| m.id)
+        .chain(std::iter::once(me))
         .collect()
 }
 

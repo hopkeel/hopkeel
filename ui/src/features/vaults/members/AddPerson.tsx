@@ -1,10 +1,9 @@
 import { Fragment, useState } from "react";
-import { commands, type AccessRuleDto, type KeyBundleDto } from "../../../bindings";
+import { commands, type KeyBundleDto } from "../../../bindings";
 import { Icon } from "../../../app/icons";
 import { errText, useHosts } from "../../../state/hosts";
 import { BlockedHint, Flyover, pickFile } from "../../hosts/common";
 import { bumpMembers } from "./Members";
-import { PlanNote, RulesCard, granted, planBlock, usePreview } from "./rules";
 import "./members.css";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -14,11 +13,9 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 export function AddPerson({ vaultId, onClose }: Readonly<{ vaultId: string; onClose: () => void }>) {
   const vault = useHosts((s) => s.vaults.find((v) => v.id === vaultId)?.name ?? "the vault");
   const [file, setFile] = useState<{ path: string; b: KeyBundleDto } | null>(null);
-  const [rules, setRules] = useState<AccessRuleDto[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const plan = usePreview(vaultId, null, "member", rules);
-  const block = !file ? "Choose their key file first" : planBlock(plan, rules);
+  const block = !file ? "Choose their key file first" : null;
 
   async function choose() {
     setErr(null);
@@ -36,7 +33,7 @@ export function AddPerson({ vaultId, onClose }: Readonly<{ vaultId: string; onCl
     setBusy(true);
     setErr(null);
     try {
-      await commands.addPerson(vaultId, file.path, "member", granted(rules));
+      await commands.addPerson(vaultId, file.path, "member");
       bumpMembers();
       onClose();
     } catch (e) {
@@ -109,8 +106,11 @@ export function AddPerson({ vaultId, onClose }: Readonly<{ vaultId: string; onCl
           </div>
         )}
       </section>
-      <RulesCard title="Access" rules={rules} onChange={setRules} why={plan?.why ?? null} />
-      {file && <PlanNote plan={plan} verb="Adding" who={`${file.b.name}'s devices`} />}
+      {file && (
+        <p className="dim small">
+          {`${file.b.name} joins as a member: they can see and change every host, key and password here.`}
+        </p>
+      )}
     </Flyover>
   );
 }

@@ -17,7 +17,6 @@ import { ACTIVITY_LINK } from "./reviewIpc";
 import { onReencrypt } from "../features/vaults/members/reencrypt";
 import type { JoinEvent, ReencryptEvent } from "../bindings";
 import { useUi } from "../state/ui";
-import { useSessions } from "../state/sessions";
 import { onJoin } from "../features/vaults/join/JoinHost";
 import { openJoin } from "../features/vaults/join/JoinVault";
 import { VISUAL_INVITE_TEXT } from "./ipc";
@@ -318,56 +317,23 @@ function membersScene(scene: string): Scene {
         MORE,
       ),
     );
-  if (scene === "members-edit")
-    // The board's frame: staging/ given as Editor, and the re-encryption it causes.
-    return members((ready) => {
-      requestEditor({ kind: "access", vaultId: "t1", person: "m-marco" });
-      addRule("staging", () => (setLevel("staging/", "editor"), when(".flyover .m-note", () => settled(ready))));
-    });
   if (scene === "members-add")
     return members((ready) => {
       requestEditor({ kind: "person", vaultId: "t1" });
-      click(".flyover button", "Choose file", () =>
-        addRule("prod", () =>
-          addRule("staging", () => (setLevel("staging/", "editor"), when(".flyover .m-note", () => settled(ready)))),
-        ),
-      );
+      click(".flyover button", "Choose file", () => when(".flyover .m-kv", () => settled(ready)));
     });
   // Invite… and its created state.
   return members((ready) => {
     requestEditor({ kind: "invite", vaultId: "t1" });
-    fill("Name", "Marco", () =>
-      addRule("prod", () =>
-        addRule("staging", () => {
-          setLevel("staging/", "editor");
-          if (scene === "members-invite") return void requestAnimationFrame(() => settled(ready));
-          // Create waits for core's check of the rules: click once it is enabled.
-          when<HTMLButtonElement>(
-            ".flyover button",
-            (b) => (b.click(), done(scene.endsWith("-nearby") ? ".flyover .nb-spin" : ".flyover .m-code", ready)()),
-            (b) => text("Create invite")(b) && !b.disabled,
-          );
-        }),
-      ),
-    );
+    fill("Name", "Marco", () => {
+      if (scene === "members-invite") return void requestAnimationFrame(() => settled(ready));
+      when<HTMLButtonElement>(
+        ".flyover button",
+        (b) => (b.click(), done(scene.endsWith("-nearby") ? ".flyover .nb-spin" : ".flyover .m-code", ready)()),
+        (b) => text("Create invite")(b) && !b.disabled,
+      );
+    });
   });
-}
-
-/** Types `area` into the flyover's Add a folder field and presses Enter. */
-const addRule = (area: string, then: () => void) =>
-  when<HTMLInputElement>(".flyover .m-add input", (i) => {
-    type(i, area);
-    i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    requestAnimationFrame(then);
-  });
-/** Sets the rule for `area` to `level` through its select. */
-function setLevel(area: string, level: string) {
-  const st = [...document.querySelectorAll<HTMLSelectElement>(".flyover select")].find(
-    (x) => x.getAttribute("aria-label") === `Access to ${area}`,
-  );
-  if (!st) return;
-  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(st, level);
-  st.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 /** Task 14b (M3Invite 3a–3c): Join team vault pasted and checked, waiting, declined, and the admin key stop. */
@@ -471,20 +437,8 @@ function shareScene(): Scene {
   };
 }
 
-/** Task 19 (M3Signing): prod-db's shield with its tooltip open, a session tab's route card with the
- * unverified line, and Settings › Security › Change signing. */
-function signing(scene: string): Scene {
-  if (scene === "signing-route")
-    return {
-      focus: null,
-      after: (ready) => {
-        const s = useSessions.getState();
-        const id = s.open({ hostId: "h-prod-db" }, "prod-db");
-        s.markUp(id, "b-sig");
-        // The check moves a real pointer over the active tab: its route card opens on hover.
-        when<HTMLElement>(`[id="tab-${id}"]`, (t) => (t.click(), settled(ready)));
-      },
-    };
+/** Task 19 (M3Signing): Settings › Security › Commit signing. */
+function signing(scene: string): Scene | null {
   if (scene === "signing-security")
     return {
       focus: null,
@@ -500,16 +454,20 @@ function signing(scene: string): Scene {
         );
       },
     };
-  return {
-    focus: null,
-    // The check moves a real pointer over the shield: its tooltip opens on hover (and on keyboard focus).
-    after: (ready) => when(".ht-unv", () => settled(ready)),
-  };
+  return null;
 }
 
 export function vaultScene(scene: string): Scene | null {
   if (scene.startsWith("signing-")) return signing(scene);
   if (scene.startsWith("members-")) return membersScene(scene);
+  // Board M3SimpleTeam (owner 2026-11-23): the minimal team vault. Members and a person's menu, Credentials to rotate,
+  // Vault settings with Who can see what, and a vault made with folder access (read-only).
+  if (scene === "simple-members") return members();
+  if (scene === "simple-member-menu")
+    return members((ready) => when<HTMLElement>(".m-t button", (b) => (b.click(), done("[role=menu]", ready)()), MORE));
+  if (scene === "simple-rotate") return members((ready) => when(".m-rot", () => settled(ready)));
+  if (scene === "simple-settings") return tab("settings");
+  if (scene === "simple-folder-access") return tab("overview");
   if (scene.startsWith("join-")) return joinScene(scene);
   if (scene.startsWith("approve-")) return approveScene(scene);
   if (scene === "share-keys") return shareScene();

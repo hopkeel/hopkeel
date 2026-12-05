@@ -15,10 +15,7 @@ const v = (state: SyncStateDto, attention: SyncAttention | null = null, over: Pa
     attention,
     joining: null,
     ready_to_send: 0,
-    admin_only_secrets: false,
     helper_sign_in: false,
-    secret_folders: [],
-    admin_only_outdated: false,
     ...over,
   }) satisfies VaultSummaryDto;
 const NOW = 1_000_000_000_000;
@@ -93,5 +90,16 @@ it("loud_rows_carry_their_buttons", () => {
     tone: "warn",
     title: "Sign in to sync",
     buttons: [{ id: "signin", label: "Sync now" }],
+  });
+});
+
+it("a_team_vaults_refused_changes_are_loud_and_open_the_sync_center", () => {
+  const r = footerRow(v({ type: "ChangesRefused", refused: 2 }), { now: NOW });
+  expect(r).toEqual({
+    kind: "loud",
+    tone: "warn",
+    title: "2 changes refused",
+    detail: "Nothing in your vault changed",
+    buttons: [{ id: "refused", label: "Show" }],
   });
 });

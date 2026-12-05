@@ -1,6 +1,7 @@
-//! Who is in a team vault and what each person may do (M3-R6, M3-R7), and who may read each
-//! secret (spec §6.4). Pure over [`Tree`]: no filesystem access here, so the verifier can
-//! evaluate the policy at any change id.
+//! Who is in a team vault and what each person may do (M3-R6, M3-R7), and who reads each secret
+//! (spec §6.4). Git team vaults have one fixed policy (owner, 2026-11-23): admins add and remove
+//! people and make admins; every member reads and changes everything. Pure over [`Tree`]: no
+//! filesystem access here, so the verifier can evaluate the policy at any change id.
 
 mod access;
 mod recipients;
@@ -10,14 +11,14 @@ mod write;
 
 use std::collections::BTreeMap;
 
-pub(crate) use access::{access_toml, rules_toml, same_key_text};
-pub use access::{Device, Grant, Level, Member, Policy, Role};
-pub use recipients::{creator_of, readers_of, rotation_list, RotateItem};
+pub(crate) use access::same_key_text;
+pub use access::{Device, Member, Policy, Role};
+pub use recipients::{readers_of, rotation_list, RotateItem};
 pub(crate) use recipients::{secret_of, Readers};
-pub(crate) use rotation::{current_secret, items_for, list_of, mark_target, read_list, read_mark};
+pub(crate) use rotation::{current_secret, items_for, list_of, read_list, read_mark};
 pub use rotation::{
-    rotation_list_path, rotation_mark_path, taken_over, CredKind, RotationItem, RotationList,
-    RotationMark, MARK_TAKEOVER_SECS, ROTATE_DIR,
+    rotation_list_path, rotation_mark_path, CredKind, RotationItem, RotationList, RotationMark,
+    ROTATE_DIR,
 };
 pub use write::may_write;
 
@@ -26,13 +27,12 @@ use crate::Result;
 
 pub const META_FILE: &str = ".hopkeel/vault.toml";
 pub const MEMBERS_DIR: &str = ".hopkeel/members";
+/// Folder access, as a test build wrote it: its presence with a grant marks
+/// [`Policy::folder_access`]. Never written now.
 pub const ACCESS_FILE: &str = ".hopkeel/access.toml";
-/// The vault's team rules (admins only), read into [`Policy`].
+/// The admin-only rule, as a test build wrote it: on, it marks [`Policy::folder_access`]. Never
+/// written now.
 pub const RULES_FILE: &str = ".hopkeel/rules.toml";
-/// Why a member may not add, change or remove a key or password while the admin-only rule is on
-/// (UI and core).
-pub const ADMIN_ONLY_SECRETS: &str =
-    "Only admins can add, change or remove keys and passwords in this vault.";
 
 /// A vault's files at one point: a change, or the working tree. Paths are vault-relative and
 /// `/`-separated.

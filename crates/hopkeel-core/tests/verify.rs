@@ -22,7 +22,10 @@ use tempfile::TempDir;
 
 const WEB: &str = "hosts/prod/web.toml";
 const APP: &str = "hosts/staging/app.toml";
+/// A test build's folder access file: here only an admin-only policy file like any other.
 const ACCESS: &str = ".hopkeel/access.toml";
+/// A file only an admin may write (no member writes outside the vault's own kinds).
+const NOTE: &str = "notes/team.toml";
 
 struct Person {
     _d: TempDir,
@@ -185,6 +188,7 @@ impl W {
             &[
                 (WEB, Some(host("web", "web.example.com", None))),
                 (APP, Some(host("app", "app.example.com", None))),
+                (NOTE, Some(b"note = 1\n".to_vec())),
             ],
             "vault: create",
         );
@@ -397,6 +401,17 @@ fn edited_web(w: &W, at: &ChangeId, name: &str) -> Vec<u8> {
     )
 }
 
+fn edited_note(w: &W, at: &ChangeId, text: &str) -> Vec<u8> {
+    let mut b = w.read(at, NOTE).unwrap();
+    b.extend_from_slice(format!("# {text}\n").as_bytes());
+    b
+}
+
+/// The admin removes `who` from the vault (deletes their members file) on top of `at`.
+fn revoke(w: &W, at: &ChangeId, who: &Person) -> ChangeId {
+    w.change(&w.admin, at, &[(&member_path(who), None)])
+}
+
 fn edited_app(w: &W, at: &ChangeId, name: &str) -> Vec<u8> {
     set_line(
         &w.read(at, APP).unwrap(),
@@ -539,11 +554,11 @@ fn outside_grants_names_person_and_path() {
     let c = w.change(
         &w.staging,
         &w.team,
-        &[(WEB, Some(edited_web(&w, &w.team, "evil")))],
+        &[(NOTE, Some(edited_note(&w, &w.team, "evil")))],
     );
     assert_eq!(
         w.verdict(&c, &w.team),
-        Verdict::Unverified(outside("Staging", WEB))
+        Verdict::Unverified(outside("Staging", NOTE))
     );
     // A non-admin changing the policy.
     let p = w.change(
@@ -581,21 +596,26 @@ fn unverified_policy_change_cannot_authorise_its_endorser() {
 }
 
 #[test]
-fn endorse_by_prod_editor_trusts_u_and_e() {
+fn endorse_by_someone_who_may_write_it_trusts_u_and_e() {
     let w = W::new();
     let u = w.raw(
         &[&w.team],
-        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
-        "host: edit (no manifest)",
+        &[(NOTE, Some(edited_note(&w, &w.team, "u")))],
+        "note: edit (no manifest)",
     );
-    // A staging editor cannot vouch for a prod change.
+    // A member cannot vouch for a change to a file only an admin may write.
     let bad = w.endorse(&w.staging, &u, &u);
     let mut t = w.trust.clone();
     let a = w.adv(&mut t, &bad);
     assert_eq!(a.new_head.as_ref(), Some(&w.team));
-    assert_eq!(reason_of(&a, &bad), Some(outside("Staging", WEB)));
+    assert_eq!(reason_of(&a, &bad), Some(outside("Staging", NOTE)));
     // An endorsement whose hashes are not U's.
-    let mut m = w.manifest(&w.prod, Kind::Endorse, &[&u], vec![fh(WEB, Some(b"other"))]);
+    let mut m = w.manifest(
+        &w.prod,
+        Kind::Endorse,
+        &[&u],
+        vec![fh(NOTE, Some(b"other"))],
+    );
     m.endorses = Some(u.0.clone());
     let wrong = w.commit_signed(&w.prod, m, &[&u], &[]);
     assert_eq!(
@@ -607,7 +627,7 @@ fn endorse_by_prod_editor_trusts_u_and_e() {
         &w.prod,
         Kind::Endorse,
         &[&u],
-        vec![fh(WEB, w.read(&u, WEB).as_deref())],
+        vec![fh(NOTE, w.read(&u, NOTE).as_deref())],
     );
     m.endorses = Some(u.0.clone());
     let sneaky = w.commit_signed(
@@ -621,9 +641,9 @@ fn endorse_by_prod_editor_trusts_u_and_e() {
         Some(Reason::ManifestMismatch)
     );
 
-    // With a change between U and E: E trusts U, then the middle verifies, then E.
+    // With a change between U and E: E (an admin's) trusts U, then the middle verifies, then E.
     let mid = w.change(&w.prod, &u, &[(WEB, Some(edited_web(&w, &u, "web3")))]);
-    let e = w.endorse(&w.prod, &mid, &u);
+    let e = w.endorse(&w.admin, &mid, &u);
     let mut t = w.trust.clone();
     let a = w.adv(&mut t, &e);
     assert_eq!(a.new_head.as_ref(), Some(&e), "{a:?}");
@@ -656,16 +676,19 @@ fn merge_equal_to_merge3_verifies_without_grants() {
             device: w.staging.ks.device()
         }
     );
-    // The same merge with other bytes for the prod host is a write the signer lacks.
+    // The same merge also writing a file only an admin may write is a write the signer lacks.
     let m2 = w.merge(
         &w.staging,
         &b1,
         &b2,
-        &[(WEB, Some(edited_web(&w, &b1, "evil")))],
+        &[
+            (WEB, w.merged(WEB, &b1, &b2)),
+            (NOTE, Some(edited_note(&w, &b1, "evil"))),
+        ],
     );
     assert_eq!(
         w.verdict(&m2, &m),
-        Verdict::Unverified(outside("Staging", WEB))
+        Verdict::Unverified(outside("Staging", NOTE))
     );
     // A merge whose parent is unverified.
     let u = w.raw(
@@ -686,19 +709,19 @@ fn merge_rolling_back_admin_change_is_unverified() {
     let admin_edit = w.change(
         &w.admin,
         &w.team,
-        &[(WEB, Some(edited_web(&w, &w.team, "new-ip")))],
+        &[(NOTE, Some(edited_note(&w, &w.team, "new")))],
     );
     let stg = w.change(
         &w.staging,
         &w.team,
         &[(APP, Some(edited_app(&w, &w.team, "app2")))],
     );
-    // The staging editor merges, keeping the old prod host: nothing in its manifest, but the
-    // result differs from merge3 on a path it may not write.
+    // The member merges, keeping the old note: nothing in its manifest, but the result differs
+    // from merge3 on a path only an admin may write.
     let m = w.merge(&w.staging, &stg, &admin_edit, &[]);
     let mut t = w.trust.clone();
     let a = w.adv(&mut t, &m);
-    assert_eq!(reason_of(&a, &m), Some(outside("Staging", WEB)), "{a:?}");
+    assert_eq!(reason_of(&a, &m), Some(outside("Staging", NOTE)), "{a:?}");
     assert_ne!(a.new_head.as_ref(), Some(&m));
 }
 
@@ -710,11 +733,7 @@ fn merge_dropping_incoming_policy_change_is_unverified() {
         &w.team,
         &[(APP, Some(edited_app(&w, &w.team, "app2")))],
     );
-    let revoke = w.change(
-        &w.admin,
-        &w.team,
-        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
-    );
+    let revoke = revoke(&w, &w.team, &w.staging);
     let m = w.merge(&w.staging, &stg, &revoke, &[]);
     let mut t = w.trust.clone();
     let a = w.adv(&mut t, &m);
@@ -725,6 +744,7 @@ fn merge_dropping_incoming_policy_change_is_unverified() {
                 Reason::PolicyByNonAdmin
                     | Reason::AccessChangedSince { .. }
                     | Reason::UntrustedParent
+                    | Reason::UnknownDevice
             )
         ),
         "{a:?}"
@@ -746,12 +766,8 @@ fn stale_setup(w: &W) -> (ChangeId, ChangeId, ChangeId) {
         &w.team,
         &[(APP, Some(edited_app(w, &w.team, "app2")))],
     );
-    // ...while an admin revokes them.
-    let r = w.change(
-        &w.admin,
-        &w.team,
-        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
-    );
+    // ...while an admin removes them.
+    let r = revoke(w, &w.team, &w.staging);
     // An admin's clean merge brings the stale edit in.
     let m = w.merge(&w.admin, &r, &x, &[(APP, w.read(&x, APP))]);
     (x, r, m)
@@ -807,13 +823,7 @@ fn stale_branch_goes_to_review_whatever_the_walk_order() {
                     &[(APP, Some(edited_app(w, &w.team, "app2")))],
                 )
             };
-            let revoke = |w: &W| {
-                w.change(
-                    &w.admin,
-                    &w.team,
-                    &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
-                )
-            };
+            let revoke = |w: &W| revoke(w, &w.team, &w.staging);
             let (x, r) = if revoke_first {
                 let r = revoke(&w);
                 (edit(&w), r)
@@ -822,7 +832,8 @@ fn stale_branch_goes_to_review_whatever_the_walk_order() {
                 (x, revoke(&w))
             };
             let m = if flip {
-                w.merge(&w.admin, &x, &r, &[(ACCESS, w.read(&r, ACCESS))])
+                let sp = member_path(&w.staging);
+                w.merge(&w.admin, &x, &r, &[(sp.as_str(), None)])
             } else {
                 w.merge(&w.admin, &r, &x, &[(APP, w.read(&x, APP))])
             };
@@ -966,7 +977,7 @@ fn accepted_change_moves_head_for_this_user_only() {
     let u = w.change(
         &w.staging,
         &w.team,
-        &[(WEB, Some(edited_web(&w, &w.team, "x")))],
+        &[(NOTE, Some(edited_note(&w, &w.team, "x")))],
     );
     let mut mine = w.trust.clone();
     let mut theirs = w.trust.clone();
@@ -976,7 +987,7 @@ fn accepted_change_moves_head_for_this_user_only() {
     assert_eq!(a.new_head.as_ref(), Some(&u));
     let b = w.adv(&mut theirs, &u);
     assert_eq!(b.new_head.as_ref(), Some(&w.team));
-    assert_eq!(reason_of(&b, &u), Some(outside("Staging", WEB)));
+    assert_eq!(reason_of(&b, &u), Some(outside("Staging", NOTE)));
 }
 
 /// Sync center round 1 (I1): a signed child of an unverified parent waits only for its parent.
@@ -1211,30 +1222,6 @@ fn security_relevant_names_fields_never_values() {
 }
 
 #[test]
-fn only_the_secrets_creator_may_attach_it() {
-    let w = W::new();
-    let secret = EntityId::new();
-    let path = format!("secrets/{secret}.age");
-    // The prod editor adds a secret nothing references yet (any editor may).
-    let add = w.change(&w.prod, &w.team, &[(&path, Some(b"sealed blob".to_vec()))]);
-    let attach = |at: &ChangeId, file: &str| {
-        let mut h: Host =
-            toml::from_str(std::str::from_utf8(&w.read(at, file).unwrap()).unwrap()).unwrap();
-        h.env
-            .insert("K".into(), EnvValue::Sealed { sealed: secret });
-        toml::to_string(&h).unwrap().into_bytes()
-    };
-    let by_staging = w.change(&w.staging, &add, &[(APP, Some(attach(&add, APP)))]);
-    let by_prod = w.change(&w.prod, &add, &[(WEB, Some(attach(&add, WEB)))]);
-    let mut t = w.trust.clone();
-    let a = w.adv(&mut t, &by_staging);
-    assert_eq!(a.verified, vec![add.clone()], "{a:?}");
-    assert_eq!(reason_of(&a, &by_staging), Some(outside("Staging", APP)));
-    let a = w.adv(&mut w.trust.clone(), &by_prod);
-    assert_eq!(a.verified, vec![add, by_prod], "{a:?}");
-}
-
-#[test]
 fn grant_and_its_use_on_one_side_merge_with_unrelated_work() {
     let w = W::new();
     // One side: an admin grants the staging editor prod/, who then edits the prod host.
@@ -1280,12 +1267,8 @@ fn grant_and_its_use_on_one_side_merge_with_unrelated_work() {
 #[test]
 fn endorsed_merge_rolling_back_a_revocation_is_refused() {
     let w = W::new();
-    // The admin revokes the staging editor; trust moves to the revocation.
-    let r = w.change(
-        &w.admin,
-        &w.team,
-        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
-    );
+    // The admin removes the staging member; trust moves to the removal.
+    let r = revoke(&w, &w.team, &w.staging);
     let mut t = w.trust.clone();
     assert_eq!(w.adv(&mut t, &r).new_head.as_ref(), Some(&r));
     // An unsigned merge whose tree is the old base, and an endorsement with an empty file list
@@ -1296,11 +1279,10 @@ fn endorsed_merge_rolling_back_a_revocation_is_refused() {
     assert_eq!(t.trusted_head.as_ref(), Some(&r), "{a:?}");
     assert!(reason_of(&a, &e).is_some(), "{a:?}");
     assert_eq!(
-        w.read(t.trusted_head.as_ref().unwrap(), ACCESS),
-        w.read(&r, ACCESS)
+        w.read(t.trusted_head.as_ref().unwrap(), &member_path(&w.staging)),
+        None
     );
-    // Same with an admin's prod host address change rolled back, endorsed by someone who may
-    // not write prod/ (the prod editor could: it is within their grants).
+    // Same with an admin's prod host address change rolled back, endorsed by the removed member.
     let addr = w.change(&w.admin, &r, &[(WEB, Some(edited_web(&w, &r, "10.0.0.9")))]);
     assert_eq!(w.adv(&mut t, &addr).new_head.as_ref(), Some(&addr));
     let u2 = w.raw(&[&r, &addr], &[], "Merge branch");
@@ -1354,12 +1336,8 @@ fn endorse_after_revocation_of_its_signer_goes_to_review() {
         &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
         "host: edit (no manifest)",
     );
-    // Meanwhile an admin revokes the prod editor and trust moves there.
-    let r = w.change(
-        &w.admin,
-        &w.team,
-        &[(ACCESS, Some(access(&[(&w.staging, "staging/")])))],
-    );
+    // Meanwhile an admin removes the prod member and trust moves there.
+    let r = revoke(&w, &w.team, &w.prod);
     let mut t = w.trust.clone();
     w.adv(&mut t, &r);
     let e = w.endorse(&w.prod, &u, &u);
@@ -1494,11 +1472,7 @@ fn a_sibling_trusted_later_in_the_walk_is_not_the_head_a_change_is_applied_onto(
 // --- Fix round 2 ---
 
 fn revoke_staging(w: &W, at: &ChangeId) -> ChangeId {
-    w.change(
-        &w.admin,
-        at,
-        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
-    )
+    revoke(w, at, &w.staging)
 }
 
 #[test]
@@ -1512,13 +1486,11 @@ fn head_never_moves_sideways_off_a_revocation() {
             &w.team,
             &[(APP, Some(edited_app(&w, &w.team, "app2")))],
         );
+        let sp = member_path(&w.staging);
         let m = if flip {
             w.raw(
                 &[&x, &a1],
-                &[
-                    ("junk.txt", Some(b"x".to_vec())),
-                    (ACCESS, w.read(&r, ACCESS)),
-                ],
+                &[("junk.txt", Some(b"x".to_vec())), (sp.as_str(), None)],
                 "merge",
             )
         } else {
@@ -1546,19 +1518,16 @@ fn head_never_moves_sideways_off_a_revocation() {
 fn endorsement_lapses_when_a_revocation_becomes_trusted_later() {
     for merge in [false, true] {
         let w = W::new();
-        // An admin revokes the staging editor through a forge edit, then endorses it.
-        let r = w.raw(
-            &[&w.team],
-            &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
-            "web edit",
-        );
+        // An admin removes the staging member through a forge edit, then endorses it.
+        let sp = member_path(&w.staging);
+        let r = w.raw(&[&w.team], &[(sp.as_str(), None)], "web edit");
         let e2 = w.endorse(&w.admin, &r, &r);
         // The revoked editor writes its host on top, unsigned, and endorses that.
         let u = if merge {
             w.raw(
                 &[&w.team, &e2],
                 &[
-                    (ACCESS, w.read(&r, ACCESS)),
+                    (sp.as_str(), None),
                     (APP, Some(edited_app(&w, &w.team, "evil"))),
                 ],
                 "Merge",
@@ -1571,11 +1540,7 @@ fn endorsement_lapses_when_a_revocation_becomes_trusted_later() {
         let a = w.adv(&mut t, &e);
         let head = t.trusted_head.clone().unwrap();
         assert_ne!(w.read(&head, APP), w.read(&u, APP), "merge={merge} {a:?}");
-        assert_eq!(
-            w.read(&head, ACCESS),
-            w.read(&r, ACCESS),
-            "merge={merge} {a:?}"
-        );
+        assert_eq!(w.read(&head, &sp), None, "merge={merge} {a:?}");
         assert!(
             reason_of(&a, &u).is_some() && reason_of(&a, &e).is_some(),
             "merge={merge} {a:?}"
@@ -1610,9 +1575,10 @@ fn endorsed_merge_head_first_and_side_policy_and_extra_file_are_refused() {
     let r = revoke_staging(&w, &w.team);
     let mut t = w.trust.clone();
     w.adv(&mut t, &r);
+    let sp = member_path(&w.staging);
     let u = w.raw(
         &[&r, &w.team],
-        &[(ACCESS, w.read(&w.team, ACCESS))],
+        &[(sp.as_str(), w.read(&w.team, &sp))],
         "Merge",
     );
     let e = w.endorse(&w.staging, &u, &u);
@@ -1649,7 +1615,7 @@ fn endorsed_merge_head_first_and_side_policy_and_extra_file_are_refused() {
         &[&b1, &b2],
         &[
             ("hosts/prod/db.toml", w.read(&b2, "hosts/prod/db.toml")),
-            (APP, Some(edited_app(&w, &b1, "evil"))),
+            (NOTE, Some(edited_note(&w, &b1, "evil"))),
         ],
         "Merge",
     );
@@ -1796,7 +1762,7 @@ fn endorse_chains_do_not_launder_trust() {
     let w = W::new();
     let u = w.raw(
         &[&w.team],
-        &[(APP, Some(edited_app(&w, &w.team, "evil")))],
+        &[(NOTE, Some(edited_note(&w, &w.team, "evil")))],
         "u",
     );
     let e1 = w.endorse(&w.prod, &u, &u);
@@ -1805,11 +1771,8 @@ fn endorse_chains_do_not_launder_trust() {
     w.adv(&mut t, &e2);
     assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
     let w = W::new();
-    let r = w.raw(
-        &[&w.team],
-        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
-        "web edit",
-    );
+    let sp = member_path(&w.staging);
+    let r = w.raw(&[&w.team], &[(sp.as_str(), None)], "web edit");
     let er = w.endorse(&w.admin, &r, &r);
     let u = w.raw(&[&er], &[(APP, Some(edited_app(&w, &er, "evil")))], "edit");
     let e1 = w.endorse(&w.staging, &u, &u);
@@ -2507,552 +2470,6 @@ fn a_revoked_device_cannot_change_the_recovery() {
     let a = w.adv(&mut t, &c);
     assert_eq!(a.new_head.as_ref(), Some(&revoked), "{a:?}");
     assert_eq!(reason_of(&a, &c), Some(Reason::UnknownDevice), "{a:?}");
-}
-
-// ---- Admin-only rule covers every credential (owner 2026-11-22) ----
-
-const RULES: &str = ".hopkeel/rules.toml";
-/// The admin-only rule as R2 wrote it (v1: only adding is admins only) and as strict (v2).
-const RULES_V1: &[u8] = b"admin_only_secrets = true\n";
-const RULES_V2: &[u8] = b"admin_only_secrets = true\nversion = 2\n";
-
-/// `value` sealed to each person's device.
-fn sealed(value: &str, to: &[&Person]) -> Vec<u8> {
-    let r: Vec<_> = to.iter().map(|p| p.ks.device_recipient()).collect();
-    hopkeel_core::crypto::secrets::seal(&secrecy::SecretSlice::from(value.as_bytes().to_vec()), &r)
-        .unwrap()
-}
-
-/// The admin turns the admin-only rule on (or not) and adds a secret ("pw", sealed to the admin
-/// and the prod editor). Returns that change and the secret's path.
-fn with_secret(w: &W, rule: bool) -> (ChangeId, String) {
-    let path = format!("secrets/{}.age", EntityId::new());
-    let mut changes = vec![(path.as_str(), Some(sealed("pw", &[&w.admin, &w.prod])))];
-    if rule {
-        changes.push((RULES, Some(RULES_V2.to_vec())));
-    }
-    let c = w.change(&w.admin, &w.team, &changes);
-    (c, path)
-}
-
-#[test]
-fn verifier_refuses_member_value_change_and_removal() {
-    let w = W::new();
-    let (base, s) = with_secret(&w, true);
-    // A new value sealed to the same readers, a removal, and one sealed to the member alone.
-    let changed = w.change(
-        &w.prod,
-        &base,
-        &[(&s, Some(sealed("other", &[&w.admin, &w.prod])))],
-    );
-    let removed = w.change(&w.prod, &base, &[(&s, None)]);
-    let unopenable = w.change(&w.prod, &base, &[(&s, Some(sealed("pw", &[&w.prod])))]);
-    for c in [&changed, &removed, &unopenable] {
-        let a = w.adv(&mut w.trust.clone(), c);
-        assert_eq!(a.verified, vec![base.clone()], "{a:?}");
-        assert_eq!(reason_of(&a, c), Some(outside("Prod", &s)), "{a:?}");
-    }
-    // A new one stays refused.
-    let new = format!("secrets/{}.age", EntityId::new());
-    let added = w.change(
-        &w.prod,
-        &base,
-        &[(&new, Some(sealed("new", &[&w.admin, &w.prod])))],
-    );
-    let a = w.adv(&mut w.trust.clone(), &added);
-    assert_eq!(reason_of(&a, &added), Some(outside("Prod", &new)), "{a:?}");
-    // Owner ruling (strict): a same-value re-seal is an admin's to make too.
-    let resealed = w.change(
-        &w.prod,
-        &base,
-        &[(&s, Some(sealed("pw", &[&w.admin, &w.prod, &w.staging])))],
-    );
-    let a = w.adv(&mut w.trust.clone(), &resealed);
-    assert_eq!(reason_of(&a, &resealed), Some(outside("Prod", &s)), "{a:?}");
-    // With the rule off, a member's value change and removal are theirs to make.
-    let (off, s) = with_secret(&w, false);
-    let changed = w.change(
-        &w.prod,
-        &off,
-        &[(&s, Some(sealed("other", &[&w.admin, &w.prod])))],
-    );
-    let removed = w.change(&w.prod, &changed, &[(&s, None)]);
-    let a = w.adv(&mut w.trust.clone(), &removed);
-    assert_eq!(a.verified, vec![off, changed, removed], "{a:?}");
-}
-
-#[test]
-fn admin_may_change_and_remove() {
-    let w = W::new();
-    let (base, s) = with_secret(&w, true);
-    // Even to a value no one else can open.
-    let changed = w.change(&w.admin, &base, &[(&s, Some(sealed("other", &[&w.prod])))]);
-    let removed = w.change(&w.admin, &changed, &[(&s, None)]);
-    let a = w.adv(&mut w.trust.clone(), &removed);
-    assert_eq!(a.verified, vec![base, changed, removed], "{a:?}");
-}
-
-/// `bytes` (a host file) with a sealed variable `K` naming `secret`, or without any.
-fn with_sealed_var(bytes: &[u8], secret: Option<EntityId>) -> Vec<u8> {
-    let mut h: Host = toml::from_str(std::str::from_utf8(bytes).unwrap()).unwrap();
-    h.env.remove("K");
-    if let Some(s) = secret {
-        h.env.insert("K".into(), EnvValue::Sealed { sealed: s });
-    }
-    toml::to_string(&h).unwrap().into_bytes()
-}
-
-#[test]
-fn verifier_refuses_member_dropping_or_repointing_a_sealed_reference() {
-    let w = W::new();
-    let (s1, s2) = (EntityId::new(), EntityId::new());
-    let (p1, p2) = (format!("secrets/{s1}.age"), format!("secrets/{s2}.age"));
-    let web = w.read(&w.team, WEB).unwrap();
-    let base = w.change(
-        &w.admin,
-        &w.team,
-        &[
-            (RULES, Some(RULES_V2.to_vec())),
-            (&p1, Some(sealed("pw", &[&w.admin, &w.prod]))),
-            (&p2, Some(sealed("other", &[&w.admin, &w.prod]))),
-            (WEB, Some(with_sealed_var(&web, Some(s1)))),
-        ],
-    );
-    let now = w.read(&base, WEB).unwrap();
-    let dropped = w.change(&w.prod, &base, &[(WEB, Some(with_sealed_var(&now, None)))]);
-    let repointed = w.change(
-        &w.prod,
-        &base,
-        &[(WEB, Some(with_sealed_var(&now, Some(s2))))],
-    );
-    let deleted = w.change(&w.prod, &base, &[(WEB, None)]);
-    for c in [&dropped, &repointed, &deleted] {
-        let a = w.adv(&mut w.trust.clone(), c);
-        assert_eq!(reason_of(&a, c), Some(outside("Prod", WEB)), "{a:?}");
-    }
-    // An edit keeping the reference, and a move keeping it, are still the member's.
-    let edited = set_line(&now, "hostname", "hostname = \"web2.example.com\"");
-    let moved_to = "hosts/prod/db/web.toml";
-    let kept = w.change(&w.prod, &base, &[(WEB, Some(edited))]);
-    let moved = w.change(
-        &w.prod,
-        &kept,
-        &[(WEB, None), (moved_to, w.read(&kept, WEB))],
-    );
-    let a = w.adv(&mut w.trust.clone(), &moved);
-    assert_eq!(a.verified, vec![base, kept, moved], "{a:?}");
-}
-
-// ---- Admin-only review round ----
-
-/// Prod edits prod/ and staging/; staging reads (edits) staging/ only.
-fn prod_edits_both(w: &W, at: &ChangeId) -> ChangeId {
-    w.change(
-        &w.admin,
-        at,
-        &[(
-            ACCESS,
-            Some(access(&[
-                (&w.prod, "prod/"),
-                (&w.prod, "staging/"),
-                (&w.staging, "staging/"),
-            ])),
-        )],
-    )
-}
-
-fn toml_of<T: serde::Serialize>(t: &T) -> Vec<u8> {
-    toml::to_string(t).unwrap().into_bytes()
-}
-
-fn parse_host(b: &[u8]) -> Host {
-    toml::from_str(std::str::from_utf8(b).unwrap()).unwrap()
-}
-
-fn identity(id: EntityId, auth: AuthMethod, totp: Option<EntityId>) -> Identity {
-    Identity {
-        id,
-        slug: String::new(),
-        label: "db".into(),
-        username: "root".into(),
-        auth,
-        totp: totp.map(|secret| {
-            toml::from_str::<TotpConfig>(&format!(
-                "secret = \"{secret}\"\ndigits = 6\nperiod = 30\nalgorithm = \"sha1\""
-            ))
-            .unwrap()
-        }),
-    }
-}
-
-/// I3: a v1 rule (as R2 wrote it) keeps its add-only meaning when history is judged, so a
-/// member's value change made under it walks clean; once an admin writes v2, strict applies from
-/// that change on.
-#[test]
-fn v1_rule_keeps_add_only_meaning_and_v2_applies_from_its_change() {
-    let w = W::new();
-    let path = format!("secrets/{}.age", EntityId::new());
-    let base = w.change(
-        &w.admin,
-        &w.team,
-        &[
-            (RULES, Some(RULES_V1.to_vec())),
-            (&path, Some(sealed("pw", &[&w.admin, &w.prod]))),
-        ],
-    );
-    let changed = w.change(
-        &w.prod,
-        &base,
-        &[(&path, Some(sealed("other", &[&w.admin, &w.prod])))],
-    );
-    let up = w.change(&w.admin, &changed, &[(RULES, Some(RULES_V2.to_vec()))]);
-    let again = w.change(
-        &w.prod,
-        &up,
-        &[(&path, Some(sealed("third", &[&w.admin, &w.prod])))],
-    );
-    let a = w.adv(&mut w.trust.clone(), &again);
-    assert_eq!(a.verified, vec![base, changed, up], "{a:?}");
-    assert_eq!(reason_of(&a, &again), Some(outside("Prod", &path)), "{a:?}");
-}
-
-/// I1: under v2 a member may not change who reads a sealed value: moving a host holding one to a
-/// folder with other readers, swapping folder settings, or pointing a host at an identity whose
-/// password others would then read.
-#[test]
-fn verifier_refuses_member_moving_who_reads_a_secret() {
-    let w = W::new();
-    let s = EntityId::new();
-    let sp = format!("secrets/{s}.age");
-    let both = prod_edits_both(&w, &w.team);
-    let web = w.read(&w.team, WEB).unwrap();
-    let base = w.change(
-        &w.admin,
-        &both,
-        &[
-            (RULES, Some(RULES_V2.to_vec())),
-            (&sp, Some(sealed("pw", &[&w.admin, &w.prod]))),
-            (WEB, Some(with_sealed_var(&web, Some(s)))),
-        ],
-    );
-    let moved = w.change(
-        &w.prod,
-        &base,
-        &[(WEB, None), ("hosts/staging/web.toml", w.read(&base, WEB))],
-    );
-    let a = w.adv(&mut w.trust.clone(), &moved);
-    assert!(
-        reason_of(&a, &moved).is_some(),
-        "the move widens who reads it: {a:?}"
-    );
-
-    // Folder settings holding it, swapped with a staging folder's.
-    let prod_set = "hosts/prod/_folder.toml";
-    let stg_set = "hosts/staging/_folder.toml";
-    let fs = FolderSettings {
-        env: Some(BTreeMap::from([(
-            "K".to_string(),
-            EnvValue::Sealed { sealed: s },
-        )])),
-        ..FolderSettings::default()
-    };
-    let plain = toml_of(&FolderSettings::default());
-    let set = w.change(
-        &w.admin,
-        &base,
-        &[
-            (WEB, Some(web.clone())),
-            (prod_set, Some(toml_of(&fs))),
-            (stg_set, Some(plain.clone())),
-        ],
-    );
-    let swapped = w.change(
-        &w.prod,
-        &set,
-        &[(prod_set, Some(plain)), (stg_set, Some(toml_of(&fs)))],
-    );
-    let a = w.adv(&mut w.trust.clone(), &swapped);
-    assert!(
-        reason_of(&a, &swapped).is_some(),
-        "the swap widens who reads it: {a:?}"
-    );
-
-    // An identity with a password, used by WEB; APP (staging) starts using it.
-    let i = EntityId::new();
-    let ident = w.change(
-        &w.admin,
-        &base,
-        &[
-            (
-                "identities/db.toml",
-                Some(toml_of(&identity(
-                    i,
-                    AuthMethod::Password { secret: s },
-                    None,
-                ))),
-            ),
-            (
-                WEB,
-                Some({
-                    let mut h = parse_host(&web);
-                    h.identity = Some(i);
-                    toml_of(&h)
-                }),
-            ),
-        ],
-    );
-    let app = w.read(&ident, APP).unwrap();
-    let mut h = parse_host(&app);
-    h.identity = Some(i);
-    let pointed = w.change(&w.prod, &ident, &[(APP, Some(toml_of(&h)))]);
-    let a = w.adv(&mut w.trust.clone(), &pointed);
-    assert!(
-        reason_of(&a, &pointed).is_some(),
-        "APP's readers now read the password: {a:?}"
-    );
-}
-
-/// I2: an id another file carries can't hide a dropped or re-pointed sealed value.
-#[test]
-fn verifier_refuses_sealed_refs_hidden_by_a_shared_id() {
-    let w = W::new();
-    let s = EntityId::new();
-    let sp = format!("secrets/{s}.age");
-    let both = prod_edits_both(&w, &w.team);
-    let i = EntityId::new();
-    let web = w.read(&w.team, WEB).unwrap();
-    let mut wh = parse_host(&web);
-    wh.identity = Some(i);
-    let base = w.change(
-        &w.admin,
-        &both,
-        &[
-            (RULES, Some(RULES_V2.to_vec())),
-            (&sp, Some(sealed("pw", &[&w.admin, &w.prod, &w.staging]))),
-            (
-                "identities/db.toml",
-                Some(toml_of(&identity(
-                    i,
-                    AuthMethod::Password { secret: s },
-                    None,
-                ))),
-            ),
-            (WEB, Some(toml_of(&wh))),
-        ],
-    );
-    // A: a host carrying the identity's id names the password; the identity drops it.
-    let mut twin = parse_host(&host("twin", "twin.example.com", None));
-    twin.id = i;
-    twin.env.insert("K".into(), EnvValue::Sealed { sealed: s });
-    let a_change = w.change(
-        &w.prod,
-        &base,
-        &[
-            ("hosts/staging/twin.toml", Some(toml_of(&twin))),
-            (
-                "identities/db.toml",
-                Some(toml_of(&identity(i, AuthMethod::Agent, None))),
-            ),
-        ],
-    );
-    let a = w.adv(&mut w.trust.clone(), &a_change);
-    assert!(reason_of(&a, &a_change).is_some(), "scenario A: {a:?}");
-    // B: a second host file with WEB's id names the value; WEB drops it.
-    let mut web_s = wh.clone();
-    web_s.env.insert("K".into(), EnvValue::Sealed { sealed: s });
-    let with_var = w.change(&w.admin, &base, &[(WEB, Some(toml_of(&web_s)))]);
-    let dup = web_s.clone();
-    let b_change = w.change(
-        &w.prod,
-        &with_var,
-        &[
-            ("hosts/prod/aaa.toml", Some(toml_of(&dup))),
-            (WEB, Some(toml_of(&wh))),
-        ],
-    );
-    let a = w.adv(&mut w.trust.clone(), &b_change);
-    assert!(reason_of(&a, &b_change).is_some(), "scenario B: {a:?}");
-}
-
-/// M1: a sealed value moved to another role in the same entity (password to one-time-code key,
-/// private key to passphrase, proxy password to a variable) is a change too.
-#[test]
-fn verifier_refuses_member_role_swaps() {
-    let w = W::new();
-    let (s1, s2) = (EntityId::new(), EntityId::new());
-    let i = EntityId::new();
-    let web = w.read(&w.team, WEB).unwrap();
-    let mut wh = parse_host(&web);
-    wh.identity = Some(i);
-    wh.proxy = Some(Proxy {
-        kind: ProxyKind::Socks5,
-        host: "px".into(),
-        port: 1080,
-        username: Some("u".into()),
-        password: Some(s2),
-    });
-    let base = w.change(
-        &w.admin,
-        &w.team,
-        &[
-            (RULES, Some(RULES_V2.to_vec())),
-            (
-                &format!("secrets/{s1}.age"),
-                Some(sealed("a", &[&w.admin, &w.prod])),
-            ),
-            (
-                &format!("secrets/{s2}.age"),
-                Some(sealed("b", &[&w.admin, &w.prod])),
-            ),
-            (
-                "identities/db.toml",
-                Some(toml_of(&identity(
-                    i,
-                    AuthMethod::Password { secret: s1 },
-                    None,
-                ))),
-            ),
-            (WEB, Some(toml_of(&wh))),
-        ],
-    );
-    // Identity: the password becomes the one-time-code key.
-    let id_swap = w.change(
-        &w.prod,
-        &base,
-        &[(
-            "identities/db.toml",
-            Some(toml_of(&identity(i, AuthMethod::Agent, Some(s1)))),
-        )],
-    );
-    // Host: the proxy password becomes a sealed variable.
-    let mut hs = wh.clone();
-    hs.proxy.as_mut().unwrap().password = None;
-    hs.env.insert("K".into(), EnvValue::Sealed { sealed: s2 });
-    let host_swap = w.change(&w.prod, &base, &[(WEB, Some(toml_of(&hs)))]);
-    // Host: the proxy password also named by a variable (the same id twice).
-    let mut twice = wh.clone();
-    twice
-        .env
-        .insert("K".into(), EnvValue::Sealed { sealed: s2 });
-    let host_twice = w.change(&w.prod, &base, &[(WEB, Some(toml_of(&twice)))]);
-    for c in [&id_swap, &host_swap, &host_twice] {
-        let a = w.adv(&mut w.trust.clone(), c);
-        assert!(reason_of(&a, c).is_some(), "{a:?}");
-    }
-}
-
-/// Test gap: identities, keys and folder settings under the rule: a member drops a key's
-/// passphrase, an identity's password, a folder's sealed variable.
-#[test]
-fn verifier_refuses_member_drops_in_identities_keys_and_folder_settings() {
-    let w = W::new();
-    let (s1, s2, s3) = (EntityId::new(), EntityId::new(), EntityId::new());
-    let (i, k) = (EntityId::new(), EntityId::new());
-    let key = SshKey {
-        id: k,
-        slug: String::new(),
-        label: "deploy".into(),
-        key_type: "ssh-ed25519".into(),
-        public_key:
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDOkeyDOkeyDOkeyDOkeyDOkeyDOkeyDOkeyDOkey me"
-                .into(),
-        comment: "me".into(),
-        created: "2026-11-22".into(),
-        secret: s1,
-        passphrase: Some(s2),
-        encrypted: true,
-    };
-    let web = w.read(&w.team, WEB).unwrap();
-    let mut wh = parse_host(&web);
-    wh.identity = Some(i);
-    let fs = FolderSettings {
-        env: Some(BTreeMap::from([(
-            "K".to_string(),
-            EnvValue::Sealed { sealed: s3 },
-        )])),
-        ..FolderSettings::default()
-    };
-    let base = w.change(
-        &w.admin,
-        &w.team,
-        &[
-            (RULES, Some(RULES_V2.to_vec())),
-            (
-                &format!("secrets/{s1}.age"),
-                Some(sealed("a", &[&w.admin, &w.prod])),
-            ),
-            (
-                &format!("secrets/{s2}.age"),
-                Some(sealed("b", &[&w.admin, &w.prod])),
-            ),
-            (
-                &format!("secrets/{s3}.age"),
-                Some(sealed("c", &[&w.admin, &w.prod])),
-            ),
-            ("keys/deploy.toml", Some(toml_of(&key))),
-            (
-                "identities/db.toml",
-                Some(toml_of(&identity(i, AuthMethod::Key { key: k }, None))),
-            ),
-            (WEB, Some(toml_of(&wh))),
-            ("hosts/prod/_folder.toml", Some(toml_of(&fs))),
-        ],
-    );
-    let no_pass = SshKey {
-        passphrase: None,
-        encrypted: false,
-        ..key.clone()
-    };
-    let swapped_key = SshKey {
-        secret: s2,
-        passphrase: Some(s1),
-        ..key.clone()
-    };
-    let c1 = w.change(
-        &w.prod,
-        &base,
-        &[("keys/deploy.toml", Some(toml_of(&no_pass)))],
-    );
-    let c2 = w.change(
-        &w.prod,
-        &base,
-        &[("keys/deploy.toml", Some(toml_of(&swapped_key)))],
-    );
-    let c3 = w.change(
-        &w.prod,
-        &base,
-        &[(
-            "hosts/prod/_folder.toml",
-            Some(toml_of(&FolderSettings::default())),
-        )],
-    );
-    for c in [&c1, &c2, &c3] {
-        let a = w.adv(&mut w.trust.clone(), c);
-        assert!(reason_of(&a, c).is_some(), "{a:?}");
-    }
-}
-
-/// Test gap: the rule turned on while a member's change touching a secret is unsent: merged in,
-/// the member's side is judged under the rule the other side brings.
-#[test]
-fn rule_turned_on_meanwhile_refuses_the_members_unsent_secret_change() {
-    let w = W::new();
-    let path = format!("secrets/{}.age", EntityId::new());
-    let base = w.change(
-        &w.admin,
-        &w.team,
-        &[(&path, Some(sealed("pw", &[&w.admin, &w.prod])))],
-    );
-    let theirs = w.change(
-        &w.prod,
-        &base,
-        &[(&path, Some(sealed("other", &[&w.admin, &w.prod])))],
-    );
-    let rule = w.change(&w.admin, &base, &[(RULES, Some(RULES_V2.to_vec()))]);
-    let m = w.merge(&w.admin, &rule, &theirs, &[(&path, w.read(&theirs, &path))]);
-    let a = w.adv(&mut w.trust.clone(), &m);
-    assert_ne!(a.new_head.as_ref(), Some(&m), "{a:?}");
-    assert!(!a.verified.contains(&m), "{a:?}");
 }
 
 /// M4: a device age key must not be anyone else's device or recovery key, nor a key removed

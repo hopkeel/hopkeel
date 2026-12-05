@@ -1,13 +1,16 @@
 // Owner 2026-11-23 (board M3SyncCenter): the mocked backend for the Sync center scenes (visual/owner.tsx, "owner-sc-").
-// Three vaults: Personal, "ARIA Team Vault" with changes to send (t1), "Infra Team" with changes that came in (t2).
+// Three vaults: Personal with changes that came in (v1: only a personal vault reviews, owner 2026-11-23), "ARIA Team
+// Vault" with changes to send (t1; "simple-sync-refused": a refused change and what came from the team), "Infra Team" (t2).
 // Answers list_vaults, ready_to_send, send_changes, list_changes, change_diff and accept_change, or `NONE`.
 import { NONE } from "./devicesIpc";
 
 const SCENE = new URLSearchParams(location.search).get("s") ?? "";
-export const SC = SCENE.startsWith("owner-sc-");
+export const SC = SCENE.startsWith("owner-sc-") || SCENE === "simple-sync-refused";
 /** How many changes came in to Infra Team. */
 const IN = SCENE.startsWith("owner-sc-many") ? 12 : SCENE === "owner-sc-accept" ? 4 : 2;
 const PROBLEM = SCENE === "owner-sc-problem";
+/** Board M3SimpleTeam 3: a change from outside the team refused, and what members changed. */
+const REFUSED = SCENE === "simple-sync-refused";
 const now = () => Math.floor(Date.now() / 1000);
 const today = (h: number, m: number) => {
   const d = new Date();
@@ -22,10 +25,7 @@ const base = {
   read_only: false,
   attention: null,
   joining: null,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
 };
 const vaults = () => [
   {
@@ -34,8 +34,8 @@ const vaults = () => [
     name: "Personal",
     remote: "git@git.example.com:you/hopkeel-personal.git",
     role: "owner",
-    state: { type: "UpToDate" },
-    unverified: 0,
+    state: { type: "WaitingForReview", unverified: IN },
+    unverified: IN,
     ready_to_send: 0,
   },
   {
@@ -46,7 +46,21 @@ const vaults = () => [
     role: "admin",
     state: PROBLEM ? { type: "PushFailed", reason: "the server refused the sign-in" } : { type: "UpToDate" },
     unverified: 0,
-    ready_to_send: sent ? 0 : 3,
+    ready_to_send: sent || REFUSED ? 0 : 3,
+    refused: REFUSED
+      ? {
+          kind: "outside",
+          changes: [
+            {
+              id: "d".repeat(40),
+              short: "ddddddd",
+              kind: "outside",
+              why: "Signed by a device this vault doesn't list",
+              at: now() - 3 * 60,
+            },
+          ],
+        }
+      : null,
   },
   {
     ...base,
@@ -54,8 +68,8 @@ const vaults = () => [
     name: "Infra Team",
     remote: "https://git.infra.example/infra/vault.git",
     role: "member",
-    state: { type: "WaitingForReview", unverified: IN },
-    unverified: IN,
+    state: { type: "UpToDate" },
+    unverified: 0,
     ready_to_send: 0,
   },
 ];
@@ -180,9 +194,9 @@ export function syncCenterResult(cmd: string, args: unknown): unknown {
       return { type: "UpToDate" };
     case "list_changes":
       return {
-        changes: a.vaultId === "t2" ? [...incoming(), trusted] : [trusted],
+        changes: a.vaultId === "v1" ? [...incoming(), trusted] : [trusted],
         trusted: "fffffff",
-        waiting: a.vaultId === "t2" ? IN : 0,
+        waiting: a.vaultId === "v1" ? IN : 0,
         me: "You · member",
         ignored: 0,
         accepted: [],
@@ -193,6 +207,26 @@ export function syncCenterResult(cmd: string, args: unknown): unknown {
       return null;
     case "accept_up_to":
       return IN;
+    case "list_activity": {
+      const g = (id: string, text: string, ago: number) => ({
+        id: id.repeat(40),
+        short: id.repeat(7),
+        kind: "verified",
+        text,
+        time: now() - ago,
+        items: [],
+        security: 0,
+        folder: null,
+      });
+      return {
+        rounds: [
+          { at: now() - 3600, groups: [g("1", "Ana added host build-runner-3, in ARIA / CI", 3600)] },
+          { at: now() - 720, groups: [g("2", "Priya changed the address of db-primary, 10.0.4.12 → 10.0.4.20", 720)] },
+        ],
+      };
+    }
+    case "dismiss_refused":
+      return null;
     default:
       return NONE;
   }

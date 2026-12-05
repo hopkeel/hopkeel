@@ -36,7 +36,8 @@ export function VaultTab() {
           <span className="v-vhn">{vault.name}</span>
           {vault.remote && <span className="v-vhr mono">{vault.remote}</span>}
         </div>
-        {SECTIONS.map((s) => (
+        {/* A team vault reviews nothing (owner 2026-11-23): no Changes. */}
+        {SECTIONS.filter((s) => s.id !== "changes" || vault.role === "owner").map((s) => (
           <button
             key={s.id}
             type="button"

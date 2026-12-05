@@ -12,7 +12,6 @@ import { WhoCanSee } from "../WhoCanSee";
 import { CredentialsToRotate } from "./CredentialsToRotate";
 import { ReencryptCard } from "./ReencryptCard";
 import { RemovePerson } from "./RemovePerson";
-import { rulesText } from "./rules";
 import "./members.css";
 
 /** Bumped after a member change (a flyover saved, someone removed): the page reloads its list. */
@@ -22,8 +21,9 @@ export const bumpMembers = () => useMembersRev.setState((s) => ({ rev: s.rev + 1
 const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
 const day = (secs: number) => new Date(secs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
-/** Vault › Members & access (M3Members A, M3Invite 2a): who is in the vault and what they can read. An admin gets
- * Invite…, Add person and each person's ⋯ menu; anyone else sees the same list, read-only. */
+/** Vault › Members & access (board M3SimpleTeam 1–2): who is in the vault. Two roles: admins add and remove people
+ * and make admins; every member sees and changes everything. An admin gets Invite person, Add from key file and each
+ * person's ⋯ menu; anyone else sees the same list, read-only. */
 export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const rev = useMembersRev((s) => s.rev);
   const [data, setData] = useState<{ m: MembersDto; invites: InviteDto[] } | null>(null);
@@ -49,12 +49,15 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   }, [vault.id, stamp]);
 
   const admin = !!data?.m.can_edit;
+  const setRole = (p: MemberRowDto, role: "admin" | "member") =>
+    void commands.setMemberRole(vault.id, p.id, role).then(
+      () => (setErr(null), bumpMembers()),
+      (e: unknown) => setErr(errText(e)),
+    );
   const items = (p: MemberRowDto): MenuItem[] => [
-    {
-      id: "edit",
-      label: "Edit access…",
-      onClick: () => requestEditor({ kind: "access", vaultId: vault.id, person: p.id }),
-    },
+    p.role === "admin"
+      ? { id: "role", label: "Make member", onClick: () => setRole(p, "member") }
+      : { id: "role", label: "Make admin", onClick: () => setRole(p, "admin") },
     ...(p.you
       ? []
       : [
@@ -66,8 +69,8 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         ]),
     {
       id: "copy",
-      label: "Copy key fingerprints",
-      onClick: () => void copyText(`${p.name}: ${p.fingerprint}`).catch(() => {}),
+      label: "Copy device fingerprints",
+      onClick: () => void copyText(p.fingerprints.join("\n")).catch(() => {}),
     },
     ...(p.you
       ? []
@@ -78,32 +81,30 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
     <div className="m-page">
       <div className="m-head">
         <h2 className="m-title">Members &amp; access</h2>
-        {admin && (
-          <>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => requestEditor({ kind: "invite", vaultId: vault.id })}
-            >
-              Invite…
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => requestEditor({ kind: "person", vaultId: vault.id })}
-            >
-              <Icon name="add" />
-              Add person
-            </button>
-          </>
-        )}
       </div>
-      {admin && data && <OneAdmin vaultId={vault.id} members={data.m.members} />}
       <p className="m-lead dim">
-        Admins read and change everything and manage people. Members get viewer or editor access per folder. Every
-        change here is a signed change to members/ and access.toml.
-        {data && !admin && " Only an admin can change members and access."}
+        Everyone in this vault can see and change every host, key and password. Admins also add and remove people.
       </p>
+      {admin && (
+        <div className="m-acts">
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => requestEditor({ kind: "invite", vaultId: vault.id })}
+          >
+            <Icon name="add" />
+            Invite person
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => requestEditor({ kind: "person", vaultId: vault.id })}
+          >
+            Add from key file…
+          </button>
+        </div>
+      )}
+      {admin && data && <OneAdmin members={data.m.members} />}
       <ReencryptCard vaultId={vault.id} />
       <CredentialsToRotate vault={vault} />
       {err && (
@@ -117,10 +118,8 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           <thead>
             <tr>
               <th>Person</th>
-              <th>Role</th>
-              <th>Folders</th>
               <th>Devices</th>
-              <th>Admin key</th>
+              <th>Role</th>
               {admin && (
                 <th>
                   <span className="v-sronly">Actions</span>
@@ -136,14 +135,12 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
                 onKeyDown={admin ? (e) => isMenuKey(e) && menu.onKey(p.id, e) : undefined}
               >
                 <td className="m-name">{p.you ? "You" : p.name}</td>
+                <td className="dim">{p.devices === 1 ? "1 device" : `${p.devices} devices`}</td>
                 <td>
                   <span className="v-tag" data-role={p.role}>
                     {ROLE[p.role] ?? p.role}
                   </span>
                 </td>
-                <td>{rulesText(p.role, p.rules)}</td>
-                <td>{p.devices}</td>
-                <td className="v-fp mono">{p.fingerprint || "—"}</td>
                 {admin && (
                   <td className="m-act">
                     <ItemMenu
@@ -167,7 +164,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           <ul className="m-il">
             {data.invites.map((i) => (
               <li key={i.id}>
-                <span>{rulesText("member", i.rules)}</span>
+                <span>{`Invite from ${day(i.created)}`}</span>
                 <span className="dim small">
                   {i.state === "used"
                     ? "Used · approved, waiting to sync. To undo it, use Remove from vault once they're listed."
@@ -182,7 +179,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
                   <button
                     type="button"
                     className="btn btn-sm"
-                    aria-label={`Revoke invite for ${rulesText("member", i.rules)}`}
+                    aria-label={`Revoke invite from ${day(i.created)}`}
                     onClick={() => setRevoking(i.id)}
                   >
                     Revoke…
@@ -194,6 +191,9 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         </section>
       )}
       <WhoCanSee />
+      <p className="m-svc dim small">
+        Need read-only people or access per folder? That comes with the Hopkeel service.
+      </p>
       {removing && (
         <RemovePerson vault={vault} person={removing} onClose={() => setRemoving(null)} onRemoved={bumpMembers} />
       )}
@@ -218,26 +218,12 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   );
 }
 
-/** M3Recovery 7: a team whose only admin loses every device has no way back, so say so while it can be fixed. "Make
- * someone admin…" opens Edit access for the first other member (Add person when there is none). */
-function OneAdmin({ vaultId, members }: Readonly<{ vaultId: string; members: readonly MemberRowDto[] }>) {
+/** M3Recovery 7: a team whose only admin loses every device has no way back, so say so while it can be fixed. */
+function OneAdmin({ members }: Readonly<{ members: readonly MemberRowDto[] }>) {
   if (members.filter((m) => m.role === "admin" || m.role === "owner").length !== 1) return null;
-  const other = members.find((m) => m.role !== "admin" && m.role !== "owner");
   return (
-    <NoticeRow
-      actions={
-        <button
-          type="button"
-          className="link-btn"
-          onClick={() =>
-            requestEditor(other ? { kind: "access", vaultId, person: other.id } : { kind: "person", vaultId })
-          }
-        >
-          Make someone admin…
-        </button>
-      }
-    >
-      Only one admin — add a second so the vault survives a lost device.
+    <NoticeRow>
+      Only one admin — make a second one (a person's ⋯ › Make admin) so the vault survives a lost device.
     </NoticeRow>
   );
 }

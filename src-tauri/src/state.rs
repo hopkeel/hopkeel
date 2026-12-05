@@ -513,8 +513,6 @@ pub struct AppState {
     pub nearby: crate::commands::nearby::Nearby,
     /// The latest `hopkeel://` link, parsed, waiting for the UI (behind unlock).
     pub links: crate::commands::links::Links,
-    /// Host badges per vault (unverified changes waiting); lock drops them.
-    pub badges: crate::commands::signing::Badges,
     /// Each team vault's Ready to send count, by what decides it (owner R2): worked out outside the
     /// state lock, only when the key moves.
     pub outbox_counts: crate::commands::outbox::Counts,
@@ -597,7 +595,6 @@ impl AppState {
             pairings: Default::default(),
             nearby: Default::default(),
             links: Default::default(),
-            badges: Default::default(),
             outbox_counts: Default::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),
@@ -650,12 +647,6 @@ pub mod test_support {
         pub fail_recovery_file: std::sync::atomic::AtomicBool,
         /// When set, `recover` fails as if re-sealing the vault failed, after the device key was replaced.
         pub fail_reseal: std::sync::atomic::AtomicBool,
-        /// When set, host badges are read as if the repo couldn't be read (nothing is kept).
-        pub fail_badges: std::sync::atomic::AtomicBool,
-        /// When set, host badges are read as partial (a change that couldn't be read).
-        pub partial_badges: std::sync::atomic::AtomicBool,
-        /// Runs after host badges are read, just before they are kept.
-        pub before_keep_badges: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
         /// Runs just before a team vault's round pushes (after its fetch and apply).
         pub before_push: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
         /// Runs in a connect's quiet retry after its sync round, before the host is prepared again

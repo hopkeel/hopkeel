@@ -53,6 +53,8 @@ pub enum SyncAction {
     Review,
     /// Conflicts to resolve (M3-R16 "Resolve…").
     Resolve,
+    /// A team vault refused a change from outside it: the Sync center says what (Show details).
+    Refused,
 }
 
 /// What a failed round leaves for the user, kept per vault until a round reaches the engine
@@ -310,11 +312,14 @@ fn event(
                 }
                 _ => String::new(),
             };
-            if e.detail.is_empty() && !r.revoke_list_errors.is_empty() {
-                e.detail = format!(
-                    "{name}: couldn't list a revoked device's credentials to rotate ({}). Hopkeel tries again next sync.",
-                    r.revoke_list_errors.join("; ")
-                );
+            // A team vault's refusal is said as a notice too (board M3SimpleTeam), once.
+            if e.detail.is_empty() && r.refused_new > 0 {
+                e.action = Some(SyncAction::Refused);
+                e.detail = if r.refused_new == 1 {
+                    format!("A change from someone outside {name} was refused")
+                } else {
+                    format!("{} changes from outside {name} were refused", r.refused_new)
+                };
             }
         }
         Err(err) if needs_sign_in(err) => {
@@ -552,11 +557,12 @@ mod tests {
         .is_none());
     }
 
-    /// Tiny round N2: a revoke list that couldn't be written is said, not dropped.
+    /// Minimal team vaults: a change from outside the vault that a round refused is said as a
+    /// notice that opens the Sync center, once.
     #[test]
-    fn a_revoke_list_that_failed_is_said() {
+    fn non_member_change_is_refused_and_said() {
         let mut r = crate::commands::vaults::Round::of(SyncStateDto::UpToDate);
-        r.revoke_list_errors = vec!["couldn't write the list: disk full".into()];
+        r.refused_new = 1;
         let ev = event(
             EntityId::new(),
             "T",
@@ -565,10 +571,18 @@ mod tests {
             String::new(),
         )
         .unwrap();
-        assert_eq!(
-            ev.detail,
-            "T: couldn't list a revoked device's credentials to rotate (couldn't write the list: disk full). Hopkeel tries again next sync."
-        );
+        assert_eq!(ev.detail, "A change from someone outside T was refused");
+        assert_eq!(ev.action, Some(SyncAction::Refused));
+        let quiet = crate::commands::vaults::Round::of(SyncStateDto::UpToDate);
+        let ev = event(
+            EntityId::new(),
+            "T",
+            SyncStateDto::UpToDate,
+            &Ok(quiet),
+            String::new(),
+        )
+        .unwrap();
+        assert!(ev.detail.is_empty() && ev.action.is_none());
     }
 
     #[test]

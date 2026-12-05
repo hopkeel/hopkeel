@@ -260,7 +260,7 @@ function Added({ d }: Readonly<{ d: Done }>) {
           <b>{d.name} added.</b> Sent to {ok} {ok === 1 ? "vault" : "vaults"}. It shows in your device list.
         </span>
       </div>
-      <VaultRows rows={rows} added retry={{ label: (r) => `Add ${d.name} to ${r.name}`, run: retry }} />
+      <VaultRows rows={rows} retry={{ label: (r) => `Add ${d.name} to ${r.name}`, run: retry }} />
     </>
   );
 }

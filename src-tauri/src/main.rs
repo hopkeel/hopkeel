@@ -13,8 +13,8 @@ mod storage_seam;
 
 use commands::{
     activity, changes, conflicts, devices, edit, env_clip, ext, hosts, invites, keys, links, local,
-    members, nearby, outbox, prompt, rotation, run, run_on_connect, session, sftp, signing,
-    snippets, sync, totp, tunnels, two_step, vault, vaults,
+    members, nearby, outbox, prompt, refused, rotation, run, run_on_connect, session, sftp,
+    signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -143,8 +143,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             outbox::first_secret,
             outbox::first_secret_done,
             outbox::set_send_review,
-            outbox::set_admin_only_secrets,
-            outbox::admin_only_probe,
+            refused::dismiss_refused,
             rotation::rotation_lists,
             rotation::mark_rotated,
             keys::remove_old_key,
@@ -164,7 +163,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             conflicts::resolve_conflict,
             activity::list_activity,
             signing::commit_signing,
-            members::edit_access,
+            members::set_member_role,
             members::add_person,
             members::remove_person,
             members::export_my_keys,
@@ -172,7 +171,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             members::preview_replace_devices,
             members::replace_devices,
             members::my_keys,
-            members::preview_access,
             members::preview_remove,
             invites::read_invite,
             invites::create_invite,
