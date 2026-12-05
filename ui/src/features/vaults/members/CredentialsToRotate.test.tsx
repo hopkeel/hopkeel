@@ -45,10 +45,7 @@ const vault: VaultSummaryDto = {
   attention: null,
   joining: null,
   ready_to_send: 0,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
 };
 const item = (over: Partial<RotationItemDto>): RotationItemDto => ({
   secret: "s",
@@ -95,7 +92,7 @@ it("lists what the person who left could read, for everyone, with the action eac
   const s = await screen.findByRole("region", { name: /Credentials to rotate/ });
   expect(within(s).getByRole("heading")).toHaveTextContent("Credentials to rotate 4 left");
   expect(s).toHaveTextContent(
-    "Marco left on 22 November. They can still read these from the vault's history, so change them. Everyone in this vault sees this list until each one is done.",
+    "Marco left on 22 November. They can still read these from the vault's history, so change them. Any member can rotate a key or mark a password changed.",
   );
   const rows = within(s).getAllByRole("listitem");
   expect(rows[0]).toHaveTextContent("DigitalOcean-GenericSSH key, used by 4 hosts");

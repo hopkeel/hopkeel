@@ -9,6 +9,7 @@ import { discardLocal, runSyncNow, setPaused, useNow, useSync } from "../sync";
 import { UnfinishedMoves } from "../UnfinishedMoves";
 import { canSync } from "../vaultActions";
 import { CameIn } from "./CameIn";
+import { FromTeam, Refused } from "./Team";
 import { ToSend } from "./ToSend";
 import { needs, problemOf, serverLine, stateLine, type FixId } from "./words";
 
@@ -86,7 +87,7 @@ function Conflicts({ v }: Readonly<{ v: VaultSummaryDto }>) {
 }
 
 /** One vault in the Sync center: its header (name, state, server, Sync now, Pause), the problem first when sync can't
- * finish, then To send, Came in, and conflicts or unfinished moves when there are some. */
+ * finish, then (team) the refused change, To send and From the team, or (personal) Came in, and conflicts or unfinished moves when there are some. */
 export function VaultView({ v, heading }: Readonly<{ v: VaultSummaryDto; heading: Ref<HTMLHeadingElement> }>) {
   const colour = useSettings((s) => s.vaultColours[v.id] ?? PERSONAL_COLOUR);
   const running = useSync((s) => !!s.running[v.id]);
@@ -126,10 +127,12 @@ export function VaultView({ v, heading }: Readonly<{ v: VaultSummaryDto; heading
         )}
       </div>
       <ProblemBlock v={v} onDiscard={() => setAsk(true)} />
+      {team && <Refused v={v} />}
       {/* Without a server, the header's "This vault lives on this computer." says it all. */}
       {team ? <ToSend vault={v} /> : v.remote && <p className="sc-hint">Changes in {v.name} go out on their own.</p>}
-      {/* A personal vault with a server is reviewed too: someone with write access could push to it (review I5). */}
-      {(team || v.remote) && <CameIn vault={v} />}
+      {/* A team vault reviews nothing (owner 2026-11-23); a personal vault with a server is reviewed: someone with
+          write access could push to it (review I5). */}
+      {team ? <FromTeam key={JSON.stringify(v.state)} v={v} /> : v.remote && <CameIn vault={v} />}
       <Conflicts v={v} />
       <UnfinishedMoves vaultId={v.id} />
       {ask && v.state.type === "LocalChangesRefused" && (

@@ -11,9 +11,8 @@ use hopkeel_core::sync::transport::{RemoteUrl, TransportCtx};
 use hopkeel_core::sync::{self as engine, PushOutcome};
 use secrecy::ExposeSecret;
 
-use crate::commands::changes::ChangeKind;
 use crate::commands::hosts::{CopyMode, CopyToVaultForm, HostForm};
-use crate::commands::members::{my_bundle, AccessRuleDto};
+use crate::commands::members::my_bundle;
 use crate::commands::vaults::tests::{emitter, form, send};
 use crate::commands::vaults::SyncStateDto;
 use crate::state::{parse_id, test_support, AppState};
@@ -73,7 +72,7 @@ async fn app_runs_on_the_in_memory_engine() {
     let personal = test_support::pv(&anna);
     let (db, cara) = device("cara");
     let cb = cara.with(|u| my_bundle(u)).unwrap();
-    anna.add_person_bundle(emitter(), id, &cb, Role::Admin, &[] as &[AccessRuleDto])
+    anna.add_person_bundle(emitter(), id, &cb, Role::Admin)
         .unwrap();
 
     // Add a host with a secret: it waits in Ready to send until sent.
@@ -100,7 +99,8 @@ async fn app_runs_on_the_in_memory_engine() {
     assert_eq!(labels_in(&cara, &t.id), ["db"]);
     assert_eq!(opens(&cara, &t.id, "hosts/db.toml"), "s3cret");
 
-    // An edit made outside Hopkeel (no signed manifest) waits for review; Anna accepts it.
+    // An edit made outside Hopkeel (no signed manifest) is refused by the team vault (owner
+    // 2026-11-23): never applied, said in the Sync center, and taken off the remote.
     let u = {
         let dir = cara.paths.teams.join(&t.id);
         let f = dir.join("hosts/db.toml");
@@ -122,19 +122,21 @@ async fn app_runs_on_the_in_memory_engine() {
     };
     assert_eq!(
         round(&anna, emitter(), id, Op::SyncNow).await.unwrap(),
-        SyncStateDto::WaitingForReview { unverified: 1 }
+        SyncStateDto::UpToDate
     );
-    let waiting = anna.list_changes(&t.id, false).unwrap();
-    assert_eq!(waiting.changes[0].id, u, "the id reaches the webview as is");
-    assert_eq!(waiting.changes[0].kind, ChangeKind::Unverified);
-    anna.accept_change_flow(emitter(), &t.id, &u).await.unwrap();
-    let accepted = anna.list_changes(&t.id, false).unwrap();
-    assert_eq!(accepted.changes[0].kind, ChangeKind::Accepted);
+    let row = anna
+        .list_vaults()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == t.id)
+        .unwrap();
+    let refused = row.refused.unwrap();
+    assert_eq!(refused.changes[0].id, u, "the id reaches the webview as is");
     assert!(anna
         .list_hosts()
         .unwrap()
         .iter()
-        .any(|h| h.hostname == "db2.example.com"));
+        .all(|h| h.hostname != "db2.example.com"));
 
     // Copy the host across vaults, into Personal.
     let mut cf = CopyToVaultForm {

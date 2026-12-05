@@ -1,35 +1,29 @@
-//! Commit signing (§6.5, board M3Signing): the shield badge on a host an unverified change waiting
-//! for review touches (or uses something it touches), and Settings › Security › Commit signing
-//! (this device's signing key and each team vault's trusted admins). Badges come from the same
-//! pending set as Vault › Changes, read outside the state lock and kept per vault until the last
-//! fetch, the trusted head or the acceptances change. A badge names a member only when the team's
-//! verifier finds their signature valid; it never holds a secret value or ciphertext.
+//! Commit signing (§6.5, board M3Signing): Settings › Security › Commit signing (this device's
+//! signing key and each team vault's trusted admins), and the review token a host list reloads
+//! on. (The shield badge on host rows went with the review queue for team vaults, owner
+//! 2026-11-23.)
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use hopkeel_core::change::summary::bounded;
-use hopkeel_core::change::waiting::{waiting_hosts, words, Part, Waiting, WaitingSet};
 use hopkeel_core::change::Signer;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Policy;
 use hopkeel_core::store::{self as history, ChangeId};
 use hopkeel_core::sync::INCOMING;
-use hopkeel_core::verify::{Reason, TeamView, TrustState};
+use hopkeel_core::verify::{TeamView, TrustState};
 use serde::Serialize;
 use specta::Type;
 use ssh_key::HashAlg;
 use tauri::State;
 
-use super::changes::reason_text;
 use crate::error::Result;
-use crate::state::{blocking, guard, AppState, OpenVault};
+use crate::state::{blocking, AppState, OpenVault};
 
-/// What a vault's badges were read at: the last fetch, the trusted head, a hash of this device's
-/// acceptances and the vault's name (in the text). Cheap to take under the state lock.
+/// What a vault's review state was read at: the last fetch, the trusted head, a hash of this
+/// device's acceptances and the vault's name. Cheap to take under the state lock.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
     tip: Option<ChangeId>,
@@ -57,123 +51,6 @@ impl Key {
         self.hash(&mut h);
         format!("{:016x}", h.finish())
     }
-}
-
-/// One vault's badges by host, with what they were read at.
-type Entry = (Key, Arc<HashMap<String, Badge>>);
-
-/// Per vault, its host badges. Lock and removing a vault drop them and move the generation, so a
-/// computation started before either is never kept.
-#[derive(Default)]
-pub struct Badges {
-    pub(crate) map: Mutex<HashMap<EntityId, Entry>>,
-    generation: AtomicU64,
-}
-
-impl Badges {
-    pub fn clear(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        guard(&self.map).clear();
-    }
-
-    pub fn forget(&self, id: EntityId) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        guard(&self.map).remove(&id);
-    }
-
-    fn generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
-    }
-
-    /// Keeps `entry` only if nothing dropped the badges since `generation` was read.
-    fn keep(&self, generation: u64, id: EntityId, entry: Entry) -> bool {
-        let mut m = guard(&self.map);
-        if self.generation() != generation {
-            return false;
-        }
-        m.insert(id, entry);
-        true
-    }
-}
-
-/// A host row's badge: the tooltip text and how many waiting changes touch the host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Badge {
-    pub text: String,
-    pub waiting: u32,
-}
-
-/// Who the change is by, as a badge may say it (board M3Signing: "not signed by a member",
-/// "outside Marco's write access"). A name only from the team's verifier (`refused`).
-fn lead(w: &Waiting) -> String {
-    let Some(reason) = &w.reason else {
-        return "A newer version waits for review".to_owned();
-    };
-    match (reason, &w.refused) {
-        (Reason::OutsideGrants { .. }, Some(n)) => {
-            format!("A newer version, outside {n}'s write access")
-        }
-        (
-            Reason::NoManifest
-            | Reason::BadSignature
-            | Reason::UnknownDevice
-            | Reason::OutsideGrants { .. },
-            _,
-        ) => "A newer version, not signed by a member".to_owned(),
-        // The person here comes from this device's own judgement, not the team's: no name.
-        (Reason::AccessChangedSince { .. }, _) => {
-            "A newer version, signed before its signer's access changed".to_owned()
-        }
-        (r, _) => {
-            let t = reason_text(r, false);
-            let mut c = t.chars();
-            let first = c.next().map(|f| f.to_lowercase().collect::<String>());
-            format!(
-                "A newer version ({}{})",
-                first.unwrap_or_default(),
-                c.as_str()
-            )
-        }
-    }
-}
-
-/// "Unverified change waiting" tooltip text for a host: what all its waiting changes do, most
-/// important first (I-A: a later change's security-relevant part is never pushed out by an
-/// earlier one), under the lead they share, and how many there are.
-pub fn badge_of(ws: &[&Waiting], vault: &str) -> Option<Badge> {
-    let w = ws.first()?;
-    let first = lead(w);
-    let lead = if ws.iter().all(|x| lead(x) == first) {
-        first
-    } else {
-        "Newer versions wait for review".to_owned()
-    };
-    let parts: Vec<Part> = ws.iter().flat_map(|x| x.parts.iter().cloned()).collect();
-    let more = match ws.len() - 1 {
-        0 => String::new(),
-        1 => " 2 changes to this host wait.".to_owned(),
-        n => format!(" {} changes to this host wait.", n + 1),
-    };
-    Some(Badge {
-        text: format!(
-            "{lead}: {}. Hopkeel keeps using the trusted version.{more} Review in {} › Changes.",
-            words(&parts),
-            bounded(vault, 60)
-        ),
-        waiting: u32::try_from(ws.len()).unwrap_or(u32::MAX),
-    })
-}
-
-/// A vault's badges by host, worded once.
-fn by_host(set: &WaitingSet, vault: &str) -> HashMap<String, Badge> {
-    let mut hosts: HashMap<&str, Vec<&Waiting>> = HashMap::new();
-    for w in &set.hosts {
-        hosts.entry(w.host.as_str()).or_default().push(w);
-    }
-    hosts
-        .into_iter()
-        .filter_map(|(h, ws)| Some((h.to_owned(), badge_of(&ws, vault)?)))
-        .collect()
 }
 
 /// Device count per trusted admin, named by `p`: "Priya (2 devices), You".
@@ -243,63 +120,6 @@ pub struct CommitSigningDto {
 }
 
 impl AppState {
-    /// Per vault with a remote, its host badges. Read outside the state lock (a read-only open of
-    /// the repo) and kept until the vault's [`Key`] moves, so a host list costs one lookup per
-    /// vault. Never fails: a vault it can't read badges nothing this time, and a failed or
-    /// partial read is never kept.
-    pub fn waiting(&self) -> HashMap<EntityId, Arc<HashMap<String, Badge>>> {
-        let generation = self.badges.generation();
-        let mut out = HashMap::new();
-        let mut misses: Vec<(EntityId, PathBuf, Key, TrustState)> = vec![];
-        let _ = self.with(|u| {
-            let mut m = guard(&self.badges.map);
-            m.retain(|id, _| u.vaults.get(*id).is_some());
-            for o in u.vaults.iter() {
-                let (Some(key), Some(t)) = (Key::of(o), o.trust.as_ref()) else {
-                    continue;
-                };
-                let id = o.vault.id();
-                match m.get(&id).filter(|(k, _)| *k == key) {
-                    Some((_, b)) => {
-                        out.insert(id, b.clone());
-                    }
-                    None => misses.push((id, o.path.clone(), key, t.clone())),
-                }
-            }
-            Ok(())
-        });
-        for (id, path, key, trust) in misses {
-            #[cfg(test)]
-            if self
-                .hooks
-                .fail_badges
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                continue;
-            }
-            // A read that fails is tried once more, then not kept (the next list tries again).
-            let read = || history::open(&path).and_then(|st| waiting_hosts(&*st, &trust));
-            let Ok(set) = read().or_else(|_| read()) else {
-                continue;
-            };
-            #[cfg(test)]
-            let set = WaitingSet {
-                partial: set.partial || self.hooks.partial_badges.load(Ordering::SeqCst),
-                ..set
-            };
-            let b = Arc::new(by_host(&set, &key.name));
-            #[cfg(test)]
-            if let Some(f) = guard(&self.hooks.before_keep_badges).clone() {
-                f();
-            }
-            // A partial read (one change that can't be read) is kept too: rereading can't help
-            // until the key moves (a new fetch, head or acceptance), and every list would redo it.
-            self.badges.keep(generation, id, (key, b.clone()));
-            out.insert(id, b);
-        }
-        out
-    }
-
     /// The vault's review token after a round (see [`Key::token`]); empty without a remote.
     pub fn review_token(&self, id: EntityId) -> String {
         self.with(|u| Ok(u.vaults.get(id).and_then(Key::of).map(|k| k.token())))
@@ -451,49 +271,5 @@ mod tests {
             admins_text(&p, &[pin(&a), "SHA256:gone".into()], me),
             "Priya, 1 device this vault no longer lists"
         );
-    }
-}
-
-#[cfg(test)]
-mod lead_tests {
-    use super::*;
-
-    fn w(reason: Reason, refused: Option<&str>) -> Waiting {
-        Waiting {
-            host: "h".into(),
-            change: Some(ChangeId("0".repeat(40))),
-            reason: Some(reason),
-            refused: refused.map(str::to_owned),
-            parts: vec![(0, "address set to 10.20.1.50".into())],
-            text: "address set to 10.20.1.50".into(),
-        }
-    }
-
-    /// A badge names a member only from `refused` (the team's verifier), never from the reason.
-    #[test]
-    fn badge_names_only_whom_the_team_verifier_refused() {
-        let outside = || Reason::OutsideGrants {
-            person: "Marco".into(),
-            path: "hosts/edge.toml".into(),
-        };
-        let text = |x: &Waiting| badge_of(&[x], "Platform team").unwrap().text;
-        let unconfirmed = text(&w(outside(), None));
-        assert!(
-            unconfirmed.starts_with("A newer version, not signed by a member: "),
-            "{unconfirmed}"
-        );
-        assert!(!unconfirmed.contains("Marco"));
-        assert_eq!(
-            text(&w(outside(), Some("Marco"))),
-            "A newer version, outside Marco's write access: address set to 10.20.1.50. \
-             Hopkeel keeps using the trusted version. Review in Platform team › Changes."
-        );
-        let changed = text(&w(
-            Reason::AccessChangedSince {
-                person: "Marco".into(),
-            },
-            None,
-        ));
-        assert!(!changed.contains("Marco"), "{changed}");
     }
 }

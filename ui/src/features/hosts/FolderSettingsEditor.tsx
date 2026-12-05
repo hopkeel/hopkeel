@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type FolderSettingsForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, inVault, mutate, teamIds, useHosts, useSecretBlock } from "../../state/hosts";
+import { errText, inVault, mutate, teamIds, useHosts } from "../../state/hosts";
 import { hasNewSecrets, useFirstSecret } from "../vaults/FirstSecret";
 import {
   AgentForwardRow,
@@ -100,7 +100,6 @@ export function FolderSettingsEditor({
   const name = levelName(folder);
   useEditorDirty(f !== null && (env.dirty || !same({ f }, initial)) ? name : null);
   const first = useFirstSecret();
-  const secretWhy = useSecretBlock(vaultId);
   if (!f)
     return (
       <Flyover title={`Folder: ${name}`} onClose={onClose}>
@@ -205,14 +204,13 @@ export function FolderSettingsEditor({
             dest={{ label: `each host in ${name}`, address: "its own address" }}
             onChange={(jump) => set({ jump })}
           >
-            <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} secretWhy={secretWhy} />
+            <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
           </RouteSection>
           <EnvSection
             ed={env}
             owner={{ type: "Folder", value: { vault_id: vaultId, path: folder } }}
             inherited={mergedEnv(chain)}
             where="folder"
-            secretWhy={secretWhy}
           />
           <SecCard title="Terminal">
             <InheritRow

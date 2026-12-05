@@ -15,10 +15,7 @@ const v = (state: SyncStateDto, over: Partial<VaultSummaryDto> = {}): VaultSumma
   attention: null,
   joining: null,
   ready_to_send: 2,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
   ...over,
 });
 
@@ -32,4 +29,8 @@ it("a_vault_out_of_view_keeps_its_loud_state_over_ready_to_send", () => {
   expect(stateWords(v({ type: "UpToDate" }, { helper_sign_in: true }))).toBe("Sign in to sync");
   // A loud state wins over "Sign in to sync" too (owner R2 F7).
   expect(stateWords(v({ type: "Conflicts", paths: ["a"] }, { helper_sign_in: true }))).toBe("Conflicts");
+});
+
+it("refused_changes_win_over_ready_to_send", () => {
+  expect(stateWords(v({ type: "ChangesRefused", refused: 1 }))).toBe("Changes refused");
 });

@@ -89,6 +89,11 @@ pub enum SyncStateDto {
     WaitingForReview {
         unverified: u32,
     },
+    /// A team vault refused incoming changes and nothing past them applies yet (see core's
+    /// `SyncState::ChangesRefused`).
+    ChangesRefused {
+        refused: u32,
+    },
     Conflicts {
         paths: Vec<String>,
     },
@@ -129,6 +134,9 @@ impl From<&SyncState> for SyncStateDto {
             },
             SyncState::WaitingForReview { unverified } => Self::WaitingForReview {
                 unverified: n(*unverified),
+            },
+            SyncState::ChangesRefused { refused } => Self::ChangesRefused {
+                refused: n(*refused),
             },
             SyncState::Conflicts { paths } => Self::Conflicts {
                 paths: paths.clone(),
@@ -178,15 +186,10 @@ pub struct VaultSummaryDto {
     pub read_only_reason: Option<ReadOnlyReason>,
     /// This device's changes waiting in Ready to send (owner R2): never pushed until sent.
     pub ready_to_send: u32,
-    /// "Only admins can add, change or remove keys and passwords" is on (at the trusted head or
-    /// here).
-    pub admin_only_secrets: bool,
-    /// Folders whose own settings hold a sealed value: under the admin-only rule a member can't
-    /// delete them.
-    pub secret_folders: Vec<Vec<String>>,
-    /// The rule is on in its v1 form (R2's add-only meaning): admins are offered the update to
-    /// the strict form.
-    pub admin_only_outdated: bool,
+    /// Changes this team vault refused and the Sync center says (until Dismiss).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub refused: Option<super::refused::RefusedDto>,
     /// Syncs over https through the system git credential helper, which background rounds can't
     /// use: "Sign in to sync" until a token is added.
     pub helper_sign_in: bool,
@@ -196,6 +199,8 @@ pub struct VaultSummaryDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "type")]
 pub enum ReadOnlyReason {
+    /// Made by a test build with folder access (`FOLDER_ACCESS_VAULT`): never converted.
+    FolderAccess { message: String },
     /// This device was recovered: its new key isn't in the vault until an admin re-adds it.
     Recovered { message: String },
     /// Written by a newer version of Hopkeel.
@@ -580,6 +585,10 @@ fn summary(
         let me = u.keys.person();
         if v.newer_format() {
             ReadOnlyReason::NewerFormat
+        } else if v.folder_access() {
+            ReadOnlyReason::FolderAccess {
+                message: hopkeel_core::vault::FOLDER_ACCESS_VAULT.into(),
+            }
         } else if !personal
             && v.policy().member(me).is_some()
             && v.policy().device_by_key(&u.keys.public_key()).is_none()
@@ -595,14 +604,7 @@ fn summary(
     VaultSummaryDto {
         // Filled in by `list_vaults`, outside the state lock (`outbox::Counts`).
         ready_to_send: 0,
-        admin_only_secrets: !personal && v.policy().admin_only_secrets,
-        admin_only_outdated: !personal
-            && v.policy().admin_only_secrets
-            && !v.policy().admin_only_strict,
-        secret_folders: v
-            .folders_holding_secrets()
-            .map(|f| f.segments().to_vec())
-            .collect(),
+        refused: None,
         helper_sign_in: entry.is_some_and(|e| e.auth == Auth::CredentialHelper),
         replace_remote: personal && replace_pending(v),
         read_only_reason,
@@ -721,7 +723,11 @@ impl AppState {
             }
             let opened = TrustState::load(&self.paths.trust, e.id)
                 .map_err(AppError::from)
-                .and_then(|trust| {
+                .and_then(|mut trust| {
+                    // A team vault reviews nothing (owner, 2026-11-23): an earlier build's
+                    // acceptances never count here.
+                    trust.accepted.clear();
+                    trust.no_review = true;
                     let signer: Arc<dyn Signer + Send + Sync> = keys.clone();
                     let (mut vault, _) =
                         Vault::open_clone(&e.path, Some(signer), trust.trusted_head.as_ref())?;
@@ -761,6 +767,9 @@ impl AppState {
                     let mut d = summary(u, o, &reg, &self.paths.conflicts, &self.paths.keys);
                     d.ignored =
                         super::changes::ignored_waiting(&self.paths.trust, o).min(d.unverified);
+                    if o.vault.is_team() {
+                        d.refused = super::refused::shown(&self.paths.trust, o.vault.id());
+                    }
                     // Read afresh: unreadable prefs fail safe (ask on), as the engine does.
                     d.ask_before_sending =
                         o.vault.is_team() && prefs.get(o.vault.id()).ask_before_sending;
@@ -984,7 +993,10 @@ impl AppState {
             .store
             .get_ref(engine::INCOMING)?
             .ok_or_else(|| AppError::not_found("nothing fetched"))?;
-        let a = hopkeel_core::verify::advance(&*s.store, &mut trust.clone(), &tip)?;
+        // An invite is to a team vault: it reviews nothing (N3).
+        let mut t = trust.clone();
+        t.no_review = true;
+        let a = hopkeel_core::verify::advance(&*s.store, &mut t, &tip)?;
         if a.rewritten || a.new_head.is_none() {
             return Err(AppError::new(
                 "Forbidden",
@@ -1050,7 +1062,7 @@ impl AppState {
                 t.admins = first_use.admins.iter().map(|a| a.2.clone()).collect();
                 t
             });
-            let out = engine::checkout_trusted(&mut *store, &mut trust)?;
+            let out = engine::checkout_trusted(&mut *store, &mut trust, true)?;
             // Closed before the directory moves (an open repository cannot be renamed on Windows).
             drop(store);
             if out.state == SyncState::HistoryRewritten {
@@ -1538,7 +1550,6 @@ impl AppState {
 
     /// A removed team vault's clone, conflicts and trust file.
     fn delete_files(&self, id: EntityId, path: &Path) {
-        self.badges.forget(id);
         remove_under(&self.paths.teams, path);
         remove_under(&self.paths.conflicts, &self.conflicts_dir(id));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
@@ -1976,7 +1987,7 @@ impl AppState {
         {
             // Unreachable before the engine runs: offline first, the last fetch is applied as this
             // device now trusts it (an accept takes effect at once); edits stay queued.
-            Err(err) if offline(&err) && op != Op::PushMine => None,
+            Err(err) if offline(&err) && !matches!(op, Op::PushMine | Op::RemoveRefused) => None,
             Err(err) if offline(&err) => {
                 return blocking(self, move |s| {
                     s.with(|u| {
@@ -2078,7 +2089,7 @@ impl AppState {
             Ok(out)
                 if matches!(out.state, SyncState::Offline { .. })
                     && !out.fetched
-                    && op != Op::PushMine =>
+                    && !matches!(op, Op::PushMine | Op::RemoveRefused) =>
             {
                 self.offline_round(id, self.conflicts_dir(id)).await?
             }
@@ -2202,6 +2213,19 @@ impl AppState {
                 emitter.recovery_changed(&RecoveryChangedEvent::new(id, &r));
             }
         }
+        // A team vault's refusals are kept to be said (Sync center, a notice), not reviewed.
+        // Each round that reached the server replaces the list (one that verifies later leaves).
+        let refused_new = if out.fetched {
+            super::refused::record(
+                &self.paths.trust,
+                id,
+                crate::sync_service::now_secs(),
+                &out.refused,
+                out.refused_removed,
+            )
+        } else {
+            0
+        };
         // A remote that holds no history in common with this vault (an old device pushed the
         // history a recovery replaced) is named as such, not as a rewrite.
         let unrelated = out.state == SyncState::HistoryRewritten
@@ -2229,7 +2253,7 @@ impl AppState {
             recovered: out.recovered,
             kept_aside: out.kept_aside,
             unrelated,
-            revoke_list_errors: out.revoke_list_errors.clone(),
+            refused_new,
         })
     }
 }
@@ -2264,7 +2288,14 @@ fn engine_round<P: SyncProvider + ?Sized>(
         .ask_before_sending;
     o.vault.set_hold_all(ask);
     let trust = o.trust.as_mut().ok_or_else(no_remote)?;
-    let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts);
+    let out = if op == Op::RemoveRefused {
+        let tip = guard(&s.remove_refused)
+            .remove(&o.vault.id())
+            .ok_or_else(|| AppError::new("Conflict", "look at the refused changes again"))?;
+        engine::remove_refused(&mut o.vault, remote, trust, keys, conflicts, &tip)
+    } else {
+        engine::sync(&mut o.vault, remote, trust, keys, conflicts)
+    };
     // Saved even when the round failed after moving the trusted head.
     o.keep_trust(&s.paths.trust)?;
     let out = out?;
@@ -2459,8 +2490,8 @@ pub(crate) struct Round {
     pub kept_aside: bool,
     /// The remote's history shares nothing with this vault's (see `UNRELATED`).
     pub unrelated: bool,
-    /// Why a member's device revoke still has no Credentials to rotate list (retried every round).
-    pub revoke_list_errors: Vec<String>,
+    /// Refusals this round kept that weren't kept before (a notice says so).
+    pub refused_new: u32,
 }
 
 /// Why a vault refuses a remote whose history shares nothing with its own.
@@ -2477,7 +2508,7 @@ impl Round {
             recovered: false,
             kept_aside: false,
             unrelated: false,
-            revoke_list_errors: vec![],
+            refused_new: 0,
         }
     }
 }
@@ -2694,6 +2725,71 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// A team vault a test build gave folder access opens read-only, with the reason the
+    /// webview shows (owner, 2026-11-23): never converted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn old_role_vault_opens_read_only_with_the_reason() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let v = s
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let row = |s: &AppState| {
+            s.list_vaults()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == v.id)
+                .unwrap()
+        };
+        assert!(!row(&s).read_only);
+        let me = s.with(|u| Ok(u.keys.person())).unwrap();
+        std::fs::write(
+            s.paths.teams.join(&v.id).join(".hopkeel/access.toml"),
+            format!("[[grant]]\nperson = \"{me}\"\narea = \"prod/\"\nlevel = \"viewer\"\n"),
+        )
+        .unwrap();
+        s.lock().await.unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        let r = row(&s);
+        assert!(r.read_only);
+        assert_eq!(
+            r.read_only_reason,
+            Some(ReadOnlyReason::FolderAccess {
+                message: hopkeel_core::vault::FOLDER_ACCESS_VAULT.into()
+            })
+        );
+        assert!(
+            s.save_host(host(&v.id, "db")).is_err(),
+            "nothing is written"
+        );
+    }
+
+    /// Review M2: a team vault reviews nothing, so an earlier build's acceptances in its trust
+    /// file are cleared when it opens (and never count meanwhile).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_team_vault_clears_acceptances_when_it_opens() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let v = s
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&v.id).unwrap();
+        s.lock().await.unwrap();
+        let mut t = TrustState::load(&s.paths.trust, id).unwrap();
+        t.accepted.insert(ChangeId("a".repeat(40)));
+        t.save(&s.paths.trust).unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        let (accepted, no_review) = s
+            .with(|u| {
+                let t = u.vaults.get(id).unwrap().trust.clone().unwrap();
+                Ok((t.accepted.len(), t.no_review))
+            })
+            .unwrap();
+        assert_eq!((accepted, no_review), (0, true));
+    }
+
     #[tokio::test]
     async fn create_team_vault_requires_empty_remote() {
         let (_r, url) = bare();
@@ -2793,7 +2889,7 @@ pub(crate) mod tests {
             let mut c = engine::clone_remote(&*r, &copy2, Some(&keys2.public_key())).unwrap();
             let mut trust = TrustState::new(c.vault);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let _ = engine::checkout_trusted(&mut *c.store, &mut trust).unwrap();
+            let _ = engine::checkout_trusted(&mut *c.store, &mut trust, true).unwrap();
             trust
         })
         .await
@@ -3285,7 +3381,7 @@ pub(crate) mod tests {
             let mut c = engine::clone_remote(&*r, &root2, Some(&keys2.public_key())).unwrap();
             let mut trust = TrustState::new(c.vault);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let _ = engine::checkout_trusted(&mut *c.store, &mut trust).unwrap();
+            let _ = engine::checkout_trusted(&mut *c.store, &mut trust, true).unwrap();
             drop(c);
             let signer: Arc<dyn Signer + Send + Sync> = keys2.clone();
             let (mut v, _) =
@@ -3436,7 +3532,7 @@ pub(crate) mod tests {
             let mut store = c.store;
             let mut trust = TrustState::new(pid);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let out = engine::checkout_trusted(&mut *store, &mut trust).unwrap();
+            let out = engine::checkout_trusted(&mut *store, &mut trust, false).unwrap();
             (store.head().unwrap().unwrap().0, out.unverified.len())
         })
         .await
@@ -4224,7 +4320,8 @@ pub(crate) mod tests {
             conflicts: vec![],
             pushed: 0,
             fetched: true,
-            revoke_list_errors: vec![],
+            refused: vec![],
+            refused_removed: false,
         };
         assert_eq!(
             setup_state(&out, false).unwrap_err().kind,

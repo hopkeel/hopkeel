@@ -18,6 +18,7 @@ pub mod moves;
 pub mod nearby;
 pub mod outbox;
 pub mod prompt;
+pub mod refused;
 pub mod rotation;
 pub mod run;
 pub mod run_on_connect;

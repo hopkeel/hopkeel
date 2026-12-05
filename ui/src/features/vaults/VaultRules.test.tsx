@@ -9,7 +9,6 @@ vi.mock("../../bindings", () => ({
   commands: {
     vaultSettings: vi.fn(),
     setSendReview: vi.fn(async () => null),
-    setAdminOnlySecrets: vi.fn(async () => null),
     listHosts: vi.fn(async () => []),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
@@ -51,10 +50,7 @@ const vault = (over: Partial<VaultSummaryDto> = {}) =>
     attention: null,
     joining: null,
     ready_to_send: 0,
-    admin_only_secrets: false,
     helper_sign_in: false,
-    secret_folders: [],
-    admin_only_outdated: false,
     ...over,
   }) satisfies VaultSummaryDto;
 
@@ -78,29 +74,10 @@ it("colour_and_sending_rules_admin_view", async () => {
   ).toBeInTheDocument();
   await userEvent.click(ask);
   expect(commands.setSendReview).toHaveBeenCalledWith("t1", true);
-  const admin = screen.getByRole("switch", { name: "Only admins can add, change or remove keys and passwords" });
-  expect(admin).toBeEnabled();
-  await userEvent.click(admin);
-  expect(commands.setAdminOnlySecrets).toHaveBeenCalledWith("t1", true);
-});
-
-it("admin_sees_an_update_for_a_v1_rule_and_one_click_writes_the_strict_form", async () => {
-  vi.mocked(commands.vaultSettings).mockResolvedValue(settings());
-  render(<VaultSettings vault={vault({ admin_only_secrets: true, admin_only_outdated: true })} />);
-  const up = await screen.findByRole("button", {
-    name: "Update this rule to cover changing and removing credentials too",
-  });
-  await userEvent.click(up);
-  expect(commands.setAdminOnlySecrets).toHaveBeenCalledWith("t1", true);
-});
-
-it("member_sees_the_admin_rule_greyed_with_the_reason", async () => {
-  vi.mocked(commands.vaultSettings).mockResolvedValue(settings({ can_rename: false }));
-  render(<VaultSettings vault={vault({ role: "member", admin_only_secrets: true })} />);
-  const admin = await screen.findByRole("switch", { name: "Only admins can add, change or remove keys and passwords" });
-  expect(admin).toBeDisabled();
-  expect(admin).toHaveAttribute("aria-checked", "true");
-  expect(screen.getByText("Only admins can change this.")).toBeInTheDocument();
+  // Minimal team vaults (board M3SimpleTeam 5): no admin-only switch; who sees what, in plain words.
+  expect(screen.queryByRole("switch", { name: /Only admins/ })).toBeNull();
+  expect(screen.getAllByRole("switch")).toHaveLength(2);
+  expect(screen.getByText(/Every member can see and change everything in this vault\./)).toBeInTheDocument();
 });
 
 it("credential_helper_sync_says_background_sync_cant_use_it", async () => {

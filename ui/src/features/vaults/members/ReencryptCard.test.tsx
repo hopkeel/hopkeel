@@ -24,6 +24,7 @@ import { commands } from "../../../bindings";
 import { useHosts } from "../../../state/hosts";
 import { useUi } from "../../../state/ui";
 import { useNotices } from "../../notify/store";
+import { useVaultTab } from "../store";
 import { ReencryptCard } from "./ReencryptCard";
 import { onReencrypt, useReencrypt } from "./reencrypt";
 
@@ -82,6 +83,9 @@ it("reencrypt_card_progress_done_failed", async () => {
   expect(card).toHaveTextContent("remote ahead old-laptop stays on the member list until this succeeds.");
   await user.click(within(card).getByRole("button", { name: "Retry" }));
   expect(commands.syncNow).toHaveBeenCalledWith("t1");
+  // The log is Activity (review M3): a team vault has no Changes section.
+  await user.click(within(card).getByRole("button", { name: "Show log" }));
+  expect(useVaultTab.getState().tab).toMatchObject({ id: "t1", section: "activity" });
   const [failed] = useNotices.getState().items;
   expect(failed).toMatchObject({ kind: "action", title: "Re-encryption not sent in the vault" });
   expect(failed?.actions.map((a) => a.label)).toEqual(["Retry"]);

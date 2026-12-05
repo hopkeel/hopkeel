@@ -26,6 +26,7 @@ export const stateWords = (v: VaultSummaryDto) =>
 const LOUD: ReadonlySet<VaultSummaryDto["state"]["type"]> = new Set([
   "Conflicts",
   "WaitingForReview",
+  "ChangesRefused",
   "LocalChangesRefused",
   "HistoryRewritten",
   "PushFailed",

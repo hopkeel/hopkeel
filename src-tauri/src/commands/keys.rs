@@ -504,8 +504,6 @@ impl AppState {
         let (old_line, hosts) = self.with(|u| {
             let (vid, k) = key(u, old)?;
             let v = u.vaults.vault(vid)?;
-            // Before any server is touched: a rotation ends in a new sealed key (review M5).
-            v.check_secrets_writable()?;
             // The list item, found by where it sits (a passphrase change gives the key text a new
             // id), and its mark target, known before any server is touched (review round 1, I3).
             let item = match removal {
@@ -1942,7 +1940,7 @@ mod tests {
         let tid = parse_id(&t.id).unwrap();
         let (dm, marco) = app().await;
         let mb = marco.with(|u| my_bundle(u)).unwrap();
-        a.add_person_bundle(emitter(), tid, &mb, Role::Member, &[])
+        a.add_person_bundle(emitter(), tid, &mb, Role::Member)
             .unwrap();
         let k = a
             .generate_key("deploy".into(), None, None, t.id.clone())

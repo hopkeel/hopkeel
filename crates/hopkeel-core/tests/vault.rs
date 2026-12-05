@@ -1768,12 +1768,10 @@ fn delete_hosts_ignores_duplicates_and_makes_one_commit() {
 
 mod signed {
     use super::*;
-    use hopkeel_core::change::{embed, FileHash, Manifest};
     use hopkeel_core::change::{extract, Kind, Signed, Signer};
     use hopkeel_core::crypto::KeyStore;
-    use hopkeel_core::policy::{creator_of, readers_of, Device, Grant, Level, Member, Role};
+    use hopkeel_core::policy::{readers_of, Member, Role};
     use hopkeel_core::store::ChangeId;
-    use hopkeel_core::store::{GitStore, VaultStore};
     use secrecy::SecretString;
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
@@ -2215,23 +2213,18 @@ mod signed {
             .unwrap()
             .unwrap();
         fs::write(d.path().join(".hopkeel/members/broken.toml"), "id = [").unwrap();
-        fs::write(d.path().join(".hopkeel/access.toml"), "nonsense = 1\n").unwrap();
         let v = Vault::open(d.path(), signer(&ks)).unwrap();
         let bad: BTreeSet<_> = v.load_errors().iter().map(|e| e.path.clone()).collect();
         assert_eq!(
             bad,
-            BTreeSet::from([
-                PathBuf::from(".hopkeel/members/broken.toml"),
-                PathBuf::from(".hopkeel/access.toml")
-            ])
+            BTreeSet::from([PathBuf::from(".hopkeel/members/broken.toml")])
         );
         assert!(v.policy().member(ks.person()).is_some());
-        assert!(v.policy().grants.is_empty());
         assert_eq!(v.hosts().count(), 1);
     }
 
     #[test]
-    fn put_members_and_access_are_typed_commits() {
+    fn put_members_is_a_typed_commit() {
         let (d, _kd, ks, mut v, _h) = m2_vault_reopened();
         v.anchor_if_needed(&ks.recovery_recipient())
             .unwrap()
@@ -2243,259 +2236,22 @@ mod signed {
         bob.role = Role::Member;
         bob.devices.clear();
         v.put_members(&bob).unwrap();
-        let grants = vec![Grant {
-            person: bob.id,
-            area: "prod/".into(),
-            level: Level::Editor,
-        }];
-        v.put_access(&grants).unwrap();
-        assert_eq!(v.policy().level(bob.id, "prod/databases/"), Level::Editor);
         let s = v.store().unwrap();
         let head = s.head().unwrap().unwrap();
-        assert!(s
-            .message(&head)
-            .unwrap()
-            .starts_with("access: update grants"));
+        assert!(s.message(&head).unwrap().starts_with("member: add bob"));
         let back = Vault::open(d.path(), None).unwrap();
         assert_eq!(back.policy(), v.policy());
         assert_eq!(back.policy().member(bob.id), Some(&bob));
-        assert_eq!(back.policy().grants, grants);
+        // Every member reads every secret: the readers are every device and recovery key.
+        assert_eq!(
+            readers_of(v.policy()).len(),
+            readers_of(back.policy()).len()
+        );
         let bad = Member {
             slug: "../x".into(),
             ..bob
         };
         assert!(v.put_members(&bad).is_err());
-    }
-
-    #[test]
-    fn creator_of_names_who_added_a_secret() {
-        let (_d, _kd, ks, mut v, _h) = m2_vault_reopened();
-        v.anchor_if_needed(&ks.recovery_recipient())
-            .unwrap()
-            .unwrap();
-        let (id, _) = v
-            .put_secret(SecretString::from("x"), &[ks.device_recipient()])
-            .unwrap();
-        let path = format!("secrets/{id}.age");
-        let s = v.store().unwrap();
-        let head = s.head().unwrap().unwrap();
-        let creator = creator_of(v.policy(), s, &head, &path).unwrap();
-        assert_eq!(creator, Some(ks.person()));
-        // Nothing references it: the creator (also the only admin) gets it, device and recovery.
-        let got: BTreeSet<String> = readers_of(v.policy(), id, &v, creator)
-            .unwrap()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let want = BTreeSet::from([
-            ks.device_recipient().to_string(),
-            ks.recovery_recipient().to_string(),
-        ]);
-        assert_eq!(got, want);
-        // At the same change through the store's tree, too.
-        assert_eq!(
-            readers_of(v.policy(), id, &(s, &head), None).unwrap().len(),
-            2
-        );
-        // A path no change added has no creator.
-        assert_eq!(
-            creator_of(v.policy(), s, &head, "secrets/none.age").unwrap(),
-            None
-        );
-
-        // An unsigned merge whose first parent lacks the secret (a pull) is not its creator.
-        let repo = git2::Repository::open(_d.path()).unwrap();
-        let added = repo
-            .find_commit(git2::Oid::from_str(&head.0).unwrap())
-            .unwrap();
-        let before = added.parent(0).unwrap();
-        let sig = git2::Signature::now("t", "t@t").unwrap();
-        let merge = repo
-            .commit(
-                None,
-                &sig,
-                &sig,
-                "merge",
-                &added.tree().unwrap(),
-                &[&before, &added],
-            )
-            .unwrap();
-        let merge = ChangeId(merge.to_string());
-        assert_eq!(
-            creator_of(v.policy(), s, &merge, &path).unwrap(),
-            Some(ks.person())
-        );
-    }
-
-    /// Commit `path` as it is on disk, with a manifest signed by `who`; `tamper` edits the
-    /// manifest before it is signed.
-    fn signed_commit(
-        store: &mut GitStore,
-        root: &Path,
-        vault: EntityId,
-        who: &KeyStore,
-        path: &str,
-        tamper: fn(&mut Manifest),
-    ) -> ChangeId {
-        let parents = store.head().unwrap().into_iter().map(|c| c.0).collect();
-        let sha = fs::read(root.join(path)).ok().map(|b| hex(&b));
-        let msg = signed_message(vault, who, parents, path, sha, tamper);
-        store.commit(&[PathBuf::from(path)], &msg, None).unwrap()
-    }
-
-    /// A commit message whose manifest, signed by `who`, lists `path` with `sha256`.
-    fn signed_message(
-        vault: EntityId,
-        who: &KeyStore,
-        parents: Vec<String>,
-        path: &str,
-        sha256: Option<String>,
-        tamper: fn(&mut Manifest),
-    ) -> String {
-        let mut m = Manifest {
-            format: 1,
-            kind: Kind::Change,
-            vault,
-            person: who.person(),
-            device: who.device_id(),
-            time: 1,
-            summary: "s".into(),
-            parents,
-            files: vec![FileHash {
-                path: path.into(),
-                sha256,
-            }],
-            endorses: None,
-        };
-        tamper(&mut m);
-        embed("s", &Signed::sign(m, who).unwrap())
-    }
-
-    #[test]
-    fn creator_is_the_one_earliest_adder_signed_and_bound() {
-        let d = TempDir::new().unwrap();
-        let (_k1, alice) = keys();
-        let (_k2, mallory) = keys();
-        let mut v = Vault::create(d.path(), "team", signer(&alice)).unwrap();
-        v.anchor_if_needed(&alice.recovery_recipient())
-            .unwrap()
-            .unwrap();
-        v.put_members(&Member {
-            id: mallory.person(),
-            slug: "mallory".into(),
-            name: "Mallory".into(),
-            role: Role::Member,
-            recovery: mallory.recovery_recipient().to_string(),
-            devices: vec![Device {
-                id: mallory.device_id(),
-                name: "m".into(),
-                age: mallory.device_recipient().to_string(),
-                ssh: mallory.signing_public_key().to_openssh().unwrap(),
-                added: 1,
-                added_by: None,
-            }],
-        })
-        .unwrap();
-        let (id, _) = v
-            .put_secret(SecretString::from("x"), &[alice.device_recipient()])
-            .unwrap();
-        let (policy, vid) = (v.policy().clone(), v.id());
-        let alices = v.store().unwrap().head().unwrap().unwrap();
-        let alices_message = v.store().unwrap().message(&alices).unwrap();
-        drop(v);
-        let mut store = GitStore::open(d.path()).unwrap();
-
-        // Mallory deletes Alice's unreferenced secret and re-adds the same ciphertext.
-        let path = format!("secrets/{id}.age");
-        let bytes = fs::read(d.path().join(&path)).unwrap();
-        fs::remove_file(d.path().join(&path)).unwrap();
-        signed_commit(&mut store, d.path(), vid, &mallory, &path, |_| {});
-        fs::write(d.path().join(&path), &bytes).unwrap();
-        let head = signed_commit(&mut store, d.path(), vid, &mallory, &path, |_| {});
-        assert_eq!(
-            creator_of(&policy, &store, &head, &path).unwrap(),
-            Some(alice.person())
-        );
-
-        // Manifests not bound to their commit are not attributed: wrong parents, wrong hash,
-        // or Alice's manifest copied onto another commit.
-        let tampers: [fn(&mut Manifest); 2] = [
-            |m| m.parents.clear(),
-            |m| m.files[0].sha256 = Some("00".repeat(32)),
-        ];
-        for tamper in tampers {
-            let p = format!("secrets/{}.age", EntityId::new());
-            fs::write(d.path().join(&p), b"y").unwrap();
-            let head = signed_commit(&mut store, d.path(), vid, &alice, &p, tamper);
-            assert_eq!(creator_of(&policy, &store, &head, &p).unwrap(), None);
-        }
-        let p = format!("secrets/{}.age", EntityId::new());
-        fs::write(d.path().join(&p), b"z").unwrap();
-        let head = store
-            .commit(&[PathBuf::from(&p)], &alices_message, None)
-            .unwrap();
-        assert_eq!(creator_of(&policy, &store, &head, &p).unwrap(), None);
-
-        // A manifest that does not parse is an error, not silence.
-        let p = format!("secrets/{}.age", EntityId::new());
-        fs::write(d.path().join(&p), b"w").unwrap();
-        let head = store
-            .commit(
-                &[PathBuf::from(&p)],
-                "x\n\n-----BEGIN HOPKEEL CHANGE-----\nnot toml [\n-----END HOPKEEL CHANGE-----\n",
-                None,
-            )
-            .unwrap();
-        assert!(creator_of(&policy, &store, &head, &p).is_err());
-
-        // A fork: Alice and Mallory each add the same file on a branch of their own, both
-        // signed and bound. Neither is earlier than the other: unknown, whatever the order.
-        let repo = git2::Repository::open(d.path()).unwrap();
-        let base = store.head().unwrap().unwrap();
-        let f = format!("secrets/{}.age", EntityId::new());
-        fs::write(d.path().join(&f), b"f").unwrap();
-        let x = signed_commit(&mut store, d.path(), vid, &alice, &f, |_| {});
-        let xc = repo
-            .find_commit(git2::Oid::from_str(&x.0).unwrap())
-            .unwrap();
-        let basec = repo
-            .find_commit(git2::Oid::from_str(&base.0).unwrap())
-            .unwrap();
-        let sig = git2::Signature::now("t", "t@t").unwrap();
-        let msg = signed_message(
-            vid,
-            &mallory,
-            vec![base.0.clone()],
-            &f,
-            Some(hex(b"f")),
-            |_| {},
-        );
-        let y = repo
-            .commit(None, &sig, &sig, &msg, &xc.tree().unwrap(), &[&basec])
-            .unwrap();
-        let yc = repo.find_commit(y).unwrap();
-        for parents in [[&xc, &yc], [&yc, &xc]] {
-            let m = repo
-                .commit(None, &sig, &sig, "merge", &xc.tree().unwrap(), &parents)
-                .unwrap();
-            let m = ChangeId(m.to_string());
-            assert_eq!(creator_of(&policy, &store, &m, &f).unwrap(), None);
-        }
-
-        // An unsigned first add, then a signed re-add: the earliest adder is unsigned, so
-        // unknown (admins only), not the re-adder.
-        let g = format!("secrets/{}.age", EntityId::new());
-        fs::write(d.path().join(&g), b"g").unwrap();
-        store
-            .commit(&[PathBuf::from(&g)], "plain add", None)
-            .unwrap();
-        fs::remove_file(d.path().join(&g)).unwrap();
-        store
-            .commit(&[PathBuf::from(&g)], "plain delete", None)
-            .unwrap();
-        fs::write(d.path().join(&g), b"g").unwrap();
-        let head = signed_commit(&mut store, d.path(), vid, &alice, &g, |_| {});
-        assert_eq!(creator_of(&policy, &store, &head, &g).unwrap(), None);
     }
 }
 

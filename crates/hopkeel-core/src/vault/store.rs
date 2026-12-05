@@ -12,8 +12,7 @@ use super::paths::*;
 use crate::change::{embed, extract, FileHash, Kind, Manifest, Signed, Signer};
 use crate::model::*;
 use crate::policy::{
-    Device, Grant, Member, Policy, Role, Tree, ACCESS_FILE, ADMIN_ONLY_SECRETS, MEMBERS_DIR,
-    META_FILE, RULES_FILE,
+    Device, Member, Policy, Role, Tree, ACCESS_FILE, MEMBERS_DIR, META_FILE, RULES_FILE,
 };
 use crate::store::{self as history, ChangeId, VaultStore};
 use crate::{CoreError, Result};
@@ -24,14 +23,12 @@ pub use copy::{
     Selection,
 };
 mod members;
-pub use members::{access_area, DeviceChange, DeviceReplacement};
-mod probe;
-pub use probe::Probe;
+pub use members::{DeviceChange, DeviceReplacement};
 mod recovery;
 mod reseal;
 mod rotation;
 pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVERY};
-pub use rotation::{RevokeLists, RotationItemView, RotationPlan, RotationView};
+pub use rotation::{RotationItemView, RotationPlan, RotationView};
 
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
@@ -54,6 +51,11 @@ struct Meta {
 
 /// Where the personal vault lists this person's team vaults (M3-R13).
 pub const TEAM_LIST_FILE: &str = ".hopkeel/vaults.toml";
+
+/// Why a team vault with folder access ([`Vault::folder_access`]) is read-only (owner board
+/// `M3SimpleTeam`, 2026-11-23).
+pub const FOLDER_ACCESS_VAULT: &str =
+    "This vault was made with a test build of Hopkeel that had folder access. Create it again.";
 
 /// One team vault as the personal vault lists it, so this person's other devices can find it
 /// (M3-R13). Never a token, a secret or a local path; a CA certificate is public.
@@ -353,9 +355,6 @@ pub struct Vault {
     hold_all: bool,
     /// Each rotation list's removal change, once found (`rotation::removal_change`).
     removals: std::sync::Mutex<HashMap<EntityId, ChangeId>>,
-    /// Member device revokes found in history still to settle, and how far it was scanned
-    /// (`rotation::list_pending_revokes`).
-    revokes: std::sync::Mutex<rotation::RevokeScan>,
     /// This device's trusted head as last known (open, then each sync round): bounds what the
     /// security actions count as waiting, exactly as Ready to send does.
     trusted_head: Option<ChangeId>,
@@ -521,7 +520,6 @@ impl Vault {
             kept_aside: false,
             hold_all: false,
             removals: std::sync::Mutex::default(),
-            revokes: std::sync::Mutex::default(),
             trusted_head: None,
             #[cfg(test)]
             crash_after_reset: false,
@@ -584,6 +582,9 @@ impl Vault {
         };
         v.trusted = at_head;
         v.trusted_head = trusted_head.cloned();
+        if v.folder_access() {
+            v.guard.read_only = true;
+        }
         if member {
             return Ok((v, None));
         }
@@ -764,13 +765,6 @@ impl Vault {
             base: (repo as &dyn VaultStore, &head),
             files,
         };
-        let creator = |id: EntityId| -> Result<Option<EntityId>> {
-            Ok(
-                crate::policy::creator_of(&policy, repo, &head, &format!("secrets/{id}.age"))
-                    .ok()
-                    .flatten(),
-            )
-        };
         let history = std::cell::OnceCell::new();
         let retired = |age: &str| -> Result<bool> {
             if history.get().is_none() {
@@ -779,9 +773,8 @@ impl Vault {
             Ok(history.get().is_some_and(|h| h.contains(age)))
         };
         for path in changed {
-            if !crate::policy::may_write(
-                &policy, member, device, path, &before, &after, &creator, &retired,
-            )? {
+            if !crate::policy::may_write(&policy, member, device, path, &before, &after, &retired)?
+            {
                 return Ok(Some(path.clone()));
             }
         }
@@ -796,15 +789,24 @@ impl Vault {
 
     /// Follow the new trusted head before it is applied: `newer` (its `vault.toml` has a newer
     /// major format) makes any vault read-only; a team vault is also writable only while `policy`
-    /// (the head's) lists `signer`'s device. A personal vault's membership is never consulted.
+    /// (the head's) lists `signer`'s device and has no folder access
+    /// ([`Vault::folder_access`]). A personal vault's membership is never consulted.
     pub(crate) fn follow_head(&mut self, policy: &Policy, signer: &dyn Signer, newer: bool) {
         let newer = newer || self.newer_format();
         self.trusted = Some(policy.clone());
         if self.team {
-            self.guard.read_only = newer || !is_member(policy, signer);
+            self.guard.read_only = newer || policy.folder_access || !is_member(policy, signer);
         } else if newer {
             self.guard.read_only = true;
         }
+    }
+
+    /// A team vault made by a test build with folder access (per-folder roles, readers or the
+    /// admin-only rule), at the trusted head or in the working tree: it opens read-only, with
+    /// [`FOLDER_ACCESS_VAULT`] as the reason. Never converted. Personal vaults: false.
+    pub fn folder_access(&self) -> bool {
+        self.team
+            && (self.policy.folder_access || self.trusted.as_ref().is_some_and(|t| t.folder_access))
     }
 
     /// Written by a newer major format than this build supports (always read-only).
@@ -812,7 +814,7 @@ impl Vault {
         newer_major(&self.meta.format_version)
     }
 
-    /// Members and grants as of the working tree; files that did not load are in `load_errors`.
+    /// Members as of the working tree; files that did not load are in `load_errors`.
     pub fn policy(&self) -> &Policy {
         &self.policy
     }
@@ -906,48 +908,6 @@ impl Vault {
         self.commit("member", verb, vec![rel], Some(m.slug.clone()))
     }
 
-    /// Replace `.hopkeel/access.toml` with `grants` and commit it.
-    pub fn put_access(&mut self, grants: &[Grant]) -> Result<Vec<PathBuf>> {
-        self.guard.writable()?;
-        self.refuse_if_waiting()?;
-        let rel = PathBuf::from(ACCESS_FILE);
-        self.guard
-            .write(&rel, crate::policy::access_toml(grants)?)?;
-        self.refresh_policy();
-        self.commit("access", "update", vec![rel], Some("grants".into()))
-    }
-
-    /// Turn the team rule "Only admins can add, change or remove keys and passwords" on or off
-    /// (`.hopkeel/rules.toml`) and commit it. Admins only (`Forbidden`); peers refuse anyone else's write of it too.
-    pub fn put_admin_only_secrets(&mut self, on: bool) -> Result<Vec<PathBuf>> {
-        self.guard.writable()?;
-        if !self.team {
-            return Err(CoreError::InvalidInput(
-                "only a team vault has rules".into(),
-            ));
-        }
-        self.refuse_if_waiting()?;
-        let admin = match (&self.signer, self.trusted.as_ref()) {
-            (Some(s), Some(t)) => reseal::is_admin(t, &**s),
-            (Some(s), None) => reseal::is_admin(&self.policy, &**s),
-            (None, _) => false,
-        };
-        if !admin {
-            return Err(CoreError::Forbidden(
-                "Only admins can change this vault's rules.".into(),
-            ));
-        }
-        let rel = PathBuf::from(RULES_FILE);
-        self.guard.write(&rel, crate::policy::rules_toml(on)?)?;
-        self.refresh_policy();
-        self.commit(
-            "vault",
-            "rules",
-            vec![rel],
-            Some("keys and passwords".into()),
-        )
-    }
-
     /// Security changes (members, access, rules) never wait to be sent, so one made behind a
     /// waiting change would sit unsent while the UI says it is done: refused (`WaitingToSend`)
     /// while any change of this device waits (owner R2). Personal vaults never wait.
@@ -962,26 +922,6 @@ impl Vault {
             trusted: self.trusted_head.as_ref(),
         };
         crate::sync::outbox::refuse_if_waiting(repo, &**s, scope)
-    }
-
-    /// Refused (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) when this team vault's admin-only rule is on
-    /// (at the trusted head or in the working tree) and this device's person isn't an admin: a
-    /// sealed value may then be neither added, changed nor removed from here. Checked before
-    /// anything is written (a failed `batch` leaves its files in the working tree).
-    pub(super) fn may_change_secrets(&self) -> Result<()> {
-        let Some(s) = &self.signer else {
-            return Ok(());
-        };
-        if !self.team {
-            return Ok(());
-        }
-        let rule = self.policy.admin_only_secrets
-            || self.trusted.as_ref().is_some_and(|t| t.admin_only_secrets);
-        let admin = reseal::is_admin(self.trusted.as_ref().unwrap_or(&self.policy), &**s);
-        if rule && !admin {
-            return Err(CoreError::Forbidden(ADMIN_ONLY_SECRETS.into()));
-        }
-        Ok(())
     }
 
     /// Send-review (owner R2): with `on`, every change this device makes in this team vault waits
@@ -1007,9 +947,9 @@ impl Vault {
         self.sealing_policy().into_owned()
     }
 
-    /// Remove `person` from the vault: their members file and every grant of theirs, as one
-    /// change (re-sealing what they could read, §6.4). History keeps every version they could
-    /// read; see `policy::rotation_list`. The caller checks the role (Task 14).
+    /// Remove `person` from the vault: their members file, as one change (re-sealing what they
+    /// could read, §6.4). History keeps every version they could read; see
+    /// `policy::rotation_list`. The caller checks the role (Task 14).
     pub fn remove_member(&mut self, person: EntityId) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         self.refuse_if_waiting()?;
@@ -1018,22 +958,13 @@ impl Vault {
             .member(person)
             .map(|m| m.slug.clone())
             .ok_or_else(|| CoreError::NotFound(format!("member {person}")))?;
-        let grants: Vec<Grant> = self
-            .policy
-            .grants
-            .iter()
-            .filter(|g| g.person != person)
-            .cloned()
-            .collect();
         self.batch(
             |_| format!("member: remove {slug}"),
             |v| {
                 let rel = PathBuf::from(MEMBERS_DIR).join(format!("{slug}.toml"));
                 v.guard.remove(&rel)?;
                 v.refresh_policy();
-                let mut paths = v.commit("member", "remove", vec![rel], None)?;
-                paths.extend(v.put_access(&grants)?);
-                Ok(paths)
+                v.commit("member", "remove", vec![rel], None)
             },
         )
     }
@@ -1338,15 +1269,6 @@ impl Vault {
         self.folders.get(f)
     }
 
-    /// Folders whose own settings name a sealed value (one-time-code key, proxy password, sealed
-    /// variable).
-    pub fn folders_holding_secrets(&self) -> impl Iterator<Item = &FolderPath> {
-        self.folders
-            .iter()
-            .filter(|(_, s)| !s.secret_ids().is_empty())
-            .map(|(f, _)| f)
-    }
-
     /// Commit `paths` as `"<kind>: <verb> <subject>"`; the subject is the last path
     /// minus its kind directory and `.toml` (e.g. `prod/db-1`), or `detail` if given.
     fn commit(
@@ -1638,8 +1560,7 @@ impl Vault {
 
     /// Seal `value` into `secrets/<id>.age` to `recipients` (this device and its recovery key)
     /// plus its readers (`policy::readers_of`, this person as creator). The change that commits it
-    /// re-seals it to its final readers once whatever references it is written (§6.4). Refused
-    /// (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) for a member of a team vault whose admin-only rule is on.
+    /// re-seals it to its final readers once whatever references it is written (§6.4).
     pub fn put_secret(
         &mut self,
         value: SecretString,
@@ -1657,8 +1578,7 @@ impl Vault {
         recipients: &[age::x25519::Recipient],
     ) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
-        self.may_change_secrets()?;
-        let to = self.new_secret_keys(id, recipients)?;
+        let to = self.new_secret_keys(recipients)?;
         let keys: Vec<age::x25519::Recipient> = to.values().cloned().collect();
         let blob = crate::crypto::secrets::seal(
             &SecretSlice::from(value.expose_secret().as_bytes().to_vec()),
@@ -1674,7 +1594,6 @@ impl Vault {
     /// old ciphertext, which stays sealed.
     pub fn delete_secret(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
-        self.may_change_secrets()?;
         let rel = PathBuf::from(SECRETS_DIR).join(format!("{id}.age"));
         self.guard.remove(&rel)?;
         self.commit("secret", "delete", vec![rel], Some(id.to_string()))
@@ -1698,25 +1617,6 @@ impl Vault {
         let s = std::str::from_utf8(plain.expose_secret())
             .map_err(|_| CoreError::Crypto("secret is not valid UTF-8".into()))?;
         Ok(SecretString::from(s.to_owned()))
-    }
-
-    /// [`Vault::may_change_secrets`] for a write of an entity that named the sealed values `old`
-    /// (None: new) and will name `new`: anything dropped, re-pointed, moved to another role or
-    /// named twice changes a credential (review M1).
-    fn may_drop_secrets(&self, old: Option<SecretRoles>, new: SecretRoles) -> Result<()> {
-        let mut ids: Vec<EntityId> = new.iter().map(|(_, s)| *s).collect();
-        ids.sort();
-        ids.dedup();
-        if old.unwrap_or_default() != new || ids.len() != new.len() {
-            self.may_change_secrets()?;
-        }
-        Ok(())
-    }
-
-    /// Refused (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) when this device's person may not add, change
-    /// or remove a sealed value here: checked before work that would end in one (a key rotation).
-    pub fn check_secrets_writable(&self) -> Result<()> {
-        self.may_change_secrets()
     }
 
     /// Re-seal every `secrets/*.age` to `recipients` as one mutation and one commit.
@@ -1836,7 +1736,6 @@ impl Vault {
         check_identity_choice(h.identity, h.no_identity)?;
         check_proxy_choice(&h.proxy, h.no_proxy)?;
         none_wins(&mut h.startup_snippet, h.no_startup_snippet);
-        self.may_drop_secrets(self.host(h.id).map(Host::secret_roles), h.secret_roles())?;
         let old = self.hosts.path_of(h.id);
         let p = self.hosts.put(&self.guard, folder, h)?;
         self.committed("host", old, p)
@@ -2110,7 +2009,6 @@ impl Vault {
         Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(self.host(id).map(Host::secret_roles), vec![])?;
         let p = self.hosts.delete(&self.guard, id)?;
         self.commit("host", "delete", p, None)
     }
@@ -2287,10 +2185,6 @@ impl Vault {
         check_proxy_choice(&s.proxy, s.no_proxy)?;
         none_wins(&mut s.startup_snippet, s.no_startup_snippet);
         self.guard.writable()?;
-        self.may_drop_secrets(
-            self.folders.get(f).map(FolderSettings::secret_roles),
-            s.secret_roles(),
-        )?;
         let rel = folder_settings_file(f);
         if !self.folders.contains_key(f) && self.guard.occupied(&rel) {
             return Err(CoreError::Conflict(format!(
@@ -2306,27 +2200,20 @@ impl Vault {
         self.commit("folder", "update", vec![rel], Some(folder_label(f)))
     }
     pub fn put_identity(&mut self, e: Identity) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(
-            self.identity(e.id).map(Identity::secret_roles),
-            e.secret_roles(),
-        )?;
         let old = self.identities.path_of(e.id);
         let p = self.identities.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("identity", old, p)
     }
     pub fn delete_identity(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(self.identity(id).map(Identity::secret_roles), vec![])?;
         let p = self.identities.delete(&self.guard, id)?;
         self.commit("identity", "delete", p, None)
     }
     pub fn put_key(&mut self, e: SshKey) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(self.key(e.id).map(SshKey::secret_roles), e.secret_roles())?;
         let old = self.keys.path_of(e.id);
         let p = self.keys.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("key", old, p)
     }
     pub fn delete_key(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.may_drop_secrets(self.key(id).map(SshKey::secret_roles), vec![])?;
         let p = self.keys.delete(&self.guard, id)?;
         self.commit("key", "delete", p, None)
     }

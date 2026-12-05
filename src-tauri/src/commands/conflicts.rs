@@ -668,7 +668,7 @@ pub async fn resolve_conflict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::members::{my_bundle, AccessRuleDto, LevelDto};
+    use crate::commands::members::my_bundle;
     use crate::commands::vaults::tests::{bare, emitter, form, send};
     use hopkeel_core::change::Signer;
     use hopkeel_core::policy::Role;
@@ -716,7 +716,7 @@ mod tests {
         let mut cb = cara.with(|u| my_bundle(u)).unwrap();
         // Her person's name differs from her device's ("cara"), so naming by device is caught.
         cb.name = "Cara Jones".into();
-        a.add_person_bundle(emitter(), id, &cb, Role::Admin, &[] as &[AccessRuleDto])
+        a.add_person_bundle(emitter(), id, &cb, Role::Admin)
             .unwrap();
         let f: crate::commands::hosts::HostForm = serde_json::from_value(serde_json::json!({
             "vault_id": t.id, "label": "db", "hostname": "db.example.com", "folder": ["prod"],
@@ -1077,7 +1077,8 @@ mod tests {
     }
 
     /// The other side is named only when the team's verifier names it: Cara's signed change
-    /// names her (not Anna); an outside edit this device accepted names no one.
+    /// names her (not Anna). An outside edit no member signed never becomes "theirs": the team
+    /// vault refuses it, and no conflict is saved for it (review I2).
     #[tokio::test(flavor = "multi_thread")]
     async fn theirs_name_only_when_team_verified() {
         let w = world().await;
@@ -1095,37 +1096,22 @@ mod tests {
         let r = w.resolve("hostname", ChoiceDto::Mine, d.seen).await;
         assert!(r.field_errors.is_empty());
         sync(&w.cara, w.id).await;
-
-        // An outside edit (no member signed it), accepted here while a local edit waits.
+        // An outside edit of the same field while a local edit waits.
         let tmp = tempfile::tempdir().unwrap();
         let c = tmp.path().join("c");
         git(tmp.path(), &["clone", "-q", &w.url, c.to_str().unwrap()]);
         let f = c.join(DB);
         let t = std::fs::read_to_string(&f).unwrap();
         std::fs::write(&f, t.replace("anna.example.com", "web.example.com")).unwrap();
-        git(
-            &c,
-            &[
-                "-c",
-                "user.name=web",
-                "-c",
-                "user.email=w@example.com",
-                "commit",
-                "-qam",
-                "web",
-            ],
-        );
+        let who = ["-c", "user.name=web", "-c", "user.email=w@example.com"];
+        git(&c, &[&who[..], &["commit", "-qam", "web"]].concat());
         git(&c, &["push", "-q", "origin", "HEAD:main"]);
-        let u = git(&c, &["rev-parse", "HEAD"]);
         edit(&w.a, &w.db, |j| j["hostname"] = "anna-2.example.com".into());
-        assert_eq!(
-            sync(&w.a, w.id).await,
-            SyncStateDto::WaitingForReview { unverified: 1 }
+        assert_eq!(sync(&w.a, w.id).await, SyncStateDto::UpToDate);
+        assert!(
+            w.a.conflict_detail(&w.vid, DB).is_err(),
+            "nothing from the server is ever theirs"
         );
-        w.a.accept_change_flow(emitter(), &w.vid, &u).await.unwrap();
-        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
-        assert_eq!(d.fields[0].theirs, "web.example.com");
-        assert_eq!(d.theirs_by, None, "not team-verified: from the server");
     }
 
     /// A repeat conflict keeps the earlier local version, exposed as "Earlier versions of mine".
@@ -1341,61 +1327,6 @@ mod tests {
         assert_eq!(r.field_errors.len(), 1, "{r:?}");
         assert_eq!(r.field_errors[0].key, kp("env.DB_PW.sealed"));
         assert_eq!(head(&w.a, &w.vid), before, "nothing written");
-    }
-
-    /// A choice peers would refuse (M3-R7) is a field error before any commit: Ben, an editor of
-    /// prod/ only, can't make his edit jump through a staging host; through a prod host he can.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_choice_the_team_would_refuse_is_a_field_error() {
-        let w = world().await;
-        let mut ids = vec![];
-        for (label, folder) in [("p1", "prod"), ("p2", "prod"), ("stg", "staging")] {
-            let mut h = crate::commands::vaults::tests::host(&w.vid, label);
-            h.folder = vec![folder.into()];
-            ids.push(w.a.save_host(h).unwrap());
-        }
-        let (_dben, ben) = named("ben");
-        let bb = ben.with(|u| my_bundle(u)).unwrap();
-        let rules = [AccessRuleDto {
-            area: "prod".into(),
-            level: LevelDto::Editor,
-        }];
-        w.a.add_person_bundle(emitter(), w.id, &bb, Role::Member, &rules)
-            .unwrap();
-        sync(&w.a, w.id).await;
-        ben.add_team_vault(emitter(), form(&w.url)).await.unwrap();
-        ben.trust_first_use(w.vid.clone()).unwrap();
-        assert_eq!(sync(&ben, w.id).await, SyncStateDto::UpToDate);
-        edit(&w.a, &w.db, |j| j["jump"] = serde_json::json!([ids[0]]));
-        edit(&ben, &w.db, |j| j["jump"] = serde_json::json!([ids[1]]));
-        sync(&w.a, w.id).await;
-        assert!(matches!(
-            sync(&ben, w.id).await,
-            SyncStateDto::Conflicts { .. }
-        ));
-        let d = ben.conflict_detail(&w.vid, DB).unwrap();
-        assert_eq!(d.fields[0].key, kp("jump"));
-        let before = head(&ben, &w.vid);
-        let go = |c: ChoiceDto| {
-            ben.resolve_conflict_flow(
-                emitter(),
-                &w.vid,
-                DB.into(),
-                choose("jump", c),
-                d.seen.clone(),
-            )
-        };
-        let r = go(ChoiceDto::Edit("stg".into())).await.unwrap();
-        assert_eq!(r.field_errors.len(), 1, "{r:?}");
-        assert_eq!(r.field_errors[0].key, kp("jump"));
-        assert!(
-            r.field_errors[0].message.contains("team wouldn't accept"),
-            "{r:?}"
-        );
-        assert_eq!(head(&ben, &w.vid), before, "nothing written");
-        let r = go(ChoiceDto::Edit("p1 › p2".into())).await.unwrap();
-        assert!(r.field_errors.is_empty(), "{r:?}");
-        assert_eq!(r.state, Some(SyncStateDto::UpToDate), "peers accept it");
     }
 
     /// A malformed or unknown saved head only leaves a side untimed and unnamed: the detail, the

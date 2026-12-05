@@ -8,7 +8,6 @@ import { AddVault } from "../vaults/AddVault";
 import { AddRemote } from "../settings/AddRemote";
 import { IdentityEditor } from "./IdentityEditor";
 import { AddPerson } from "../vaults/members/AddPerson";
-import { EditAccess } from "../vaults/members/EditAccess";
 import { Invite } from "../vaults/members/Invite";
 import { JoinVault, dropJoinPrefill } from "../vaults/join/JoinVault";
 import { ShareKeys } from "../settings/ShareKeys";
@@ -62,7 +61,6 @@ export function EditorFlyover() {
       {t?.kind === "vault" && <AddVault key={seq} mode={t.mode} onClose={closeSaved} />}
       {t?.kind === "remote" && <AddRemote key={seq} onClose={closeSaved} />}
       {t?.kind === "identity" && <IdentityEditor key={seq} target={t} onClose={close} onSaved={closeSaved} />}
-      {t?.kind === "access" && <EditAccess key={seq} vaultId={t.vaultId} person={t.person} onClose={closeSaved} />}
       {t?.kind === "person" && <AddPerson key={seq} vaultId={t.vaultId} onClose={closeSaved} />}
       {t?.kind === "invite" && <Invite key={seq} vaultId={t.vaultId} onClose={closeSaved} />}
       {t?.kind === "join" && <JoinVault key={seq} onClose={closeSaved} />}

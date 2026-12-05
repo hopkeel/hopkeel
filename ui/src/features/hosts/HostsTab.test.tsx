@@ -78,7 +78,6 @@ vi.mock("../../bindings", () => ({
     deleteHost: vi.fn(async () => null),
     deleteHosts: vi.fn(async () => null),
     copyEntries: vi.fn(async () => null),
-    adminOnlyProbe: vi.fn(async () => null),
     exportSshConfig: vi.fn(async () => ({
       written: 2,
       skipped: [
@@ -919,90 +918,4 @@ it("host rows dropped on a folder row move into it (a team vault's take none: Na
     fireEvent.drop(listRow(/^eu, folder/));
     await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", ["prod", "eu"]));
   });
-});
-
-it("a member's Delete… on a host or folder holding a key or password is greyed with the reason (admin-only rule)", async () => {
-  const base = await commands.listHosts();
-  vi.mocked(commands.listHosts).mockResolvedValue(base.map((h) => (h.id === "h1" ? { ...h, holds_secrets: true } : h)));
-  const summary = {
-    remote: null,
-    state: { type: "UpToDate" },
-    unverified: 0,
-    conflicts: 0,
-    read_only: false,
-    attention: null,
-    joining: null,
-    ready_to_send: 0,
-    helper_sign_in: false,
-    secret_folders: [],
-    admin_only_outdated: false,
-  };
-  vi.mocked(commands.listVaults).mockResolvedValue([
-    { ...summary, id: "v1", name: "personal", role: "owner", admin_only_secrets: false },
-    {
-      ...summary,
-      id: "v",
-      name: "ARIA Team Vault",
-      role: "member",
-      admin_only_secrets: true,
-      secret_folders: [["staging"]],
-    },
-  ] as never);
-  vi.mocked(commands.deleteFolder).mockClear();
-  // Core says: renaming prod/ and deleting web would re-seal (web is the last host reaching a shared key).
-  vi.mocked(commands.adminOnlyProbe).mockImplementation(async (_v, p) =>
-    (p.type === "MoveFolder" && p.from.join("/") === "prod") || (p.type === "DeleteHosts" && p.ids.includes("h2"))
-      ? "Only admins can add, change or remove keys and passwords in this vault."
-      : null,
-  );
-  render(<HostsTab onOpenTool={() => {}} />);
-  await waitFor(() => expect(useHosts.getState().vaults).toHaveLength(2));
-  act(() => useHosts.setState({ navVault: "v" }));
-  fireEvent.click(await screen.findByRole("treeitem", { name: /^All hosts/ }));
-  const db = await screen.findByRole("row", { name: /^db-1\b/ });
-  fireEvent.contextMenu(db);
-  const del = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" });
-  expect(del).toHaveAttribute("aria-disabled", "true");
-  expect(del).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  // Del on the row asks nothing either.
-  await press(db, "{Delete}");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // The folder holding it: greyed too, Del included; a folder without one is not.
-  fireEvent.contextMenu(tree("prod"));
-  const fdel = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" });
-  expect(fdel).toHaveAttribute("aria-disabled", "true");
-  expect(fdel).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  await press(tree("prod"), "{Delete}");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // Renaming prod/ would re-seal (the probe): greyed with the reason.
-  fireEvent.contextMenu(tree("prod"));
-  const menu = await screen.findByRole("menu");
-  await waitFor(() =>
-    expect(within(menu).getByRole("menuitem", { name: "Rename" })).toHaveAttribute("aria-disabled", "true"),
-  );
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  // A folder whose own settings hold one: greyed too.
-  fireEvent.contextMenu(tree("staging"));
-  expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" })).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
-  await userEvent.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  // A host holding nothing sealed of its own, but the last one reaching a shared key: greyed (N3).
-  fireEvent.contextMenu(await screen.findByRole("row", { name: /^web\b/ }));
-  const webMenu = await screen.findByRole("menu");
-  await waitFor(() =>
-    expect(within(webMenu).getByRole("menuitem", { name: "Delete…" })).toHaveAttribute("aria-disabled", "true"),
-  );
-  await userEvent.keyboard("{Escape}");
-  vi.mocked(commands.adminOnlyProbe).mockImplementation(async () => null);
-  vi.mocked(commands.listHosts).mockResolvedValue(base);
-  vi.mocked(commands.listVaults).mockResolvedValue([]);
-  act(() => useHosts.setState({ navVault: null }));
 });

@@ -7,7 +7,7 @@ vi.mock("../../bindings", () => ({
   commands: {
     vaultOverview: vi.fn(),
     rotationLists: vi.fn(async () => []),
-    listMembers: vi.fn(async () => ({ members: [], can_edit: false, access_toml: "" })),
+    listMembers: vi.fn(async () => ({ members: [], can_edit: false })),
     vaultSettings: vi.fn(),
     putVaultSettings: vi.fn(async () => null),
     removeVault: vi.fn(async () => null),
@@ -21,7 +21,6 @@ vi.mock("../../bindings", () => ({
     vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
     pushMyVersion: vi.fn(async () => ({ type: "UpToDate" })),
     syncNow: vi.fn(async () => ({ type: "HistoryRewritten" })),
-    setAdminOnlySecrets: vi.fn(async () => null),
   },
 }));
 import { commands } from "../../bindings";
@@ -42,10 +41,7 @@ const summary = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   attention: null,
   joining: null,
   ready_to_send: 0,
-  admin_only_secrets: false,
   helper_sign_in: false,
-  secret_folders: [],
-  admin_only_outdated: false,
   ...over,
 });
 const overview = (over: Partial<VaultOverviewDto> = {}): VaultOverviewDto => ({
@@ -98,7 +94,8 @@ it("vault_tab_sections_and_overview_cards", async () => {
   expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   expect(within(nav).getByRole("button", { name: "Vault settings" })).toBeEnabled();
   expect(within(nav).getByRole("button", { name: "Members & access" })).toBeEnabled();
-  expect(within(nav).getByRole("button", { name: /^Changes/ })).toBeEnabled();
+  // A team vault reviews nothing (owner 2026-11-23): no Changes section.
+  expect(within(nav).queryByRole("button", { name: /^Changes/ })).toBeNull();
   expect(within(nav).getByRole("button", { name: "Activity" })).toBeEnabled();
   // Cards: needs review, using, members, this vault.
   expect(await screen.findByText("2 unverified changes")).toBeInTheDocument();
@@ -110,6 +107,14 @@ it("vault_tab_sections_and_overview_cards", async () => {
   expect(screen.getByText("14 in 3 folders")).toBeInTheDocument();
   expect(screen.getByText("version 1")).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 2, name: "Platform team" })).toBeInTheDocument();
+});
+
+/** Review M3: a link into a team vault's Changes (an old notice) never renders that page. */
+it("a_team_vault_never_renders_changes", async () => {
+  useVaultTab.setState({ tab: { id: "t1", section: "changes" } });
+  render(<VaultTab />);
+  expect(screen.queryByRole("region", { name: "Platform team changes" })).toBeNull();
+  expect(await screen.findByRole("heading", { level: 2, name: "Platform team" })).toBeInTheDocument();
 });
 
 it("vault_overview_and_settings_name_no_storage_engine_words", async () => {
@@ -166,24 +171,9 @@ it("overview_says_what_isnt_shared_with_this_device_yet", async () => {
   render(<VaultTab />);
   expect(
     await screen.findByText(
-      "3 saved passwords and keys aren't shared with laptop yet. An admin's Hopkeel can share them.",
+      "3 saved passwords and keys aren't shared with laptop yet. Another member's Hopkeel can share them.",
     ),
   ).toBeInTheDocument();
-});
-
-it("an_admin_sees_the_older_rule_notice_and_updates_it", async () => {
-  vi.mocked(commands.vaultOverview).mockResolvedValue(
-    overview({ summary: summary({ admin_only_secrets: true, admin_only_outdated: true }) }),
-  );
-  useVaultTab.setState({ tab: { id: "t1", section: "overview" } });
-  render(<VaultTab />);
-  expect(
-    await screen.findByText(
-      "This vault uses the older admin-only rule: members can still change and remove saved passwords and keys.",
-    ),
-  ).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Update the rule" }));
-  expect(commands.setAdminOnlySecrets).toHaveBeenCalledWith("t1", true);
 });
 
 it("remove_confirm_names_unsynced_changes_and_removes_locally", async () => {
@@ -212,7 +202,7 @@ it("remove_confirm_without_unsynced_has_no_warning", async () => {
 it("a_joined_vault_shows_its_waiting_or_declined_state_after_a_restart", async () => {
   vi.mocked(commands.vaultOverview).mockResolvedValue(
     overview({
-      summary: summary({ joining: "waiting", ready_to_send: 0, admin_only_secrets: false, helper_sign_in: false }),
+      summary: summary({ joining: "waiting", ready_to_send: 0, helper_sign_in: false }),
     }),
   );
   const { unmount } = render(<VaultTab />);
@@ -222,7 +212,7 @@ it("a_joined_vault_shows_its_waiting_or_declined_state_after_a_restart", async (
   unmount();
   vi.mocked(commands.vaultOverview).mockResolvedValue(
     overview({
-      summary: summary({ joining: "declined", ready_to_send: 0, admin_only_secrets: false, helper_sign_in: false }),
+      summary: summary({ joining: "declined", ready_to_send: 0, helper_sign_in: false }),
     }),
   );
   render(<VaultTab />);
@@ -288,4 +278,22 @@ it("overview_leads_to_credentials_to_rotate_while_any_are_left", async () => {
   expect(card).toHaveTextContent("Marco left on 22 November. 3 credentials they could read still need changing.");
   await userEvent.click(within(card).getByRole("button", { name: "Show" }));
   expect(useVaultTab.getState().tab).toMatchObject({ id: "t1", section: "members" });
+});
+
+it("personal_vault_keeps_its_changes_section", () => {
+  useHosts.setState({ vaults: [summary({ id: "p", role: "owner" })] });
+  useVaultTab.setState({ tab: { id: "p", section: "overview" } });
+  render(<VaultTab />);
+  const nav = screen.getByRole("navigation", { name: "Vault sections" });
+  expect(within(nav).getByRole("button", { name: /^Changes/ })).toBeEnabled();
+});
+
+it("old_role_vault_opens_read_only_with_the_reason", async () => {
+  const message = "This vault was made with a test build of Hopkeel that had folder access. Create it again.";
+  const s = summary({ read_only: true, read_only_reason: { type: "FolderAccess", message } });
+  useHosts.setState({ vaults: [s] });
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: s }));
+  render(<VaultTab />);
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(screen.getByText("Read-only")).toBeInTheDocument();
 });

@@ -20,6 +20,13 @@
   margin: 0;
   line-height: 1.6;
 }
+.m-acts {
+  display: flex;
+  gap: 8px;
+}
+.m-svc {
+  margin: 0;
+}
 .m-t {
   width: 100%;
   border-collapse: collapse;
