@@ -312,6 +312,10 @@ fn draws(text: &str) -> bool {
 }
 
 #[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "tells the developer that the first try drew nothing and a fresh tunnel was opened"
+)]
 fn an_rdp_session_opens_through_the_app_command_path() {
     if !fixture() {
         return;
@@ -365,30 +369,42 @@ fn an_rdp_session_opens_through_the_app_command_path() {
             .find(|c| c.name == "Office RDP")
             .expect("Office RDP listed");
 
-        // Open it as the tab does: a display size in device pixels at 2×, batches and one end.
-        let got = Arc::new(Mutex::new(Vec::<String>::new()));
-        let ends = Arc::new(Mutex::new(Vec::<GuacTunnelEvent>::new()));
-        let (g, e) = (got.clone(), ends.clone());
-        let sid = open(
-            &st,
-            Arc::new(Events::default()),
-            entry.id,
-            rdp.data_source.clone(),
-            rdp.id.clone(),
-            display(2048, 1280, 192).unwrap(),
-            Arc::new(move |b| {
-                guard(&g).push(String::from_utf8(b).unwrap());
-                true // the tab took it
-            }),
-            Arc::new(move |ev| guard(&e).push(ev)),
-        )
-        .await
-        .unwrap();
-        let first = pump(&st, &sid, &got, 30, draws).await;
+        // Open it as the tab does: a display size in device pixels at 2×, batches and one end. On a
+        // freshly started stack on a busy machine, guacd's first connection to the desktop can draw
+        // nothing in time although the container is healthy (its port only accepts): that try is
+        // closed and a fresh tunnel opened, once, as the tab's own automatic try would.
+        let mut tries = 0;
+        let (sid, got, ends, first) = loop {
+            tries += 1;
+            let got = Arc::new(Mutex::new(Vec::<String>::new()));
+            let ends = Arc::new(Mutex::new(Vec::<GuacTunnelEvent>::new()));
+            let (g, e) = (got.clone(), ends.clone());
+            let sid = open(
+                &st,
+                Arc::new(Events::default()),
+                entry.id,
+                rdp.data_source.clone(),
+                rdp.id.clone(),
+                display(2048, 1280, 192).unwrap(),
+                Arc::new(move |b| {
+                    guard(&g).push(String::from_utf8(b).unwrap());
+                    true // the tab took it
+                }),
+                Arc::new(move |ev| guard(&e).push(ev)),
+            )
+            .await
+            .unwrap();
+            let first = pump(&st, &sid, &got, 30, draws).await;
+            if draws(&first) || tries == 2 {
+                break (sid, got, ends, first);
+            }
+            eprintln!("Office RDP: no first frame in try 1 of 2; opening a fresh tunnel");
+            st.guac_close(&sid);
+        };
 
         assert!(
             draws(&first),
-            "no frame: {:?}",
+            "no frame in 2 tries: {:?}",
             &opcodes(&first)[..opcodes(&first).len().min(30)]
         );
         // The relay keeps its own instructions and the handshake to itself.

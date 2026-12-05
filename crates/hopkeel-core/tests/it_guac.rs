@@ -508,13 +508,89 @@ impl Watched {
     }
 }
 
+/// How long one try waits for a target's first drawn frame, and how many fresh tunnels a target
+/// gets before the run gives up on it.
+const FIRST_FRAME: Duration = Duration::from_secs(30);
+const READY_TRIES: u32 = 3;
+
+/// Every desktop behind the fixture, each drawing a first frame through a real tunnel, once per
+/// run. A container's healthcheck only proves its port accepts; on a freshly started stack on a
+/// busy machine, guacd's first connection to a target can take longer than a test's wait. A try
+/// that draws nothing in time is closed and a fresh tunnel opened, so no test races a cold target.
+#[expect(
+    clippy::print_stderr,
+    reason = "tells the developer that a target was slow and how long the stack took to be ready"
+)]
+fn targets_ready() {
+    static READY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    READY.get_or_init(|| {
+        let t0 = std::time::Instant::now();
+        let session = password_sign_in("ben", "ben-it-password");
+        let g = server(PASSWORD);
+        let list = g.connections(&session).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for name in ["Office RDP", "Lab VNC", "Build SSH"] {
+            let conn = by_name(&list, name).clone();
+            let drew = (1..=READY_TRIES).any(|n| {
+                let ok = rt.block_on(first_frame(&g, &session, &conn));
+                if !ok {
+                    eprintln!("{name}: no first frame in try {n} of {READY_TRIES}; opening a fresh tunnel");
+                }
+                ok
+            });
+            assert!(drew, "{name}: no first frame in {READY_TRIES} tries of {FIRST_FRAME:?}");
+        }
+        eprintln!("guac targets ready in {:?}", t0.elapsed());
+    });
+}
+
+/// One try: opens `conn`, answers each `sync`, and says whether a drawn frame came within
+/// [`FIRST_FRAME`]. The tunnel is closed either way.
+async fn first_frame(g: &Server, session: &Session, conn: &Connection) -> bool {
+    let params = TunnelParams {
+        data_source: conn.data_source.clone(),
+        connection: conn.id.clone(),
+        width: 1024,
+        height: 768,
+        dpi: 96,
+    };
+    let Ok(t) = g.open_tunnel(session, &params).await else {
+        return false;
+    };
+    let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+    let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
+    let deadline = tokio::time::Instant::now() + FIRST_FRAME;
+    let mut all = String::new();
+    let mut drew = false;
+    while let Ok(Some(b)) = tokio::time::timeout_at(deadline, out_rx.recv()).await {
+        for i in protocol::parse_all(&b).unwrap_or_default() {
+            if i.opcode() == "sync" {
+                let ts = i.arg(0).unwrap_or("0").to_string();
+                let _ = in_tx.send(protocol::encode("sync", &[&ts])).await;
+            }
+        }
+        all.push_str(&b);
+        if draws_a_frame(&all) {
+            drew = true;
+            break;
+        }
+    }
+    drop(in_tx);
+    drop(out_rx);
+    let _ = relay.await;
+    drew
+}
+
 /// Opens connection `name` as ben, answers every `sync` like a client, waits for a first
-/// frame, then runs `then` with the input side and waits for `want` in what comes back.
+/// frame, then runs `then` with the input side and waits for `want` in what comes back. Every
+/// target has drawn once before (see [`targets_ready`]).
 fn watch_tunnel(
     name: &str,
     then: impl FnOnce(&tokio::sync::mpsc::Sender<String>) -> Vec<String> + Send + 'static,
     want: impl Fn(&str) -> bool + Send + 'static,
 ) -> Watched {
+    targets_ready();
     let session = password_sign_in("ben", "ben-it-password");
     let g = server(PASSWORD);
     let conn = by_name(&g.connections(&session).unwrap(), name).clone();
