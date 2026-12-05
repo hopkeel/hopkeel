@@ -136,6 +136,20 @@ impl Sessions {
         });
     }
 
+    /// Cancels the sign-in under way for `id`, if any: the state goes back to what it was, and
+    /// the attempt moves on, so that attempt's late return finishes nothing. Returns `true` when
+    /// one was cancelled.
+    pub fn cancel(&self, id: EntityId) -> bool {
+        self.with(id, |s| {
+            if s.state() != SignInState::SigningIn {
+                return false;
+            }
+            s.attempt += 1;
+            s.state = s.before.take();
+            true
+        })
+    }
+
     /// The signed-in session, for a REST call or a tunnel.
     ///
     /// Errors: `SignInNeeded` when not signed in.
@@ -272,6 +286,28 @@ mod tests {
             }
         );
         assert_eq!(t.session(id).unwrap().username, "ana");
+    }
+
+    #[test]
+    fn a_cancelled_sign_in_goes_back_and_its_late_return_is_dropped() {
+        let t = Sessions::new();
+        let id = EntityId::new();
+        // Nothing under way: nothing to cancel.
+        assert!(!t.cancel(id));
+        let a = t.begin(id).unwrap();
+        assert!(t.cancel(id));
+        assert_eq!(t.state(id), SignInState::SignedOut);
+        // The window's answer arrives after the cancel: it signs nobody in.
+        assert!(matches!(t.finish(a, session("ana")), Finished::Lost(_)));
+        assert!(t.session(id).is_err());
+        // A new sign-in can start, and its own abandon isn't undone by the old attempt's.
+        let b = t.begin(id).unwrap();
+        t.abandon(a);
+        assert_eq!(t.state(id), SignInState::SigningIn);
+        assert!(matches!(t.finish(b, session("ana")), Finished::Won { .. }));
+        // A signed-in server stays signed in when there is nothing to cancel.
+        assert!(!t.cancel(id));
+        assert!(t.session(id).is_ok());
     }
 
     #[test]

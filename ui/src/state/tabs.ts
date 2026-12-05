@@ -6,7 +6,15 @@ import { isStorableQuick } from "../features/palette/quick";
 import { isThemeSetting, type TermThemeSetting } from "../features/terminal/themes";
 import { useHosts } from "./hosts";
 import { focusedOf, leaves, treeFor, usePanes } from "../features/panes/panes";
-import { LOCAL_TITLE, isTabPinned, tabIds, useSessions, type Restored, type Session } from "./sessions";
+import {
+  LOCAL_TITLE,
+  isTabPinned,
+  tabIds,
+  useSessions,
+  type RemoteTarget,
+  type Restored,
+  type Session,
+} from "./sessions";
 import { setActive, useUi } from "./ui";
 
 export type ConnectMode = "lazy" | "eager";
@@ -51,7 +59,11 @@ export const BAR_MIN = 220;
 export const BAR_MAX = 420;
 export const BAR_DEFAULT = 300;
 export const clampBar = (w: number) => Math.round(Math.min(BAR_MAX, Math.max(BAR_MIN, w)));
-export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string } | { kind: "local" }) & {
+/** A remote desktop tab is saved by its server and connection ids and their names only (M3b): never a token. */
+type SavedRemote = { kind: "remote"; title: string } & RemoteTarget;
+export type SavedTab = (
+  { kind: "host"; hostId: string } | { kind: "quick"; target: string } | { kind: "local" } | SavedRemote
+) & {
   pinned: boolean;
 };
 export type SavedTabs = { tabs: SavedTab[]; active: number | null };
@@ -170,6 +182,12 @@ function toTab(v: unknown): SavedTab | null {
   if (v.kind === "quick" && typeof v.target === "string" && isStorableQuick(v.target))
     return { kind: "quick", target: v.target, pinned: v.pinned };
   if (v.kind === "local") return { kind: "local", pinned: v.pinned };
+  if (v.kind === "remote") {
+    const { serverId, serverName, dataSource, connectionId, protocol, title } = v;
+    const str = (x: unknown): x is string => typeof x === "string" && x.length > 0;
+    if (str(serverId) && str(serverName) && str(dataSource) && str(connectionId) && str(protocol) && str(title))
+      return { kind: "remote", serverId, serverName, dataSource, connectionId, protocol, title, pinned: v.pinned };
+  }
   return null;
 }
 
@@ -204,13 +222,25 @@ function snapshot(): SavedTabs {
       const pinned = i === 0 && !!s?.pinned;
       if (!s || (!all && !pinned)) return [];
       const { hostId, quick } = s.target;
-      const t: SavedTab | null = s.target.local
-        ? { kind: "local", pinned }
-        : hostId
-          ? { kind: "host", hostId, pinned }
-          : quick && isStorableQuick(quick)
-            ? { kind: "quick", target: quick, pinned }
-            : null;
+      const rd = s.target.remote;
+      const t: SavedTab | null = rd
+        ? {
+            kind: "remote",
+            serverId: rd.serverId,
+            serverName: rd.serverName,
+            dataSource: rd.dataSource,
+            connectionId: rd.connectionId,
+            protocol: rd.protocol,
+            title: s.title,
+            pinned,
+          }
+        : s.target.local
+          ? { kind: "local", pinned }
+          : hostId
+            ? { kind: "host", hostId, pinned }
+            : quick && isStorableQuick(quick)
+              ? { kind: "quick", target: quick, pinned }
+              : null;
       return t ? [{ id, t }] : [];
     });
   });
@@ -281,6 +311,10 @@ export function restoreTabs() {
           },
         },
       ];
+    if (t.kind === "remote") {
+      const { kind: _, title, pinned, ...remote } = t;
+      return [{ i, r: { target: { hostId: null, quick: null, remote }, title, pinned } }];
+    }
     if (t.kind === "quick")
       return [
         {

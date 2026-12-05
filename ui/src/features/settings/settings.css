@@ -880,3 +880,20 @@
   margin: 0;
   padding: 0 0 14px;
 }
+.set-nav-item .beta {
+  margin-left: 6px;
+}
+/* About › Includes: the third-party code the app ships, with each one's notice. */
+.set-inc {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.set-inc li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}

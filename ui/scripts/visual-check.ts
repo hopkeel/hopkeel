@@ -266,6 +266,21 @@ const SCENES: [string, number, number, string?][] = [
   ...["sess-run-on-connect", "sess-ask", "sess-ask-team", "sess-save-menu", "sess-saving", "sess-saving-split"].map(
     (s): [string, number, number] => [s, 1400, 820],
   ),
+  // M3b G4/G5: remote desktop, tabs on top and on the left: Settings › Remote desktop, a server's folder signed out
+  // and in, an RDP tab connecting, connected (real Guacamole instructions drawn by the client) and ended, split view.
+  ...[
+    "rd-settings",
+    "rd-folder-out",
+    "rd-folder-in",
+    "rd-connecting",
+    "rd-connected",
+    "rd-ended",
+    "rd-split",
+    "rd-restored",
+  ].flatMap((s): [string, number, number][] => [
+    [s, 1400, 820],
+    [`${s}-left`, 1400, 820],
+  ]),
   // Task 21 (M3Sessions): highlights in the terminal, Settings › Highlighting, a finished command in another tab
   // (tick and toast), progress on tabs (percent and elapsed), the busy tab's hover card; tabs on top and on the left.
   ...[

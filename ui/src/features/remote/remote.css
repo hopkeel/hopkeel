@@ -1,0 +1,124 @@
+/* A remote desktop tab (M3b G5): a thin bar, then the display centred and scaled to fit (never scrolled). Fill,
+   spacing and weight only; shadows only on the overlay card's floating note. */
+.rd {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--ground);
+}
+.rd-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 6px 0 12px;
+  flex: none;
+  background: var(--bar);
+  font-size: 12px;
+}
+.rd-where {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rd-tag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--text-dim);
+}
+/* A quiet filled control, like the toolbar's icon buttons: no outline. */
+.rd-send {
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border-color: transparent;
+  background: var(--hover);
+}
+.rd-send:hover:not(:disabled),
+.rd-send[data-popup-open] {
+  background: var(--selected-bg);
+}
+.rd-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  /* The desktop's own background shows around a letterboxed display. */
+  background: #000;
+}
+/* No desktop was drawn (a restored tab asking to sign in): the page's own ground, not a black frame. */
+.rd-stage:empty {
+  background: var(--ground);
+}
+.rd-display {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  outline: none;
+}
+/* The display draws the desktop's own cursor at the pointer; the local one would sit on top of it. */
+.rd-display > div,
+.rd-display canvas {
+  cursor: none;
+}
+.rd-display:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+.rd-over {
+  position: absolute;
+  inset: 34px 0 0 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.rd-over-dim {
+  background: color-mix(in srgb, var(--ground) 82%, transparent);
+  pointer-events: auto;
+}
+.rd-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(440px, calc(100% - 32px));
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  pointer-events: auto;
+}
+.rd-card-col {
+  flex-direction: column;
+  gap: 12px;
+  text-align: center;
+}
+.rd-card p {
+  margin: 0;
+}
+.rd-note {
+  position: absolute;
+  top: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}

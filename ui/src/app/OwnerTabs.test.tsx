@@ -72,6 +72,7 @@ vi.mock("../features/terminal/TerminalView", async () => {
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../features/tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
 vi.mock("../features/vaults/SyncHost", () => ({ SyncHost: () => null }));
+vi.mock("../features/remote/RemoteHost", () => ({ RemoteHost: () => null }));
 import { listCommands } from "../features/palette/commands";
 import { rememberOs } from "../features/os/osCache";
 import { useFiles } from "../features/files/useSftp";

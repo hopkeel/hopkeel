@@ -12,6 +12,7 @@ import { RunDialogHost } from "../features/snippets/RunDialog";
 import { RunTab } from "../features/snippets/RunTab";
 import { TunnelHost } from "../features/tunnels/TunnelHost";
 import { SyncHost } from "../features/vaults/SyncHost";
+import { RemoteHost } from "../features/remote/RemoteHost";
 import { TunnelsTab } from "../features/tunnels/TunnelsTab";
 import { guardExternalDrops } from "../features/hosts/HostTable";
 import { OPEN_DIALOG } from "../features/prompts/dialog";
@@ -64,6 +65,7 @@ import {
   type ToolId,
 } from "./Tabs";
 import { WorkingOverlay } from "../features/brand/WorkingOverlay";
+import { keysCaptured } from "../features/remote/capture";
 import { PanelBoundary } from "./PanelBoundary";
 import { isBarShortcut, isBrowseFilesShortcut, isNewHostShortcut, isSettingsShortcut } from "./shortcuts";
 import { BAR_COLLAPSED, LeftBar } from "./LeftBar";
@@ -183,6 +185,8 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A remote desktop that captures the keyboard gets every key (hold Esc to release it).
+      if (keysCaptured(e)) return;
       const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
       if (isCloseTabShortcut(e, inTerminal)) {
         // Never under another modal, nor typed in the editor flyover (non-modal, so OPEN_DIALOG never matches it);
@@ -301,6 +305,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <RunDialogHost />
       <TunnelHost />
       <SyncHost />
+      <RemoteHost />
       <CloseConfirm onClose={closeNow} />
       <BroadcastDialog />
       <PasteDialog />
@@ -364,6 +369,7 @@ export function App() {
   useEffect(() => {
     if (status !== "Unlocked") return;
     const onKey = (e: KeyboardEvent) => {
+      if (keysCaptured(e)) return;
       const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
       // Never over another modal (host-key or password prompts), nor from inside the editor flyover (it holds secrets).
       if (isPaletteShortcut(e, inTerminal) && !document.querySelector(OPEN_DIALOG) && !inFlyover(e)) {

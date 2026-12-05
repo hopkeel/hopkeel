@@ -1,3 +1,4 @@
+import { protocolWord } from "../features/remote/words";
 import type { CSSProperties, ReactNode } from "react";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
@@ -107,6 +108,8 @@ export type SessionView = TabFaceProps & {
  * (no program). A known OS replaces the status dot with its glyph, the state riding on it as a badge; unknown keeps
  * the plain dot. `active` silences the attention mark. Null once the session is gone.
  */
+const DESKTOP: Glyph = { shape: "desktop", mark: null };
+
 export function useSessionView(id: string, active: boolean): SessionView | null {
   // A split tab shows its focused pane; attention and pinned belong to the tab.
   const sid = useFocused(id) ?? id;
@@ -133,8 +136,10 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
   const task = percent != null ? `, ${percentWords(percent, progress)}` : elapsed ? `, running ${elapsed}` : "";
   const st = sessionStatus(s);
   const os = s.target.local ? localOs : (s.os ?? cached ?? null);
-  const glyph = osGlyph(os);
-  const osText = os && glyph.shape !== "unknown" ? osName(os) : null;
+  // A remote desktop tab's mark is a desktop, named by its protocol (M3b G5).
+  const rd = s.target.remote;
+  const glyph = rd ? DESKTOP : osGlyph(os);
+  const osText = rd ? protocolWord(rd.protocol) : os && glyph.shape !== "unknown" ? osName(os) : null;
   const state = STATUS_LABEL[st];
   return {
     pinned,
@@ -164,7 +169,8 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     glyph,
     osText,
     colour: look.colour,
-    vaultShort: look.short,
+    // A remote desktop belongs to its server, not a vault: the row's second line says which.
+    vaultShort: rd ? `${protocolWord(rd.protocol)} · ${rd.serverName}` : look.short,
     vaultName: look.name,
     dropped: s.dropped || !!s.lost,
     name:

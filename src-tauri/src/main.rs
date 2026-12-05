@@ -207,6 +207,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             guac::guac_sign_in,
             guac::guac_sign_out,
             guac::guac_connections,
+            guac::guac_sign_in_method,
+            guac::guac_cancel_sign_in,
             guac::guac_open,
             guac::guac_send,
             guac::guac_ack,

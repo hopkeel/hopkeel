@@ -1,0 +1,13 @@
+.beta {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-text);
+  font: 600 10.5px var(--font-ui);
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+  flex: none;
+}

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { IS_WINDOWS } from "../../app/platform";
 import { tabIds, useSessions, type Session } from "../../state/sessions";
-import { focusedOf, useRoutePane } from "../panes/panes";
+import { focusedOf, paneInput, useRoutePane } from "../panes/panes";
 import { useExtVersion } from "../../extensions/prefs";
 import { availableViews, listSideViews, type SideViewCtx } from "./views";
 
@@ -185,5 +185,5 @@ export const useSideCtx = (tabId: string): SideViewCtx => {
 export const focusTerminal = (tabId: string) => {
   const pane = focusedOf(tabId);
   const sel = pane ? `[data-pane="${CSS.escape(pane)}"]` : `[id="panel-${tabId}"]`;
-  document.querySelector<HTMLElement>(`${sel} .xterm-helper-textarea`)?.focus();
+  paneInput(sel)?.focus();
 };

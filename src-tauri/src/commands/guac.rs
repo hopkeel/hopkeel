@@ -168,6 +168,33 @@ pub enum GuacSignIn {
     },
 }
 
+/// How a server signs people in, as the app can tell without signing in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind")]
+pub enum GuacMethod {
+    /// A user name and password (and maybe a one-time code), in the app's own form.
+    Password,
+    /// Single sign-on at this identity provider host, in the sign-in window.
+    SingleSignOn { idp_host: String },
+    /// The server let the app in without asking (anonymous access).
+    Open,
+}
+
+/// The method a first, empty sign-in round shows. A server that let the app straight in hands
+/// back its session, so the caller signs that out.
+fn method(first: SignIn) -> (GuacMethod, Option<Session>) {
+    match first {
+        SignIn::Done(session) => (GuacMethod::Open, Some(session)),
+        SignIn::Needs(_) => (GuacMethod::Password, None),
+        SignIn::Redirect { sso, .. } => (
+            GuacMethod::SingleSignOn {
+                idp_host: sso.idp_host,
+            },
+            None,
+        ),
+    }
+}
+
 /// A connection the signed-in user may open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct GuacConnection {
@@ -1066,6 +1093,73 @@ pub async fn guac_connections(
     }
 }
 
+/// How a server signs people in: asks it with an empty sign-in round, opens no window and
+/// changes no sign-in state. The round is `Server::sign_in`, so a single sign-on address goes
+/// through the same `wire::sso` checks as a real sign-in: Settings only ever shows an identity
+/// provider host Hopkeel would open, and an address it wouldn't comes back as that error. A
+/// server that lets the app straight in has its session signed out at once; no token is kept or
+/// logged.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_sign_in_method(
+    state: State<'_, Arc<AppState>>,
+    server_id: String,
+) -> Result<GuacMethod> {
+    let id = parse_id(&server_id)?;
+    let st = state.inner().clone();
+    let entry = crate::state::blocking(&st, move |s| s.guac_entry(id)).await?;
+    let server = st.guac_client(&entry)?;
+    let s = server.clone();
+    let (m, session) = method(on_blocking(move || s.sign_in(&[])).await?);
+    if let Some(session) = session {
+        // Best effort: an anonymous session nobody uses expires on the server anyway.
+        let _ = on_blocking(move || server.sign_out(&session)).await;
+    }
+    Ok(m)
+}
+
+/// Cancels server `server_id`'s sign-in, if one is under way: a late return from its window is
+/// dropped, and the window closes.
+#[tauri::command]
+#[specta::specta]
+pub async fn guac_cancel_sign_in(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    server_id: String,
+) -> Result<()> {
+    let id = parse_id(&server_id)?;
+    let emitter = super::session::AppEmitter(app.clone());
+    cancel_sign_in(&app, state.inner(), &emitter, id);
+    Ok(())
+}
+
+/// Cancels server `id`'s sign-in: the attempt ends first, so whatever the window returns late
+/// signs nobody in, the UI hears the state go back, then the window closes.
+fn cancel_sign_in<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    emitter: &dyn Emitter,
+    id: EntityId,
+) {
+    if state.guac.sessions.cancel(id) {
+        state.guac_emit(emitter, id);
+    }
+    cancel_window(app, id);
+}
+
+/// Server `id`'s sign-in window, if open.
+fn signin_window<R: Runtime>(app: &AppHandle<R>, id: EntityId) -> Option<tauri::WebviewWindow<R>> {
+    app.get_webview_window(&signin_label(id))
+}
+
+/// Destroys the sign-in window of server `id`, if open: the waiting sign-in sees it gone.
+fn cancel_window<R: Runtime>(app: &AppHandle<R>, id: EntityId) {
+    if let Some(w) = signin_window(app, id) {
+        // Already closing: nothing more to do.
+        let _ = w.destroy();
+    }
+}
+
 /// Opens a remote desktop session: instruction batches arrive on `on_data` (UTF-8 text in an
 /// `ArrayBuffer`; ack each with `guac_ack`), then one `GuacTunnelEvent` on `on_event`.
 #[expect(
@@ -1253,6 +1347,93 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_sign_in_method_comes_from_the_first_round() {
+        use hopkeel_core::guac::FieldKind;
+        let needs = SignIn::Needs(vec![Field {
+            name: "username".into(),
+            kind: FieldKind::Username,
+        }]);
+        assert_eq!(method(needs).0, GuacMethod::Password);
+        let sso = SignIn::Redirect {
+            field: "id_token".into(),
+            sso: sso(),
+        };
+        assert_eq!(
+            method(sso).0,
+            GuacMethod::SingleSignOn {
+                idp_host: "login.idp.example".into()
+            }
+        );
+        let json = serde_json::to_string(&GuacMethod::SingleSignOn {
+            idp_host: "login.idp.example".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"SingleSignOn","idp_host":"login.idp.example"}"#
+        );
+    }
+
+    #[derive(Default)]
+    struct Seen(Mutex<Vec<GuacEvent>>);
+    impl Emitter for Seen {
+        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
+        fn guac(&self, e: &GuacEvent) {
+            guard(&self.0).push(e.clone());
+        }
+    }
+
+    #[test]
+    fn cancel_ends_the_attempt_so_a_late_return_signs_nobody_in() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let st = AppState::new(d.path().join("data"));
+        let id = EntityId::new();
+        let seen = Seen::default();
+        let a = st.guac.sessions.begin(id).unwrap();
+        cancel_sign_in(app.handle(), &st, &seen, id);
+        assert_eq!(st.guac.sessions.state(id), SignInState::SignedOut);
+        // The old attempt is stale: it can't touch a newer one (core tests that it can't finish).
+        let b = st.guac.sessions.begin(id).unwrap();
+        st.guac.sessions.abandon(a);
+        assert_eq!(st.guac.sessions.state(id), SignInState::SigningIn);
+        st.guac.sessions.abandon(b);
+        // The UI hears the state go back.
+        assert_eq!(
+            guard(&seen.0)
+                .iter()
+                .map(|e| e.state.clone())
+                .collect::<Vec<_>>(),
+            vec![GuacSignInState::SignedOut]
+        );
+        // Nothing under way: nothing to say.
+        cancel_sign_in(app.handle(), &st, &seen, id);
+        assert_eq!(guard(&seen.0).len(), 1);
+    }
+
+    #[test]
+    fn cancelling_closes_only_that_servers_sign_in_window() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (entry(false), entry(false));
+        // Cancel picks that server's window and no other. (The mock runtime neither drops a
+        // destroyed window nor sends its Destroyed event; destroy() itself is Tauri's.)
+        for e in [&a, &b] {
+            open_signin_window(&app, e, &sso(), d.path().join(e.id.to_string()), |_| true).unwrap();
+        }
+        let w = signin_window(app.handle(), a.id).unwrap();
+        assert_eq!(w.label(), signin_label(a.id));
+        assert_ne!(w.label(), signin_label(b.id));
+        cancel_window(app.handle(), a.id);
+        // No window: nothing to do, no error.
+        cancel_window(app.handle(), EntityId::new());
     }
 
     // ---- The window's navigation rule --------------------------------------------------------

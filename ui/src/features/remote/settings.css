@@ -1,0 +1,78 @@
+/* Settings › Remote desktop (M3b G4): each server is a filled block, never outlined; its options sit inside it. */
+.rds-lead {
+  margin-top: -14px;
+  line-height: 1.5;
+}
+.rds-empty {
+  margin: 0;
+  padding: 18px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  color: var(--text-dim);
+}
+.rds-server {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 18px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.rds-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 8px;
+}
+.rds-id {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.rds-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+.rds-url {
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.rds-meta {
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.rds-wait {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--notice-bg);
+  color: var(--notice-text);
+  font-size: 12.5px;
+}
+.rds-wait > span {
+  flex: 1;
+}
+.rds-opt {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 24px;
+  align-items: center;
+  padding: 10px 0;
+}
+.rds-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+/* Secondary buttons on a server's block: filled on the block's tint, not outlined. */
+.rds-server .btn:not(.btn-primary) {
+  border-color: transparent;
+  background: var(--surface);
+}
+.rds-server .btn:not(.btn-primary):hover:not(:disabled) {
+  background: var(--selected-bg);
+}

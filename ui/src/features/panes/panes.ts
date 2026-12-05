@@ -173,12 +173,18 @@ const patchTree = (tab: string, tree: PaneNode, focus?: string) =>
 let splitGuard: (tab: string) => string | null = () => null;
 export const setSplitGuard = (guard: (tab: string) => string | null) => void (splitGuard = guard);
 /** Why Split is refused for the tab right now, for greying its menu items and commands; null when it isn't. */
-export const splitRefusal = (tab: string) => splitGuard(tab);
+/** Why a remote desktop tab can't take a second pane: its display fills the tab (M3b G5). */
+export const REMOTE_NO_SPLIT = "A remote desktop tab holds one desktop. Open another connection in its own tab.";
+const isRemoteTab = (tab: string) => {
+  const at = focusedOf(tab) ?? tab;
+  return !!useSessions.getState().sessions[at]?.target.remote;
+};
+export const splitRefusal = (tab: string) => (isRemoteTab(tab) ? REMOTE_NO_SPLIT : splitGuard(tab));
 
 /** Splits the tab's focused pane: a new session to the same target (or `target`) opens beside it and takes focus.
  * Returns "" when it is refused (splitRefusal says why). */
 export function splitPane(tab: string, dir: "row" | "column", target?: Partial<Target>, title?: string): string {
-  if (splitGuard(tab)) return "";
+  if (splitRefusal(tab)) return "";
   const at = focusedOf(tab);
   const s = at ? useSessions.getState().sessions[at] : undefined;
   const tree = treeFor(tab);
@@ -237,6 +243,10 @@ export function useRoutePane(tab: string): string | null {
   return routePaneOf(tab);
 }
 
+/** Where a pane in `scope` (a CSS selector) takes keys: its terminal's input, or a remote desktop's display. */
+export const paneInput = (scope: string) =>
+  document.querySelector<HTMLElement>(`${scope} .xterm-helper-textarea, ${scope} .rd-display`);
+
 /** Focuses a pane: the store, and its terminal's input when `dom`. */
 export function focusPane(tab: string, id: string, dom = false) {
   if (usePanes.getState().focused[tab] !== id) {
@@ -244,7 +254,7 @@ export function focusPane(tab: string, id: string, dom = false) {
     const route = was && sameHostUp(was, id) ? was : id;
     usePanes.setState((s) => ({ focused: { ...s.focused, [tab]: id }, route: { ...s.route, [tab]: route } }));
   }
-  if (dom) document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(id)}"] .xterm-helper-textarea`)?.focus();
+  if (dom) paneInput(`[data-pane="${CSS.escape(id)}"]`)?.focus();
 }
 
 /** Alt+arrow from a pane's terminal: moves focus to the neighbouring pane; false when there is none. */

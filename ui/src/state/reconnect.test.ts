@@ -191,3 +191,13 @@ test("a view crash during a try, then Reload, ends the run (Pane's onReload; tas
   expect(sess(id)).toMatchObject({ state: "connecting", retry: null });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("a remote desktop tab's drop is left to its own single retry", () => {
+  const remote = { serverId: "s", serverName: "S", dataSource: "d", connectionId: "1", protocol: "rdp" };
+  const id = st().open({ remote }, "Office RDP");
+  st().markUp(id, null);
+  st().applyEvent(id, { type: "Closed", data: { reason: "The desktop couldn't be reached.", hop: null } });
+  expect(sess(id)?.retry).toBeNull();
+  vi.advanceTimersByTime(60_000);
+  expect(sess(id)?.state).toBe("closed");
+});

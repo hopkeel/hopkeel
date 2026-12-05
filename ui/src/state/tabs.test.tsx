@@ -477,3 +477,45 @@ it("restores nothing into sessions already open, as after a hot reload resets th
   flushTabs();
   expect(readTabs().tabs).toEqual([{ kind: "host", hostId: "h1", pinned: true }]);
 });
+
+const RD = {
+  serverId: "gs-1",
+  serverName: "Work desktops",
+  dataSource: "postgresql",
+  connectionId: "7",
+  protocol: "rdp",
+};
+
+it("a remote desktop tab is saved by ids and names only, and restores idle with its target", () => {
+  useHosts.setState({ hosts: HOSTS, loaded: true });
+  restoreTabs();
+  useSessions.getState().open({ remote: RD }, "Office desktop");
+  flushTabs();
+  const raw = localStorage.getItem(TABS_KEY) ?? "";
+  const [t] = JSON.parse(raw).tabs;
+  expect(t).toEqual({ kind: "remote", ...RD, title: "Office desktop", pinned: false });
+  // Nothing that could be a token or a session: only these fields.
+  expect(Object.keys(t).sort()).toEqual(
+    ["kind", "pinned", "serverId", "serverName", "dataSource", "connectionId", "protocol", "title"].sort(),
+  );
+  // Next launch: it comes back idle, and connects (or asks to sign in) when opened.
+  suspendTabs();
+  useSessions.setState({ sessions: {} });
+  restoreTabs();
+  const [s] = Object.values(useSessions.getState().sessions);
+  expect(s?.title).toBe("Office desktop");
+  expect(s?.target).toEqual({ hostId: null, quick: null, remote: RD });
+  expect(s?.state).toBe("connecting"); // the saved active tab, lazy mode: it is opened
+});
+
+it("a malformed remote entry is dropped", () => {
+  save({
+    tabs: [
+      { kind: "remote", ...RD, title: "ok", pinned: false },
+      { kind: "remote", serverId: "", connectionId: "7", title: "x", pinned: false },
+      { kind: "remote", ...RD, protocol: 3, title: "x", pinned: false },
+    ],
+    active: null,
+  });
+  expect(readTabs().tabs).toEqual([{ kind: "remote", ...RD, title: "ok", pinned: false }]);
+});

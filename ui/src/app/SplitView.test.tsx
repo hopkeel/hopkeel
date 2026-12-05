@@ -71,6 +71,7 @@ vi.mock("../features/terminal/TerminalView", async () => {
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../features/tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
 vi.mock("../features/vaults/SyncHost", () => ({ SyncHost: () => null }));
+vi.mock("../features/remote/RemoteHost", () => ({ RemoteHost: () => null }));
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { setSetting } from "../state/tabs";

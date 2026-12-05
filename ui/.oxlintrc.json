@@ -53,7 +53,7 @@
       }
     ]
   },
-  "ignorePatterns": ["src/bindings.ts", "dist/"],
+  "ignorePatterns": ["src/bindings.ts", "dist/", "vendor/"],
   "overrides": [
     {
       "files": ["src/**/*.test.ts", "src/**/*.test.tsx"],

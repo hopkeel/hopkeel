@@ -8,6 +8,7 @@ vi.mock("../bindings", () => ({
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../features/tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
 vi.mock("../features/vaults/SyncHost", () => ({ SyncHost: () => null }));
+vi.mock("../features/remote/RemoteHost", () => ({ RemoteHost: () => null }));
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
 vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
 vi.mock("../features/settings/Settings", () => ({ Settings: () => <div>settings-stub</div> }));
@@ -113,4 +114,23 @@ it("no shortcut fires while a menu is open: its keys are the menu's", async () =
   await userEvent.keyboard("{Control>},{/Control}");
   expect(screen.queryByRole("tab", { name: /Settings/ })).toBeNull();
   menu.remove();
+});
+
+it("a remote desktop that captures the keyboard gets the app's shortcuts too; without capture the app keeps them", async () => {
+  const opened = vi.fn();
+  const off = onOpenEditor(opened);
+  render(
+    <div>
+      <Shell />
+      <textarea aria-label="Captured desktop" data-keys="captured" />
+      <textarea aria-label="Free desktop" />
+    </div>,
+  );
+  await userEvent.click(screen.getByLabelText("Captured desktop"));
+  await userEvent.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
+  expect(opened).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByLabelText("Free desktop"));
+  await userEvent.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
+  expect(opened).toHaveBeenCalledWith("host", undefined);
+  off();
 });

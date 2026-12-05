@@ -6,6 +6,8 @@ import { FolderSettingsEditor } from "./FolderSettingsEditor";
 import { HostEditor } from "./HostEditor";
 import { AddVault } from "../vaults/AddVault";
 import { AddRemote } from "../settings/AddRemote";
+import { AddServer } from "../remote/AddServer";
+import { PasswordSignIn } from "../remote/PasswordSignIn";
 import { IdentityEditor } from "./IdentityEditor";
 import { AddPerson } from "../vaults/members/AddPerson";
 import { Invite } from "../vaults/members/Invite";
@@ -66,6 +68,10 @@ export function EditorFlyover() {
       {t?.kind === "join" && <JoinVault key={seq} onClose={closeSaved} />}
       {t?.kind === "share" && <ShareKeys key={seq} onClose={closeSaved} />}
       {t?.kind === "device" && <AddDevice key={seq} onClose={closeSaved} />}
+      {t?.kind === "guac-add" && <AddServer key={seq} onClose={closeSaved} />}
+      {t?.kind === "guac-signin" && (
+        <PasswordSignIn key={seq} serverId={t.serverId} fields={t.fields} onClose={closeSaved} />
+      )}
       {t?.kind === "replace" && (
         <ReplaceDevices key={seq} vaultId={t.vaultId} person={t.person} name={t.name} onClose={closeSaved} />
       )}

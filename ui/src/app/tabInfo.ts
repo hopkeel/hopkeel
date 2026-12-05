@@ -1,3 +1,4 @@
+import { protocolLabel } from "../features/remote/words";
 import type { ChainProgressDto, HostSummary } from "../bindings";
 import { useHosts } from "../state/hosts";
 import { HOP_LABEL, useSessions, type Session } from "../state/sessions";
@@ -33,6 +34,8 @@ export function envTag(tags: readonly string[]): "PROD" | "STG" | null {
 
 export function sessionStatus(s: Pick<Session, "state" | "error" | "progress">): Status {
   if (s.state !== "closed") return s.state;
+  // A remote desktop tab waiting on a sign-in (restored, signed out or expired): nothing failed, it isn't connected.
+  if (s.error?.kind === "SignedOut" || s.error?.kind === "SignInNeeded") return "idle";
   return s.error || s.progress.some((p) => p.state.type === "Failed") ? "failed" : "closed";
 }
 
@@ -53,6 +56,10 @@ export const isDirect = (s: Pick<Session, "progress">, hops: number) => Math.max
 export function routeLine(s: Session, hops: number): string {
   const n = Math.max(hops, s.progress.length);
   const status = sessionStatus(s);
+  // A remote desktop has no route of ours: the server reaches the desktop (M3b).
+  const rd = s.target.remote;
+  if (rd && status === "up") return `Remote desktop · ${protocolLabel(rd.protocol)} · ${rd.serverName}`;
+  if (rd && status === "connecting") return `Connecting · ${protocolLabel(rd.protocol)} · ${rd.serverName}`;
   // The local terminal has no route: it is a shell starting or running on this machine.
   if (s.target.local && status === "up") return "Running · local shell";
   if (s.target.local && status === "connecting") return "Starting shell";
