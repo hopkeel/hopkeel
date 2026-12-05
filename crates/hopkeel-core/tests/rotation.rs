@@ -648,3 +648,32 @@ fn any_member_marks_a_rotation_item() {
     assert_verifies(&c, &t.priya.ks);
     assert!(c.rotation_lists(&carol.ks).unwrap().is_empty(), "closed");
 }
+
+/// Review N10: a member revokes their own device whose name holds ", ": the own push check
+/// passes, and peers accept the change with its rotation list.
+#[test]
+fn a_member_revokes_a_device_whose_name_holds_a_comma() {
+    let t = team();
+    let work = dev("ana-work");
+    let mut m = member_of(&t.ana.ks, Role::Member);
+    m.devices.push(Device {
+        id: work.ks.device(),
+        name: "laptop, work".into(),
+        age: work.ks.age_recipient().to_string(),
+        ssh: work.ks.public_key().to_openssh().unwrap(),
+        added: 1,
+        added_by: None,
+    });
+    let mut v = t.v;
+    v.put_members(&m).unwrap();
+    let trusted = head(&v);
+    drop(v);
+    let (mut a, err) =
+        Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    a.remove_own_device(work.ks.device(), &|_, _| {}).unwrap();
+    assert!(files_of(&a, &head(&a))
+        .iter()
+        .any(|f| f.starts_with(".hopkeel/rotate/")));
+    assert_verifies(&a, &t.priya.ks);
+}

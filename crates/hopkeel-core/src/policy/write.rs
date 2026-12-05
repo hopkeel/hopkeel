@@ -114,19 +114,15 @@ fn own_list_ok(
     let (Some(was), Some(now)) = (devices(before)?, devices(after)?) else {
         return Ok(false);
     };
-    // The list names exactly the devices this change takes off (N4), as a revoke writes them.
-    let mut gone: Vec<&str> = was
+    // The list names exactly the devices this change takes off (N4), in the text a revoke or a
+    // replace writes: their names in members-file order, joined by ", " (never split: a name may
+    // hold ", " itself, N10).
+    let gone: Vec<&str> = was
         .iter()
         .filter(|d| !now.iter().any(|n| n.id == d.id))
         .map(|d| d.name.as_str())
         .collect();
-    let mut named: Vec<&str> = list
-        .device
-        .as_deref()
-        .map_or(vec![], |t| t.split(", ").collect());
-    gone.sort_unstable();
-    named.sort_unstable();
-    Ok(!gone.is_empty() && gone == named)
+    Ok(!gone.is_empty() && list.device.as_deref() == Some(gone.join(", ").as_str()))
 }
 
 /// A member's mark on a credential to rotate: spelt canonically; naming the signer; for an item of
@@ -418,7 +414,7 @@ mod tests {
         let mut two = w.staging.clone();
         let mut old = two.devices[0].clone();
         old.id = EntityId::new();
-        old.name = "old-phone".into();
+        old.name = "laptop, work".into();
         old.ssh = ssh_line();
         old.age = age_line();
         two.devices.push(old);
@@ -428,7 +424,8 @@ mod tests {
         let revoked = Some(w.staging.to_toml().unwrap().into_bytes());
         let path = crate::policy::rotation_list_path(EntityId::new());
         let name = w.staging.name.clone();
-        let ok = list_text(w.staging.id, &name, Some("old-phone"));
+        // A device name holding ", " (N10).
+        let ok = list_text(w.staging.id, &name, Some("laptop, work"));
         let st = w.staging.clone();
         assert!(may_all(
             &w,
@@ -437,14 +434,14 @@ mod tests {
             &path
         ));
         // Saying someone else left, by name or by person.
-        let lie = list_text(w.staging.id, "Priya", Some("old-phone"));
+        let lie = list_text(w.staging.id, "Priya", Some("laptop, work"));
         assert!(!may_all(
             &w,
             &st,
             &[(&mine, revoked.clone()), (&path, Some(lie))],
             &path
         ));
-        let other = list_text(w.prod.id, &w.prod.name, Some("old-phone"));
+        let other = list_text(w.prod.id, &w.prod.name, Some("laptop, work"));
         assert!(!may_all(
             &w,
             &st,
