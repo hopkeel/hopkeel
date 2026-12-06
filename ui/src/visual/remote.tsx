@@ -150,6 +150,41 @@ export function remoteScene(scene: string): Scene | null {
   const wait = WAIT[base] ?? '.rd[data-state="up"] .rd-display canvas';
   // The reconnecting scene waits for the retry's own words, not the first connect's.
   const pick = base === "rd-reconnecting" ? named("Reconnecting") : undefined;
+  // G7: the display focused and capturing (the strip says so), the clipboard panel open, and full screen with its bar.
+  const focusDisplay = (then: () => void) =>
+    when<HTMLElement>('.rd[data-state="up"] .rd-display canvas', () => {
+      const d = document.querySelector<HTMLElement>(".rd-display");
+      d?.focus();
+      d?.dispatchEvent(new FocusEvent("focus"));
+      d?.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      then();
+    });
+  if (base === "rd-captured")
+    return { focus: rd, after: (ready) => focusDisplay(() => when(".rd-strip-keys", () => settled(ready))) };
+  if (base === "rd-clip")
+    return {
+      focus: rd,
+      after: (ready) =>
+        focusDisplay(() =>
+          when<HTMLElement>('.rd-bar [aria-label="Clipboard"]', (b) => {
+            b.click();
+            when(".rd-clip textarea", () => setTimeout(() => settled(ready), 150));
+          }),
+        ),
+    };
+  if (base === "rd-full")
+    return {
+      focus: rd,
+      after: (ready) =>
+        when<HTMLElement>('.rd[data-state="up"] .rd-bar [aria-label="Full screen"]', (b) => {
+          b.click();
+          when<HTMLElement>('.rd[data-full] .rd-bar [aria-label="Exit full screen"]', (x) => {
+            // The bar shows while it holds focus, as it does when the pointer touches the top edge.
+            x.focus();
+            setTimeout(() => settled(ready), 250);
+          });
+        }),
+    };
   // The headless page never has focus, so focusing the display sends no focus event: send it, as a focused window does.
   if (base === "rd-hint")
     return {

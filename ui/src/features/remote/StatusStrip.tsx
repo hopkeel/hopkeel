@@ -19,12 +19,15 @@ const hostOf = (url: string | undefined) => {
  * reports them yet. */
 export function StatusStrip({
   sessionId,
+  up,
   engine,
   captured,
   desk,
   scaled,
 }: Readonly<{
   sessionId: string;
+  /** Connected: until then the strip holds its place and says nothing. */
+  up: boolean;
   engine: RefObject<Remote | null>;
   captured: boolean;
   desk: { width: number; height: number };
@@ -34,6 +37,7 @@ export function StatusStrip({
   const remote = useSessions((s) => s.sessions[sessionId]?.target.remote);
   const url = useRemote((s) => s.servers.find((x) => x.id === remote?.serverId)?.url);
   const via = hostOf(url) ?? remote?.serverName;
+  if (!up) return <div className="rd-strip" />;
   return (
     <div className="rd-strip">
       <span>

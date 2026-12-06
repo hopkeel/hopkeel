@@ -535,6 +535,11 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Reorder handle | grip (six dots) | icon, `aria-label` "Reorder <name>"; drag, or Alt+↑ / Alt+↓ |
   | More info | i in a circle | icon + tooltip (Base UI Tooltip, opens on hover and focus) |
   | Seal / unseal a value (P94) | padlock: open, filled when sealed | icon, `aria-pressed`, `aria-label` "Seal <name>" / "Unseal <name>" |
+  | Move a floating toolbar (remote desktop session) | grip (six dots) | icon, `aria-label` "Move toolbar"; drag, or ← / → |
+  | Send Ctrl+Alt+Del (remote desktop session) | the keys' glyphs ⌃⌥⌦ | icon, `aria-label` "Send Ctrl+Alt+Del" |
+  | Send keys (remote desktop session) | keyboard + chevron | icon, opens a menu of key combinations (menu items are text) |
+  | Clipboard panel (remote desktop session) | clipboard | icon, `aria-pressed` while its panel is open |
+  | Full screen / exit full screen | four corners pointing out / in | icon, tooltip with F11 |
   | Anything not listed | — | text (rule 4) |
 
   The circular arrow serves Refresh, Retry and Run again: on one surface pick **one** of those

@@ -75,18 +75,22 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
         else if (up) enterFullscreen(sessionId);
       }}
     >
-      <SessionToolbar
-        sessionId={sessionId}
-        title={title}
-        engine={engine}
-        captured={captured}
-        full={full}
-        remoteText={remoteText}
-        setRemoteText={setRemoteText}
-      />
+      {/* An ended session's way back is its card; the toolbar has nothing to act on. */}
+      {state !== "closed" && (
+        <SessionToolbar
+          sessionId={sessionId}
+          title={title}
+          engine={engine}
+          captured={captured}
+          full={full}
+          remoteText={remoteText}
+          setRemoteText={setRemoteText}
+        />
+      )}
       <div className="rd-stage" ref={host} onFocus={onFocus} onBlur={onBlur} />
-      {up && !full && (
-        <StatusStrip sessionId={sessionId} engine={engine} captured={captured} desk={desk} scaled={scaled} />
+      {/* Always there outside full screen: a strip that came with the first frame would resize the new desktop. */}
+      {!full && (
+        <StatusStrip sessionId={sessionId} up={up} engine={engine} captured={captured} desk={desk} scaled={scaled} />
       )}
       {state === "connecting" && (
         <div className="rd-over">
