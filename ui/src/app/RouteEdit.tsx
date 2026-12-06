@@ -51,7 +51,7 @@ export function useHopHost(hostId: string | null, index: number, label: string):
 }
 
 /** The pencil for saved host `hostId`: "Edit <name>…"; nothing when it is gone or its vault is read-only here. */
-export function HostPen({ hostId }: { hostId: string | null }) {
+export function HostPen({ hostId, className = "route-edit" }: { hostId: string | null; className?: string }) {
   const label = useHosts((s) => (hostId ? s.hosts.find((x) => x.id === hostId)?.label : undefined));
   // Re-checked as vaults change (a vault turning read-only takes the pencil away).
   useEditScope();
@@ -60,24 +60,31 @@ export function HostPen({ hostId }: { hostId: string | null }) {
     <IconButton
       icon="edit"
       label={`Edit ${label}…`}
-      className="route-edit"
+      className={className}
       onClick={() => requestEditor(hostTarget(hostId))}
     />
   );
 }
 
+/** The pencil for the identity host `hostId` signs in with: "Edit identity <name>…"; nothing while it has none or it
+ * may not be edited here. */
+export function IdentityPen({ hostId, className = "route-edit" }: { hostId: string | null; className?: string }) {
+  const name = useHosts((s) => (hostId ? s.hosts.find((x) => x.id === hostId)?.identity : null));
+  useEditScope();
+  const edit = name ? sessionEditItems(hostId).find((x) => x.id === "edit-identity") : undefined;
+  return edit ? (
+    <IconButton icon="edit" label={`Edit identity ${name}…`} className={className} onClick={edit.onClick} />
+  ) : null;
+}
+
 /** "Signs in as ops", with its pencil while that identity may be edited here. */
 export function IdentityLine({ hostId }: { hostId: string | null }) {
   const name = useHosts((s) => (hostId ? s.hosts.find((x) => x.id === hostId)?.identity : null));
-  useEditScope();
   if (!hostId || !name) return null;
-  const edit = sessionEditItems(hostId).find((x) => x.id === "edit-identity");
   return (
     <span className="route-ident">
       Signs in as {name}
-      {edit && (
-        <IconButton icon="edit" label={`Edit identity ${name}…`} className="route-edit" onClick={edit.onClick} />
-      )}
+      <IdentityPen hostId={hostId} />
     </span>
   );
 }

@@ -12,6 +12,7 @@ import "./builtin";
 import "./rail.css";
 import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
 import { sessionEditItems } from "../../app/editTargets";
+import { HostPen, IdentityPen } from "../../app/RouteEdit";
 
 const BUILT_IN = "Built into Hopkeel";
 
@@ -94,6 +95,7 @@ function CardView({
   const raf = useRef(0);
   const uid = useId();
   const menu = useItemMenu();
+  const hostId = ctx.session?.target.local ? null : (ctx.host?.id ?? null);
   // A card with only a summary to show (a direct route) is just its header.
   const empty = !hasBody(body);
   const sum = card.summaryWhenCollapsed && !collapsed && !empty ? null : card.summary?.(ctx);
@@ -185,12 +187,10 @@ function CardView({
           </button>
         </h3>
         {action && <span className="rcard-sum rcard-act">{action}</span>}
-        <CardMenu
-          m={menu}
-          card={card}
-          hostId={ctx.session?.target.local ? null : (ctx.host?.id ?? null)}
-          onMove={(dir) => move(dir, false)}
-        />
+        {/* The host's details edit in place (owner, 2026-12-05): the Host card its host, the Login card its identity. */}
+        {card.id === "core.host" && <HostPen hostId={hostId} className="rcard-edit" />}
+        {card.id === "core.login" && <IdentityPen hostId={hostId} className="rcard-edit" />}
+        <CardMenu m={menu} card={card} hostId={hostId} onMove={(dir) => move(dir, false)} />
       </div>
       {!empty && (
         <div id={`${uid}-b`} className="rcard-body" hidden={collapsed}>

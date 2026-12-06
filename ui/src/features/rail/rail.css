@@ -155,6 +155,34 @@
   color: var(--text);
 }
 
+/* A pencil beside what the card shows (owner, 2026-12-05): quiet as the ⋯, in sight on hover or focus. */
+.rcard-edit {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+}
+.rcard-head > .rcard-edit {
+  margin: 7px 0;
+}
+.route-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.route-stop > .rcard-edit {
+  margin: -5px 0;
+}
+.rcard:hover .rcard-edit,
+.rcard-edit:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .rcard-edit {
+    opacity: 1;
+  }
+}
+
 /* Body: key/value rows. */
 .rcard-body {
   padding: 2px 12px 12px 32px;
