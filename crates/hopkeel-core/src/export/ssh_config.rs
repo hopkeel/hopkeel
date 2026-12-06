@@ -393,6 +393,7 @@ mod tests {
         }
         /// A folder name an old vault may hold but a new folder may not take (`*`, `"`): written
         /// under another name, renamed on disk, then reloaded.
+        #[cfg(unix)]
         fn add_old(&mut self, f: &str, h: Host) -> EntityId {
             let id = self.add(&["old"], h);
             let root = self.dir.path().join("vault");
@@ -538,6 +539,8 @@ mod tests {
         assert_eq!(a.jump, Some(vec![s.id]));
     }
 
+    // The old folder names (`*`, `"`) cannot be created on a Windows filesystem.
+    #[cfg(unix)]
     #[test]
     fn folder_names_are_slugified_and_validated_only_when_used() {
         let mut e = env();

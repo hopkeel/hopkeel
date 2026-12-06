@@ -643,6 +643,15 @@ pub(crate) mod server_tests {
                     }
                 }
                 let req = String::from_utf8_lossy(&req).into_owned();
+                // Drain the body: closing with unread bytes resets the connection on Windows,
+                // before the client reads the reply.
+                let body = req
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let _ = std::io::copy(&mut (&mut s).take(body), &mut std::io::sink());
                 let out = reply(&req);
                 let _ = tx.send(req);
                 let _ = s.write_all(&out);
