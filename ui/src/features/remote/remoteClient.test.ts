@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GuacTunnelEvent } from "../../bindings";
+import type { GuacClipboard, GuacTunnelEvent } from "../../bindings";
 import { createRemote, KEYS, type Remote, type RemoteOpts } from "./remoteClient";
 import type { TunnelIpc } from "./tunnel";
 
@@ -41,7 +41,7 @@ function harness(over: Partial<RemoteOpts> = {}) {
   const opts: RemoteOpts = {
     ipc,
     size: () => ({ width: 800, height: 600, dpi: 96 }),
-    clipboard: () => false,
+    clipboard: () => "Off",
     visible: () => true,
     onState: (s) => states.push(s),
     onEnd: (e) => ends.push(e),
@@ -185,7 +185,7 @@ describe("a remote desktop client", () => {
     expect(off.sent.join("")).not.toContain("clipboard");
     off.r.disconnect();
 
-    const on = harness({ clipboard: () => true });
+    const on = harness({ clipboard: () => "Both" });
     remote = on.r;
     on.r.connect();
     await flush();
@@ -297,22 +297,41 @@ describe("a remote desktop client", () => {
   it("follows the clipboard switch live", async () => {
     const write = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
-    let share = true;
+    let share: GuacClipboard = "Both";
     const h = harness({ clipboard: () => share });
     remote = h.r;
     h.r.connect();
     await flush();
-    share = false;
+    share = "Off";
     h.data("9.clipboard,1.0,10.text/plain;4.blob,1.0,8.aGVsbG8=;3.end,1.0;");
     h.r.pushClipboard("secret");
     await flush();
     await flush();
     expect(write).not.toHaveBeenCalled();
     expect(h.sent.join("")).not.toContain("clipboard");
-    share = true;
+    share = "Both";
     h.data("9.clipboard,1.1,10.text/plain;4.blob,1.1,8.aGVsbG8=;3.end,1.1;");
     await flush();
     expect(write).toHaveBeenCalledWith("hello");
+  });
+
+  // G7: each direction on its own.
+  it.each([
+    ["ToThisComputer", true, false],
+    ["ToRemote", false, true],
+  ] as const)("with %s, passes text only that way", async (mode, here, there) => {
+    const write = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    const h = harness({ clipboard: () => mode });
+    remote = h.r;
+    h.r.connect();
+    await flush();
+    h.data("9.clipboard,1.0,10.text/plain;4.blob,1.0,8.aGVsbG8=;3.end,1.0;");
+    h.r.pushClipboard("from here");
+    await flush();
+    await flush();
+    expect(write).toHaveBeenCalledTimes(here ? 1 : 0);
+    expect(h.sent.join("").includes(btoa("from here"))).toBe(there);
   });
 
   // M10: a tab in the background never overwrites this device's clipboard.
@@ -320,7 +339,7 @@ describe("a remote desktop client", () => {
     const write = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
     let shown = false;
-    const h = harness({ clipboard: () => true, visible: () => shown });
+    const h = harness({ clipboard: () => "Both", visible: () => shown });
     remote = h.r;
     h.r.connect();
     await flush();

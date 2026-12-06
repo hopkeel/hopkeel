@@ -347,7 +347,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 - **TB-03** Capabilities are minimal. Today they are the app's own `allow-*` permissions plus
   `core:event:default`, `dialog:allow-open`, `dialog:allow-save` (the ssh_config export's save dialog; the path is validated in Rust) and the custom window frame's `core:window:*` set
   (minimize, toggle-maximize, internal-toggle-maximize for the drag region's double-click, close,
-  start-dragging, is-maximized). Edge resizing is native (tauri-runtime-wry), so
+  start-dragging, is-maximized), plus `set-fullscreen` for a remote desktop tab's Full screen action (M3b G7). Edge resizing is native (tauri-runtime-wry), so
   `start-resize-dragging` is not granted. `src-tauri/tauri.macos.conf.json` replaces the whole
   `app.windows` array (JSON Merge Patch), so it repeats title, width, height, minWidth and
   `dragDropEnabled`: keep it in sync with `tauri.conf.json`. `src-tauri/tauri.windows.conf.json` does the same on

@@ -2541,6 +2541,7 @@ dependencies = [
  "arboard",
  "async-trait",
  "dirs 6.0.0",
+ "gtk",
  "hopkeel-core",
  "nix 0.28.0",
  "secrecy",

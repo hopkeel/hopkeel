@@ -12,9 +12,9 @@ mod transfers;
 mod storage_seam;
 
 use commands::{
-    activity, changes, conflicts, devices, edit, env_clip, ext, guac, hosts, invites, keys, links,
-    local, members, nearby, outbox, prompt, refused, rotation, run, run_on_connect, session, sftp,
-    signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
+    activity, changes, conflicts, devices, edit, env_clip, ext, grab, guac, hosts, invites, keys,
+    links, local, members, nearby, outbox, prompt, refused, rotation, run, run_on_connect, session,
+    sftp, signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -213,6 +213,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             guac::guac_send,
             guac::guac_ack,
             guac::guac_close,
+            grab::guac_grab_keyboard,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()
@@ -297,6 +298,8 @@ fn main() {
         // (a reload, a crash recovery): end them rather than hold them for acks that never come.
         .on_page_load(|w, p| {
             if w.label() == "main" && p.event() == tauri::webview::PageLoadEvent::Started {
+                // No tab is left to let go of the keyboard.
+                grab::release(tauri::Manager::app_handle(w));
                 if let Some(st) = tauri::Manager::try_state::<std::sync::Arc<state::AppState>>(w) {
                     st.guac_close_all();
                 }
@@ -322,6 +325,12 @@ fn main() {
             event: tauri::WindowEvent::Focused(true),
             ..
         } => sync_service::tick(&state, &emitter, sync_service::Trigger::Focus),
+        // A remote desktop's keyboard grab never outlives the window's focus (M3b G7).
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Focused(false) | tauri::WindowEvent::Destroyed,
+            ..
+        } if label == "main" => grab::release(_app),
         _ => {}
     });
 }

@@ -74,7 +74,7 @@ const SERVER: GuacServer = {
   url: "https://desktops.example/",
   stay_signed_in: false,
   can_stay_signed_in: true,
-  share_clipboard: false,
+  clipboard: "Off",
   state: { kind: "SignedIn", username: "ben" },
 };
 const RDP: RemoteTarget = {
@@ -269,17 +269,22 @@ describe("a remote desktop tab", () => {
     Object.defineProperty(navigator, "clipboard", { value: { readText }, configurable: true });
     openTab();
     act(() => last().opts.onState("up"));
-    expect(last().opts.clipboard()).toBe(false);
+    expect(last().opts.clipboard()).toBe("Off");
     last().stage.dispatchEvent(new Event("pointerdown"));
     expect(readText).not.toHaveBeenCalled();
-    act(() => useRemote.setState({ servers: [{ ...SERVER, share_clipboard: true }] }));
-    expect(last().opts.clipboard()).toBe(true);
+    act(() => useRemote.setState({ servers: [{ ...SERVER, clipboard: "Both" }] }));
+    expect(last().opts.clipboard()).toBe("Both");
     last().stage.dispatchEvent(new Event("pointerdown"));
     await act(async () => {});
     expect(readText).toHaveBeenCalledTimes(1);
     expect(last().calls).toContain("clip copied here");
-    act(() => useRemote.setState({ servers: [{ ...SERVER, share_clipboard: false }] }));
+    act(() => useRemote.setState({ servers: [{ ...SERVER, clipboard: "Off" }] }));
     last().stage.dispatchEvent(new Event("pointerdown"));
+    expect(readText).toHaveBeenCalledTimes(1);
+    // G7: remote to this computer only never reads this device's clipboard.
+    act(() => useRemote.setState({ servers: [{ ...SERVER, clipboard: "ToThisComputer" }] }));
+    last().stage.dispatchEvent(new Event("pointerdown"));
+    await act(async () => {});
     expect(readText).toHaveBeenCalledTimes(1);
   });
 

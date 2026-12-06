@@ -25,7 +25,7 @@ const SERVER: GuacServer = {
   url: "https://desktops.example/",
   stay_signed_in: false,
   can_stay_signed_in: true,
-  share_clipboard: false,
+  clipboard: "Off",
   state: { kind: "SignedOut" },
 };
 const CONN: GuacConnection = { id: "1", data_source: "postgresql", name: "Office RDP", protocol: "rdp", groups: [] };

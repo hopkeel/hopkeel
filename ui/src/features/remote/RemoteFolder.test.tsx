@@ -32,7 +32,7 @@ const server = (state: GuacServer["state"]): GuacServer => ({
   url: "https://desktops.example/",
   stay_signed_in: false,
   can_stay_signed_in: true,
-  share_clipboard: false,
+  clipboard: "Off",
   state,
 });
 const IN = server({ kind: "SignedIn", username: "ben" });

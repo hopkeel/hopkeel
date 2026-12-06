@@ -19,7 +19,7 @@ export const RD_SERVERS: GuacServer[] = [
     url: "https://desktops.example.com/guacamole/",
     stay_signed_in: false,
     can_stay_signed_in: true,
-    share_clipboard: false,
+    clipboard: "Off",
     state: signedOut
       ? { kind: "SignedOut" }
       : signingIn
@@ -32,7 +32,7 @@ export const RD_SERVERS: GuacServer[] = [
     url: "https://lab.example.net/",
     stay_signed_in: false,
     can_stay_signed_in: true,
-    share_clipboard: true,
+    clipboard: "Both",
     state: { kind: "SignedOut" },
   },
 ];

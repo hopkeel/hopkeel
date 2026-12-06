@@ -364,7 +364,7 @@ export const commands = {
 	 *  Changes a server's choices; a `null` leaves one as it is. Turning "Stay signed in" off
 	 *  wipes the kept identity provider cookies.
 	 */
-	guacSetServerOptions: (serverId: string, staySignedIn: boolean | null, shareClipboard: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_set_server_options", { serverId, staySignedIn, shareClipboard }, options),
+	guacSetServerOptions: (serverId: string, staySignedIn: boolean | null, clipboard: GuacClipboard | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_set_server_options", { serverId, staySignedIn, clipboard }, options),
 	/**
 	 *  Signs in to a server. With no answers: a password server answers `Needs` with its fields; a
 	 *  single sign-on server opens the sign-in window and answers once it is done. Errors in plain
@@ -405,6 +405,12 @@ export const commands = {
 	guacAck: (sessionId: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_ack", { sessionId, bytes }, options),
 	/**  Closes a remote desktop session; its tab then gets `Closed`. */
 	guacClose: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("guac_close", { sessionId }, options),
+	/**
+	 *  Grabs (`on`) or lets go of the keyboard for the main window. Returns whether it is grabbed
+	 *  now: `false` on platforms without an OS-level grab, while the window isn't focused, or when
+	 *  the system refused it (the webview's own capture still works).
+	 */
+	guacGrabKeyboard: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("guac_grab_keyboard", { on }, options),
 };
 
 /* Constants */
@@ -1015,6 +1021,13 @@ export type GuacAnswer = {
 	value: string,
 };
 
+/**  Which way clipboard text passes between this computer and a server's desktops (M3b-R7, G7). */
+export type GuacClipboard = "Off" | 
+/**  Remote desktop to this computer only. */
+"ToThisComputer" | 
+/**  This computer to the remote desktop only. */
+"ToRemote" | "Both";
+
 /**  A connection the signed-in user may open. */
 export type GuacConnection = {
 	id: string,
@@ -1063,7 +1076,7 @@ export type GuacServer = {
 	name: string,
 	url: string,
 	stay_signed_in: boolean,
-	share_clipboard: boolean,
+	clipboard: GuacClipboard,
 	/**
 	 *  Whether "Stay signed in" can be offered on this device: not on macOS before 14, which
 	 *  can't keep a sign-in's cookies apart from the app's (every sign-in is private there).

@@ -7,7 +7,7 @@ import { useSessions, type RemoteTarget } from "../../state/sessions";
 import { HINT_KEY } from "./capture";
 import { deviceSize, remoteIpc } from "./ipc";
 import type { DisplaySize } from "./tunnel";
-import { createRemote, type Remote } from "./remoteClient";
+import { createRemote, toRemote, type Remote } from "./remoteClient";
 import { isSignedIn, onGuacEvent, serverOf, useRemote } from "./store";
 import { captureOf, mutedOf, setReconnecting, setRetriedAt, useRemoteTabs } from "./tabState";
 import type { TunnelEnd } from "./tunnel";
@@ -129,7 +129,7 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
     // An attempt the user started (not the automatic one) gives the next drop its try back.
     if (!tabs.reconnecting[id]) setRetriedAt(id, null);
     // Read live, as the core's filter is: the switch can change while the session is open.
-    const sharing = () => !!serverOf(remote.serverId)?.share_clipboard;
+    const sharing = () => serverOf(remote.serverId)?.clipboard ?? "Off";
     let wasUp = false;
     const ended = (e: TunnelEnd) => {
       const st = useSessions.getState();
@@ -187,8 +187,8 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
     r.setMuted(mutedOf(tabs, id));
     let lastClip = "";
     const pull = () => {
-      // Only with the clipboard shared now, only inside a user gesture (TB-09): this device's text to the desktop.
-      if (!sharing()) return;
+      // Only while text may go to the remote, only inside a user gesture (TB-09): this device's text to the desktop.
+      if (!toRemote(sharing())) return;
       void navigator.clipboard
         ?.readText?.()
         .then((t) => {

@@ -486,6 +486,7 @@ fn saml_sign_in_ends_with_a_state_that_is_exchanged_once() {
 // ---- The tunnel (G3): RDP first, then VNC and SSH ---------------------------------------------
 
 use hopkeel_core::guac::protocol;
+use hopkeel_core::guac::servers::Clipboard;
 use hopkeel_core::guac::tunnel::{Control, TunnelEnd, TunnelParams};
 
 /// What a test saw on a tunnel: every batch handed to the app, in order, and how it ended.
@@ -559,7 +560,7 @@ async fn first_frame(g: &Server, session: &Session, conn: &Connection) -> bool {
     };
     let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-    let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
+    let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(Clipboard::Off)));
     let deadline = tokio::time::Instant::now() + FIRST_FRAME;
     let mut all = String::new();
     let mut drew = false;
@@ -618,7 +619,7 @@ fn watch_tunnel(
             let t = g.open_tunnel(&session, &params).await.unwrap();
             let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
             let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-            let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
+            let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(Clipboard::Off)));
             let mut seen = Watched {
                 batches: vec![],
                 end: None,
@@ -796,7 +797,7 @@ fn a_signed_out_token_cannot_open_a_tunnel() {
             Ok(t) => {
                 let (_in_tx, in_rx) = tokio::sync::mpsc::channel(4);
                 let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-                let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
+                let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(Clipboard::Off)));
                 while out_rx.recv().await.is_some() {}
                 Ok(relay.await.unwrap())
             }
@@ -833,7 +834,7 @@ fn a_connection_in_use_is_refused_in_plain_words_not_as_a_sign_in() {
         let t = g.open_tunnel(&session, &params).await.unwrap();
         let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
         let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-        let first = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
+        let first = tokio::spawn(t.run(in_rx, out_tx, Control::new(Clipboard::Off)));
         let mut all = String::new();
         let deadline = tokio::time::Instant::now() + FIRST_FRAME;
         while !draws_a_frame(&all) {
@@ -856,7 +857,7 @@ fn a_connection_in_use_is_refused_in_plain_words_not_as_a_sign_in() {
             Ok(t) => {
                 let (_in2, in_rx2) = tokio::sync::mpsc::channel(4);
                 let (out_tx2, mut out_rx2) = tokio::sync::mpsc::channel(8);
-                let relay = tokio::spawn(t.run(in_rx2, out_tx2, Control::new(false)));
+                let relay = tokio::spawn(t.run(in_rx2, out_tx2, Control::new(Clipboard::Off)));
                 while out_rx2.recv().await.is_some() {}
                 relay.await.unwrap()
             }
@@ -910,7 +911,7 @@ fn the_token_never_reaches_the_app() {
                 shown.push(format!("{t:?}"));
                 let (_in_tx, in_rx) = tokio::sync::mpsc::channel(4);
                 let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
-                let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(false)));
+                let relay = tokio::spawn(t.run(in_rx, out_tx, Control::new(Clipboard::Off)));
                 while let Some(b) = out_rx.recv().await {
                     shown.push(b);
                 }

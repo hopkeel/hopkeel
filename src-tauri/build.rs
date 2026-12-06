@@ -192,6 +192,7 @@ const COMMANDS: &[&str] = &[
     "guac_send",
     "guac_ack",
     "guac_close",
+    "guac_grab_keyboard",
 ];
 
 fn main() {

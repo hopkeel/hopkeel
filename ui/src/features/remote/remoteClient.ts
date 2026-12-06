@@ -1,5 +1,6 @@
 // One remote desktop session's client: the library's display, keyboard, mouse, touch, clipboard and sound, wired to
 // the tunnel over the app's channel. React-free: `useRemoteSession` owns its life and mounts `stage` in the tab.
+import type { GuacClipboard } from "../../bindings";
 import { Guacamole } from "./guacamole";
 import { createTunnel, type DisplaySize, type TunnelEnd, type TunnelIpc } from "./tunnel";
 
@@ -25,12 +26,17 @@ export type KeyCombo = keyof typeof KEYS;
 /** How long Escape is held to hand the keyboard back to the app. */
 export const RELEASE_MS = 1000;
 
+/** Whether text copied on the remote desktop may reach this computer. */
+export const toThisComputer = (c: GuacClipboard) => c === "ToThisComputer" || c === "Both";
+/** Whether text copied on this computer may reach the remote desktop. */
+export const toRemote = (c: GuacClipboard) => c === "ToRemote" || c === "Both";
+
 export type RemoteOpts = {
   ipc: TunnelIpc;
   /** The display to open with: the tab's size in device pixels. */
   size: () => DisplaySize;
-  /** The server's "Share the clipboard with remote sessions", as it is now (off: no clipboard either way). */
-  clipboard: () => boolean;
+  /** The server's "Share the clipboard" setting as it is now: which way text may pass. */
+  clipboard: () => GuacClipboard;
   /** Whether the tab is on screen: a tab in the background never writes this device's clipboard. */
   visible: () => boolean;
   /** The first frame is drawn. */
@@ -55,7 +61,7 @@ export type Remote = {
   sendKeys: (combo: readonly number[]) => void;
   /** Releases every key the desktop thinks is down (focus left the display). */
   releaseKeys: () => void;
-  /** Text from this device's clipboard to the desktop's (only with the clipboard shared). */
+  /** Text from this device's clipboard to the desktop's (only while text may go to the remote). */
   pushClipboard: (text: string) => void;
   setMuted: (muted: boolean) => void;
   /** Wraps a sound stream so it is dropped while muted (exposed for tests). */
@@ -174,14 +180,14 @@ export function createRemote(o: RemoteOpts): Remote {
   };
 
   client.onclipboard = (stream, mimetype) => {
-    // Text only (M3b-R7), with the switch on now; the value is never logged or kept.
-    if (!o.clipboard() || !mimetype.startsWith("text/")) return;
+    // Text only (M3b-R7), while text may come to this computer; the value is never logged or kept.
+    if (!toThisComputer(o.clipboard()) || !mimetype.startsWith("text/")) return;
     const reader = new Guacamole.StringReader(stream);
     let text = "";
     reader.ontext = (t) => void (text += t);
-    // Written only while the tab is on screen and the switch is still on.
+    // Written only while the tab is on screen and the setting still allows it.
     reader.onend = () => {
-      if (o.clipboard() && o.visible()) void navigator.clipboard?.writeText(text).catch(() => {});
+      if (toThisComputer(o.clipboard()) && o.visible()) void navigator.clipboard?.writeText(text).catch(() => {});
     };
   };
 
@@ -219,7 +225,7 @@ export function createRemote(o: RemoteOpts): Remote {
     sendKeys,
     releaseKeys: () => keyboard.reset(),
     pushClipboard: (text) => {
-      if (!o.clipboard() || !text) return;
+      if (!toRemote(o.clipboard()) || !text) return;
       const writer = new Guacamole.StringWriter(client.createClipboardStream("text/plain"));
       writer.sendText(text);
       writer.sendEnd();

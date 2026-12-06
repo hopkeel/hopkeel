@@ -25,7 +25,7 @@ const server = (p: Partial<GuacServer> = {}): GuacServer => ({
   url: "https://desktops.example/",
   stay_signed_in: false,
   can_stay_signed_in: true,
-  share_clipboard: false,
+  clipboard: "Off",
   state: { kind: "SignedOut" },
   ...p,
 });
@@ -64,18 +64,24 @@ it("says how each server signs in", () => {
   expect(within(row("Okta")).getByText("Signs in at acme.okta.com")).toBeInTheDocument();
 });
 
-it("both switches start off and save one option each", async () => {
+it("both options start off and save one option each", async () => {
   setup([server()], { srv: SSO });
   const stay = screen.getByRole("switch", { name: "Stay signed in to login.microsoftonline.com" });
-  const clip = screen.getByRole("switch", { name: "Share the clipboard with remote sessions" });
+  const clip = screen.getByRole("radiogroup", { name: "Share the clipboard" });
   expect(stay).toHaveAttribute("aria-checked", "false");
-  expect(clip).toHaveAttribute("aria-checked", "false");
+  expect(within(clip).getByRole("radio", { name: "Off" })).toHaveAttribute("aria-checked", "true");
   expect(screen.getByText(/keeps the identity provider's sign-in between app restarts/i)).toBeInTheDocument();
   await userEvent.click(stay);
   expect(cmd.guacSetServerOptions).toHaveBeenCalledWith("srv", true, null);
   expect(stay).toHaveAttribute("aria-checked", "true");
-  await userEvent.click(clip);
-  expect(cmd.guacSetServerOptions).toHaveBeenCalledWith("srv", null, true);
+  await userEvent.click(within(clip).getByRole("radio", { name: "To this computer" }));
+  expect(cmd.guacSetServerOptions).toHaveBeenCalledWith("srv", null, "ToThisComputer");
+  expect(within(clip).getByRole("radio", { name: "To this computer" })).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByText(/Nothing goes from here to the remote/)).toBeInTheDocument();
+  // Arrow keys move the choice, as in any radio group.
+  await userEvent.keyboard("{ArrowRight}");
+  expect(cmd.guacSetServerOptions).toHaveBeenLastCalledWith("srv", null, "ToRemote");
+  expect(within(clip).getByRole("radio", { name: "To the remote" })).toHaveFocus();
 });
 
 it("a password server has no identity provider to stay signed in to", () => {
@@ -146,5 +152,5 @@ it("a refused address keeps the form and says why", async () => {
 it("where this device can't keep a sign-in apart (macOS before 14), Stay signed in isn't offered", () => {
   setup([server({ can_stay_signed_in: false })], { srv: SSO });
   expect(screen.queryByRole("switch", { name: /Stay signed in/ })).toBeNull();
-  expect(screen.getByRole("switch", { name: "Share the clipboard with remote sessions" })).toBeInTheDocument();
+  expect(screen.getByRole("radiogroup", { name: "Share the clipboard" })).toBeInTheDocument();
 });
