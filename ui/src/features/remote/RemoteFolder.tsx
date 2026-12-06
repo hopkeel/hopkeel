@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { GuacConnection } from "../../bindings";
 import { useSessions } from "../../state/sessions";
 import type { Sel } from "../hosts/FolderTree";
 import type { RailCardCtx } from "../rail/cards";
 import { subFolders } from "../hosts/FolderRow";
 import { IconButton } from "../../app/icons";
-import { Beta } from "./Beta";
 import { cantOpen, ConnectionGrid, type Row } from "./ConnectionGrid";
 import { cancelSignIn, loadConnections, pick, signIn, signOut, useRemote, waitWords } from "./store";
+import { isPool } from "./words";
 import "./hosts.css";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the connection's details cards on load
 import "./railCards";
@@ -18,7 +18,7 @@ type At = Extract<Sel, { kind: "remote" }>;
 export function openConnection(serverId: string, c: GuacConnection) {
   const s = useRemote.getState().servers.find((x) => x.id === serverId);
   // A pool's id is its group's: opened as a connection it would be another connection, or none.
-  if (!s || c.pool) return;
+  if (!s || isPool(c)) return;
   useSessions.getState().open(
     {
       remote: {
@@ -45,7 +45,7 @@ export function useRemotePick(sel: Sel): RailCardCtx["remote"] {
   const c = useRemote((r) => {
     const l = p && r.conns[p.server];
     return p && l?.status === "loaded"
-      ? l.list.find((x) => x.pool === p.c.pool && x.id === p.c.id && x.data_source === p.c.data_source)
+      ? l.list.find((x) => isPool(x) === isPool(p.c) && x.id === p.c.id && x.data_source === p.c.data_source)
       : undefined;
   });
   return p && server && c ? { server, c, view: p.view } : null;
@@ -97,6 +97,11 @@ export function RemoteFolder({ sel, onSelect }: Readonly<{ sel: At; onSelect: (s
         .flatMap(withViews),
     ];
   }, [conns, filter, sel.path]);
+  const onCurrent = useCallback(
+    (r: Row | null) =>
+      !r || r.kind === "group" ? pick(id, null) : r.kind === "view" ? pick(id, r.of, r.name) : pick(id, r.c),
+    [id],
+  );
   if (!server) return null;
 
   const crumbs = [server.name, ...sel.path];
@@ -118,8 +123,7 @@ export function RemoteFolder({ sel, onSelect }: Readonly<{ sel: At; onSelect: (s
                 {seg}
               </button>
             </span>
-          ))}{" "}
-          <Beta />
+          ))}
         </nav>
         {who !== null && (
           <span className="rf-who">
@@ -180,18 +184,20 @@ export function RemoteFolder({ sel, onSelect }: Readonly<{ sel: At; onSelect: (s
               empty={filter.trim() ? "No connections match." : "No connections here."}
               onGroup={(name) => onSelect({ kind: "remote", server: id, path: [...sel.path, name] })}
               onOpen={(c) => openConnection(id, c)}
-              onCurrent={(r) =>
-                r.kind === "group" ? pick(id, null) : r.kind === "view" ? pick(id, r.of, r.name) : pick(id, r.c)
-              }
+              onCurrent={onCurrent}
             />
           ) : (
             <p role="status" className="dim">
               Loading connections…
             </p>
           )}
+          {/* Board GuacHosts' wording, except that pools and shared views don't open in Hopkeel yet. */}
           <p className="hint dim small">
-            Double-click or Enter to open · folders are the server's connection groups · its connections and logins are
-            managed on the server
+            Folders mirror the server's connection groups, nested as deep as the server has them. Icons show the type: a
+            monitor for a remote desktop (RDP or VNC), a prompt for a terminal (SSH), stacked screens for a pool, where
+            the server picks a free machine. A shared view sits under its connection; Hopkeel can't open pools or shared
+            views yet. You see only what your Guacamole account may read; connections, credentials and permissions are
+            managed on the server.
           </p>
         </>
       )}

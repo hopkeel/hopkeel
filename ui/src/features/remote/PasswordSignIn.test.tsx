@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GuacField } from "../../bindings";
@@ -34,7 +34,7 @@ beforeEach(() => {
 const fill = async () => {
   await userEvent.type(screen.getByLabelText("Username"), "ben");
   await userEvent.type(screen.getByLabelText("Password"), "s3cret");
-  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
 };
 
 it("signs in with a username and password, and closes", async () => {
@@ -122,6 +122,21 @@ it("a code the server wants set up first is explained, not asked for", async () 
   await fill();
   expect(await screen.findByRole("alert")).toHaveTextContent(/set up a one-time code/i);
   expect(screen.queryByLabelText("One-time code")).toBeNull();
+  // Sign-in can't go on here, so the password isn't kept (review 9).
+  expect(screen.getByLabelText("Password")).toHaveValue("");
+});
+
+it("Cancel works while a round is out, and its late answer is dropped (review I2)", async () => {
+  let answer: (v: unknown) => void = () => {};
+  cmd.guacSignIn.mockReturnValueOnce(new Promise((r) => (answer = r)));
+  const done = vi.fn();
+  render(<PasswordSignIn serverId="srv" fields={[USER, PASS]} onClose={done} />);
+  await fill();
+  expect(screen.getByRole("status")).toHaveTextContent("Signing in");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(done).toHaveBeenCalledTimes(1);
+  await act(async () => answer({ kind: "SignedIn", username: "ben" }));
+  expect(done).toHaveBeenCalledTimes(1);
 });
 
 it("the password never leaves the form: nothing of it is in the store", async () => {
@@ -140,6 +155,6 @@ it("Back from the code returns to the first step with its answers, the code drop
   expect(screen.getByLabelText("Username")).toHaveValue("ben");
   expect(screen.getByLabelText("Password")).toHaveValue("s3cret");
   cmd.guacSignIn.mockResolvedValueOnce({ kind: "Needs", fields: [CODE] });
-  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
   expect(await screen.findByLabelText("One-time code")).toHaveValue("");
 });

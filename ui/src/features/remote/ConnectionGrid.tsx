@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { GuacConnection } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { TypeIcon } from "./TypeIcon";
-import { protocolLabel, protocolWord } from "./words";
+import { isPool, protocolLabel, protocolWord } from "./words";
 
 /** A group, a connection, or one of a connection's shared views (listed under it). */
 export type Row =
@@ -14,21 +14,24 @@ const rowKey = (r: Row) =>
     ? `g:${r.name}`
     : r.kind === "view"
       ? `v:${r.of.data_source}:${r.of.id}:${r.name}`
-      : `${r.c.pool ? "p" : "c"}:${r.c.data_source}:${r.c.id}`;
+      : `${isPool(r.c) ? "p" : "c"}:${r.c.data_source}:${r.c.id}`;
 
 /** Why a row can't open, or null when it can. */
 export const cantOpen = (r: Row): string | null =>
   r.kind === "view"
     ? "Hopkeel can't open a shared view yet."
-    : r.kind === "conn" && r.c.pool
+    : r.kind === "conn" && isPool(r.c)
       ? "Hopkeel can't open a pool yet."
       : null;
 
 const HELD = "Held by the server";
+/** "3 of 4 busy" (board GuacHosts); just the size when the server sent no usable count. */
+const poolWords = (busy: number | null, of: number) =>
+  of === 0 ? "Pool" : busy == null ? `Pool of ${of}` : `${Math.min(busy, of)} of ${of} busy`;
 function cells(r: Row): [string, string] {
   if (r.kind === "group") return ["Group", ""];
   if (r.kind === "view") return [`View of ${r.of.name}`, "—"];
-  if (r.c.pool) return [r.c.active ? `Pool · ${r.c.active} in use` : "Pool", HELD];
+  if (r.c.pool != null) return [poolWords(r.c.active, r.c.pool), HELD];
   return [protocolWord(r.c.protocol), HELD];
 }
 
@@ -45,8 +48,9 @@ export function ConnectionGrid({
   empty: string;
   onGroup: (name: string) => void;
   onOpen: (c: GuacConnection) => void;
-  /** The row the keyboard or the pointer is on: the details card follows it. */
-  onCurrent?: (r: Row) => void;
+  /** The row the keyboard or the pointer is on, or null for an empty list: the details card follows it. Keep it
+   * stable (useCallback): a new one each render reports the row again. */
+  onCurrent?: (r: Row | null) => void;
 }>) {
   const [cur, setCur] = useState(0);
   const els = useRef<(HTMLElement | null)[]>([]);
@@ -54,10 +58,11 @@ export function ConnectionGrid({
   const at = Math.min(cur, Math.max(0, rows.length - 1));
   if (at !== cur) setCur(at);
   const current = rows[at];
-  // The details card follows the highlighted row from the first view, not only once a row has focus: the pick lives
-  // in the remote store, outside React (pick ignores a repeat of the same row).
+  // The highlighted row of a list just shown (the first view, another folder, a filter, a refresh), or none, goes to
+  // the details card; the user's own moves are reported where they happen, in onFocus. The pick lives in the remote
+  // store, outside React. `rows` is memoised by the caller, so this runs when the list changes, not every render.
   useEffect(() => {
-    if (current) onCurrent?.(current);
+    onCurrent?.(current ?? null);
   }, [current, onCurrent]);
   if (rows.length === 0) return <p className="empty">{empty}</p>;
   const act = (r: Row) => {
@@ -104,7 +109,10 @@ export function ConnectionGrid({
               aria-disabled={why ? true : undefined}
               data-kind={r.kind}
               title={why ?? (r.kind === "conn" ? `${r.c.name} · ${protocolLabel(r.c.protocol)}` : undefined)}
-              onFocus={() => setCur(i)}
+              onFocus={() => {
+                setCur(i);
+                onCurrent?.(r);
+              }}
               onDoubleClick={() => act(r)}
               onKeyDown={(e) => onKey(e, i, r)}
             >

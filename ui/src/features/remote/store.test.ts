@@ -36,7 +36,7 @@ const CONN: GuacConnection = {
   groups: [],
   active: 0,
   shared_views: [],
-  pool: false,
+  pool: null,
 };
 const flush = () => new Promise((r) => setTimeout(r, 0));
 

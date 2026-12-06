@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GuacConnection, GuacServer } from "../../bindings";
@@ -12,7 +12,7 @@ const cmd = vi.hoisted(() => ({
 vi.mock("../../bindings", () => ({ commands: cmd, GUAC_EVENT: "guac" }));
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
-import { RemoteFolder } from "./RemoteFolder";
+import { openAction, RemoteFolder, useRemotePick } from "./RemoteFolder";
 import { RemoteTree } from "./RemoteTree";
 import { useRemote } from "./store";
 
@@ -30,7 +30,7 @@ const conn = (
   groups,
   active: 0,
   shared_views: [],
-  pool: false,
+  pool: null,
   ...more,
 });
 const LIST = [
@@ -177,7 +177,7 @@ it("signed in: says who, with Sign out and Refresh", async () => {
 
 it("a pool and a shared view are listed with their type and login, and neither opens", async () => {
   const office = conn("1", "Office RDP", "rdp", [], { shared_views: ["Watch only"] });
-  const pool = conn("9", "Training PCs", "rdp", [], { pool: true, active: 3 });
+  const pool = conn("9", "Training PCs", "rdp", [], { pool: 4, active: 3 });
   put(IN, { srv: { status: "loaded", list: [office, pool, conn("4", "Jump", "ssh")] } });
   render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
   const grid = screen.getByRole("grid", { name: "Connections" });
@@ -200,7 +200,7 @@ it("a pool and a shared view are listed with their type and login, and neither o
   expect(within(view).getByText("View of Office RDP")).toBeInTheDocument();
   expect(within(ssh).getByRole("img", { name: "Terminal (SSH)" })).toBeInTheDocument();
   expect(within(poolRow).getByRole("img", { name: "Pool: opens any free machine" })).toBeInTheDocument();
-  expect(within(poolRow).getByText("Pool · 3 in use")).toBeInTheDocument();
+  expect(within(poolRow).getByText("3 of 4 busy")).toBeInTheDocument();
   expect(poolRow).toHaveAttribute("aria-disabled", "true");
   await userEvent.dblClick(poolRow);
   await userEvent.dblClick(view);
@@ -221,9 +221,45 @@ it("the details card follows the highlighted row from the first view, then the r
   expect(useRemote.getState().picked).toEqual({ server: "srv", c: LIST[0], view: null });
 });
 
+it("a filter that matches nothing clears the pick, so the rail has no Open for a row not shown (review 3)", async () => {
+  put(IN, { srv: { status: "loaded", list: [LIST[0] as GuacConnection] } });
+  render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
+  expect(useRemote.getState().picked?.c).toEqual(LIST[0]);
+  await userEvent.type(screen.getByRole("searchbox", { name: "Filter connections" }), "zzz");
+  expect(screen.getByText("No connections match.")).toBeInTheDocument();
+  expect(useRemote.getState().picked).toBeNull();
+  await userEvent.clear(screen.getByRole("searchbox", { name: "Filter connections" }));
+  expect(useRemote.getState().picked?.c).toEqual(LIST[0]);
+});
+
+it("useRemotePick gives the rail the latest copy of the pick, and none outside its server", () => {
+  put(IN, { srv: { status: "loaded", list: [LIST[0] as GuacConnection] } });
+  useRemote.setState({ picked: { server: "srv", c: LIST[0] as GuacConnection, view: null } });
+  const at = { kind: "remote", server: "srv", path: [] } as const;
+  const { result, rerender } = renderHook(({ sel }) => useRemotePick(sel), { initialProps: { sel: at as never } });
+  expect(result.current).toEqual({ server: IN, c: LIST[0], view: null });
+  // A Refresh changes the count: the rail shows the new one.
+  const fresher = { ...(LIST[0] as GuacConnection), active: 2 };
+  act(() => useRemote.setState({ conns: { srv: { status: "loaded", list: [fresher] } } }));
+  expect(result.current?.c.active).toBe(2);
+  // Gone from the list, or another folder of Hosts: nothing.
+  act(() => useRemote.setState({ conns: { srv: { status: "loaded", list: [] } } }));
+  expect(result.current).toBeNull();
+  rerender({ sel: { kind: "folder", path: [] } as never });
+  expect(result.current).toBeNull();
+});
+
+it("openAction: Open for a connection; disabled, saying why, for a pool or a shared view", () => {
+  expect(openAction(null)).toBeNull();
+  const c = LIST[0] as GuacConnection;
+  expect(openAction({ server: IN, c, view: null })).toMatchObject({ label: "Open", why: null });
+  expect(openAction({ server: IN, c, view: "Watch only" })?.why).toBe("Hopkeel can't open a shared view yet.");
+  expect(openAction({ server: IN, c: { ...c, pool: 0 }, view: null })?.why).toBe("Hopkeel can't open a pool yet.");
+});
+
 it("a pool or a shared view is picked too, so the rail can say why it doesn't open", () => {
   const office = conn("1", "Office RDP", "rdp", [], { shared_views: ["Watch only"] });
-  const pool = conn("9", "Training PCs", "rdp", [], { pool: true });
+  const pool = conn("9", "Training PCs", "rdp", [], { pool: 4 });
   put(IN, { srv: { status: "loaded", list: [office, pool] } });
   render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
   act(() => screen.getByRole("row", { name: /Watch only/ }).focus());

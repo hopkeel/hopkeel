@@ -1,5 +1,6 @@
 import { openConnection } from "../remote/RemoteFolder";
 import { useRemote } from "../remote/store";
+import { isPool } from "../remote/words";
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useReducedMotion } from "../../theme/reducedMotion";
@@ -128,7 +129,7 @@ export function buildItems(
         remote.servers.flatMap((sv) => {
           const c = remote.conns[sv.id];
           // A pool has no connection id to open (G8).
-          return c?.status === "loaded" ? c.list.filter((x) => !x.pool).map((x) => ({ sv: sv.id, x })) : [];
+          return c?.status === "loaded" ? c.list.filter((x) => !isPool(x)).map((x) => ({ sv: sv.id, x })) : [];
         }),
         ({ x }) => fuzzy(q, x.name),
       ).map(({ x: { sv, x }, s }) => ({

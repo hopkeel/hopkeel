@@ -539,6 +539,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         tabId="hosts"
         hostId={sel.kind !== "remote" && railIds.length === 1 ? (railIds[0] ?? null) : null}
         remote={remotePick}
+        forRemote={sel.kind === "remote"}
         action={openAction(remotePick)}
       />
       {copyMove && (

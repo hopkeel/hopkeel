@@ -14,7 +14,8 @@ const Row = ({ k, children }: Readonly<{ k: string; children: ReactNode }>) => (
   </div>
 );
 
-const sessions = (n: number) => (n === 0 ? "none" : n === 1 ? "1 session" : `${n} sessions`);
+const sessions = (n: number | null) =>
+  n == null ? "unknown" : n === 0 ? "none" : n === 1 ? "1 session" : `${n} sessions`;
 
 registerRailCard({
   id: "remote.active",

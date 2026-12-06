@@ -10,9 +10,12 @@ export const protocolWord = (p: string) => WORD[p] ?? p.toUpperCase();
 /** As the word, but SSH through the server says so: it renders as a remote display, not one of the app's terminals. */
 export const protocolLabel = (p: string) => (p === "ssh" ? "SSH via Guacamole" : protocolWord(p));
 
+/** A pool (the server opens any free member), not a connection. Its member count may be 0, so never test it for truth. */
+export const isPool = (c: Pick<GuacConnection, "pool">) => c.pool != null;
+
 /** A connection's type in words: what its icon means, and its Type cell. */
 export function typeWords(c: Pick<GuacConnection, "protocol" | "pool">): string {
-  if (c.pool) return "Pool: opens any free machine";
+  if (isPool(c)) return "Pool: opens any free machine";
   if (c.protocol === "ssh") return "Terminal (SSH)";
   if (c.protocol === "rdp" || c.protocol === "vnc") return `Remote desktop (${protocolWord(c.protocol)})`;
   return protocolWord(c.protocol);

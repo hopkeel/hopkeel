@@ -43,7 +43,14 @@ function GroupBox({ on, total, ...p }: { on: number; total: number; name: string
 }
 
 /** Popover over the rail footer: show, hide and reset cards, grouped by provider. */
-export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | null> }) {
+export function Checklist({
+  anchor,
+  forRemote = false,
+}: {
+  anchor: RefObject<HTMLButtonElement | null>;
+  /** List the remote connection cards rather than a host's. */
+  forRemote?: boolean;
+}) {
   const hiddenMap = useRailPrefs((p) => p.hidden);
   const order = useRailPrefs((p) => p.order);
   // Turning an extension on or off changes the card registry: follow it.
@@ -64,7 +71,7 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
     return () => document.removeEventListener("pointerdown", away);
   }, [anchor]);
 
-  const cards = orderedCards(order);
+  const cards = orderedCards(order).filter((c) => !!c.forRemote === forRemote);
   const groups = new Map<string, RailCard[]>();
   for (const c of cards) groups.set(c.provider ?? BUILT_IN, [...(groups.get(c.provider ?? BUILT_IN) ?? []), c]);
   const names = [...groups.keys()].sort((a, b) => (a === BUILT_IN ? -1 : b === BUILT_IN ? 1 : a.localeCompare(b)));

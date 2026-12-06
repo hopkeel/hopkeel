@@ -1,5 +1,5 @@
 import type { GuacConnection } from "../../bindings";
-import { typeWords } from "./words";
+import { isPool, typeWords } from "./words";
 
 const LINE = { fill: "none", stroke: "currentColor", strokeWidth: 1.3, strokeLinecap: "round" } as const;
 
@@ -10,7 +10,7 @@ export function TypeIcon({ c }: Readonly<{ c: Pick<GuacConnection, "protocol" | 
   return (
     <svg className="rf-type" width="14" height="14" viewBox="0 0 14 14" role="img" aria-label={words}>
       <title>{words}</title>
-      {c.pool ? (
+      {isPool(c) ? (
         <>
           {/* The back screen stops where the front one covers it: no fill, so any row colour shows through. */}
           <path d="M3.5 4.5v-2a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-1" {...LINE} />

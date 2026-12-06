@@ -69,7 +69,7 @@ it("Split with host: offered for a query's best matches while a terminal tab is 
   setActive("hosts");
 });
 
-const NEW = { active: 0, shared_views: [], pool: false };
+const NEW = { active: 0, shared_views: [], pool: null };
 
 it("a query finds remote desktop connections by their plain name and opens one", async () => {
   const { useRemote } = await import("../remote/store");
@@ -94,7 +94,7 @@ it("a query finds remote desktop connections by their plain name and opens one",
           { id: "1", data_source: "postgresql", name: "Office RDP", protocol: "rdp", groups: ["Lab"], ...NEW },
           { id: "2", data_source: "postgresql", name: "Kiosk", protocol: "vnc", groups: [], ...NEW },
           // A pool's id is its group's: never offered as a connection.
-          { id: "9", data_source: "postgresql", name: "Office pool", protocol: "rdp", groups: [], ...NEW, pool: true },
+          { id: "9", data_source: "postgresql", name: "Office pool", protocol: "rdp", groups: [], ...NEW, pool: 2 },
         ],
       },
     },

@@ -242,13 +242,13 @@ pub struct GuacConnection {
     pub protocol: String,
     /// The connection groups above it, outermost first.
     pub groups: Vec<String>,
-    /// Sessions open on it now, anyone's, as the server counts them.
-    pub active: u32,
+    /// Sessions open on it now, anyone's, as the server counts them; null when unknown.
+    pub active: Option<u32>,
     /// The names of its shared views the user may read. The app can't open one yet.
     pub shared_views: Vec<String>,
-    /// A pool: the server opens whichever member is free. `id` is the pool's, so the app
-    /// can't open it as a connection yet.
-    pub pool: bool,
+    /// A pool and how many members it has: the server opens whichever is free. `id` is the
+    /// pool's, so the app can't open it as a connection yet. Null for a connection.
+    pub pool: Option<u32>,
 }
 
 impl From<Connection> for GuacConnection {

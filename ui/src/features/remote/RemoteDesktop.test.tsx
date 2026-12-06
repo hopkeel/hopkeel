@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GuacServer } from "../../bindings";
@@ -14,7 +14,8 @@ const cmd = vi.hoisted(() => ({
   guacConnections: vi.fn(async () => []),
 }));
 vi.mock("../../bindings", () => ({ commands: cmd, GUAC_EVENT: "guac" }));
-import { useUi } from "../../state/ui";
+import { requestEditor, useUi } from "../../state/ui";
+import { EditorFlyover } from "../hosts/EditorFlyover";
 import { onShowServerInHosts } from "../hosts/reveal";
 import { RemoteDesktop } from "./RemoteDesktop";
 import { AddServer } from "./AddServer";
@@ -153,7 +154,7 @@ it("Add server opens its form: the address, then the password server's sign-in i
   });
   const done = vi.fn();
   render(<AddServer onClose={done} />);
-  expect(screen.getByRole("dialog", { name: "Add a Guacamole server" })).toHaveTextContent("Step 1");
+  expect(screen.getByRole("dialog", { name: "Add a Guacamole server" })).toHaveTextContent("Step 1 of 2");
   await userEvent.type(screen.getByLabelText("Server address"), "https://new.example/");
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
   // Named after its host; asked how it signs in, then for its fields.
@@ -214,6 +215,151 @@ it("a server that can't be reached says so and is taken out again, so a retry ad
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByRole("button", { name: "Sign in with Microsoft" })).toBeInTheDocument();
   expect(useRemote.getState().servers).toHaveLength(1);
+});
+
+/** A promise and its resolve, for a request that hasn't answered yet. */
+function later<T>() {
+  let resolve: (v: T) => void = () => {};
+  const p = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { p, resolve };
+}
+
+it("a first sign-in round that fails keeps the server, and Continue tries it again without adding it twice (review I1)", async () => {
+  cmd.guacAddServer.mockResolvedValue(server({ id: "n", url: "https://new.example/" }));
+  cmd.guacSignInMethod.mockResolvedValue({ kind: "Password" });
+  cmd.guacSignIn.mockRejectedValueOnce({ kind: "Network", message: "The server stopped answering", details: null });
+  useRemote.setState({ servers: [], methods: {} });
+  render(<AddServer onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Server address"), "https://new.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The server stopped answering");
+  expect(cmd.guacRemoveServer).not.toHaveBeenCalled();
+  cmd.guacSignIn.mockResolvedValueOnce({ kind: "Needs", fields: [{ name: "username", kind: { kind: "Username" } }] });
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByLabelText("Username")).toBeInTheDocument();
+  expect(cmd.guacAddServer).toHaveBeenCalledTimes(1);
+  expect(cmd.guacSignInMethod).toHaveBeenCalledTimes(2);
+  expect(useRemote.getState().servers).toHaveLength(1);
+});
+
+it("the same address as a listed server reuses it: the list doesn't grow, and Cancel leaves it there", async () => {
+  const had = server({ id: "srv", url: "https://desktops.example/" });
+  cmd.guacAddServer.mockResolvedValue(had);
+  const probe = later<unknown>();
+  cmd.guacSignInMethod.mockReturnValueOnce(probe.p);
+  useRemote.setState({ servers: [had], methods: {} });
+  const done = vi.fn();
+  render(<AddServer onClose={done} />);
+  await userEvent.type(screen.getByLabelText("Server address"), "https://desktops.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(done).toHaveBeenCalled();
+  await act(async () => probe.resolve({ kind: "Password" }));
+  expect(cmd.guacRemoveServer).not.toHaveBeenCalled();
+  expect(useRemote.getState().servers).toEqual([had]);
+});
+
+it("Cancel works while the server is slow; a server this attempt added goes again when it answers (review I2)", async () => {
+  const add = later<GuacServer>();
+  cmd.guacAddServer.mockReturnValueOnce(add.p);
+  cmd.guacSignInMethod.mockResolvedValue({ kind: "Password" });
+  useRemote.setState({ servers: [], methods: {} });
+  const done = vi.fn();
+  render(<AddServer onClose={done} />);
+  await userEvent.type(screen.getByLabelText("Server address"), "https://slow.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(screen.getByRole("status")).toHaveTextContent("Checking the server");
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(done).toHaveBeenCalledTimes(1);
+  await act(async () => add.resolve(server({ id: "n", url: "https://slow.example/" })));
+  await waitFor(() => expect(cmd.guacRemoveServer).toHaveBeenCalledWith("n"));
+  // The late answer goes nowhere: no second close, no sign-in round.
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(cmd.guacSignIn).not.toHaveBeenCalled();
+});
+
+it("Esc closes the card while it is busy", async () => {
+  cmd.guacAddServer.mockReturnValueOnce(later<GuacServer>().p);
+  const done = vi.fn();
+  render(<AddServer onClose={done} />);
+  await userEvent.type(screen.getByLabelText("Server address"), "https://slow.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await waitFor(() => expect(done).toHaveBeenCalled());
+});
+
+it("an unreachable server that can't be taken out again says so (review 11)", async () => {
+  cmd.guacAddServer.mockResolvedValue(server({ id: "n", url: "https://down.example/" }));
+  cmd.guacSignInMethod.mockRejectedValueOnce({ kind: "Network", message: "No route to host", details: null });
+  cmd.guacRemoveServer.mockRejectedValueOnce({ kind: "Io", message: "The disk is full", details: null });
+  useRemote.setState({ servers: [], methods: {} });
+  render(<AddServer onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Server address"), "https://down.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Couldn't reach down.example. No route to host");
+  expect(alert).toHaveTextContent("It's still in the list: removing it failed. The disk is full");
+});
+
+/** The tree's "Add Guacamole server…" and the editor host it opens the card in, as the Hosts tab has them. */
+function Opener() {
+  return (
+    <>
+      <button type="button" onClick={() => requestEditor({ kind: "guac-add" })}>
+        Add Guacamole server…
+      </button>
+      <EditorFlyover />
+    </>
+  );
+}
+
+it("focus goes to each step's first control, and back to Add Guacamole server… on close (review 5)", async () => {
+  cmd.guacAddServer.mockResolvedValue(server({ id: "n", url: "https://desk.example/" }));
+  cmd.guacSignInMethod.mockResolvedValue(SSO);
+  render(<Opener />);
+  const opener = screen.getByRole("button", { name: "Add Guacamole server…" });
+  await userEvent.click(opener);
+  await waitFor(() => expect(screen.getByLabelText("Server address")).toHaveFocus());
+  await userEvent.type(screen.getByLabelText("Server address"), "https://desk.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  const sso = await screen.findByRole("button", { name: "Sign in with Microsoft" });
+  await waitFor(() => expect(sso).toHaveFocus());
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(opener).toHaveFocus());
+});
+
+it("on the password path, focus goes to Username, then to the code, and back to the opener on close", async () => {
+  cmd.guacAddServer.mockResolvedValue(server({ id: "n", url: "https://new.example/" }));
+  cmd.guacSignInMethod.mockResolvedValue({ kind: "Password" });
+  const USER_PASS = [
+    { name: "username", kind: { kind: "Username" } },
+    { name: "password", kind: { kind: "Password" } },
+  ];
+  cmd.guacSignIn
+    .mockResolvedValueOnce({ kind: "Needs", fields: USER_PASS })
+    .mockResolvedValueOnce({ kind: "Needs", fields: [...USER_PASS, { name: "code", kind: { kind: "Code" } }] });
+  render(<Opener />);
+  const opener = screen.getByRole("button", { name: "Add Guacamole server…" });
+  await userEvent.click(opener);
+  await userEvent.type(screen.getByLabelText("Server address"), "https://new.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() => expect(screen.getByLabelText("Username")).toHaveFocus());
+  expect(screen.getByRole("dialog")).toHaveTextContent("Step 1 of 2");
+  await userEvent.type(screen.getByLabelText("Username"), "ben");
+  await userEvent.type(screen.getByLabelText("Password"), "pw");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  const dlg = await screen.findByRole("dialog", { name: "Enter your one-time code" });
+  expect(dlg).toHaveTextContent("Step 2 of 2");
+  // Seen above the boxes, not only their name.
+  expect(within(dlg).getByText("One-time code")).toBeVisible();
+  expect(within(dlg).getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(opener).toHaveFocus());
 });
 
 it("where this device can't keep a sign-in apart (macOS before 14), Stay signed in isn't offered", () => {

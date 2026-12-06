@@ -18,6 +18,7 @@ import {
 import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
 import { requestEditor } from "../../state/ui";
+import { isPool } from "./words";
 
 export type Conns =
   { status: "loading" } | { status: "loaded"; list: readonly GuacConnection[] } | { status: "error"; message: string };
@@ -66,7 +67,7 @@ export function pick(server: string, c: GuacConnection | null, view: string | nu
     ? p?.server === server &&
       p.c.id === c.id &&
       p.c.data_source === c.data_source &&
-      p.c.pool === c.pool &&
+      isPool(p.c) === isPool(c) &&
       p.view === view
     : p === null;
   // Called again for the same row as the list re-renders: no change, no re-render.
@@ -124,14 +125,18 @@ export async function probeMethod(id: string): Promise<void> {
   }
 }
 
-/** Adds a server and asks it how it signs in (the first request to it, over verified TLS); resolves the new server,
- * or the reason it couldn't be added in plain words. */
-export async function addServer(name: string, url: string): Promise<{ ok: GuacServer } | { error: string }> {
+/** Adds a server and asks it how it signs in (the first request to it, over verified TLS); resolves the new server
+ * (or the one already listed at that address, `existed`), or the reason it couldn't be added in plain words. */
+export async function addServer(
+  name: string,
+  url: string,
+): Promise<{ ok: GuacServer; existed: boolean } | { error: string }> {
   try {
     const s = await commands.guacAddServer(name.trim(), url.trim());
-    useRemote.setState((st) => ({ servers: [...st.servers, s] }));
+    const existed = useRemote.getState().servers.some((x) => x.id === s.id);
+    if (!existed) useRemote.setState((st) => ({ servers: [...st.servers, s] }));
     await probeMethod(s.id);
-    return { ok: s };
+    return { ok: s, existed };
   } catch (e) {
     return { error: errText(e) };
   }

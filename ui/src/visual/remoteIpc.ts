@@ -51,14 +51,14 @@ const c = (
   groups,
   active: 0,
   shared_views: [],
-  pool: false,
+  pool: null,
   ...more,
 });
 // Groups (nested), a pool, a shared view under its connection and SSH beside the desktops (board GuacHosts).
 export const RD_CONNS: GuacConnection[] = [
   c("1", "Office desktop", "rdp", [], { active: 1, shared_views: ["Watch only"] }),
   c("2", "Finance workstation", "rdp"),
-  c("9", "Training PCs", "rdp", [], { pool: true, active: 3 }),
+  c("9", "Training PCs", "rdp", [], { pool: 4, active: 3 }),
   c("10", "Jump host", "ssh"),
   c("3", "Design review PC", "rdp", ["Studio"]),
   c("4", "Render node 01", "ssh", ["Studio", "Render farm"]),
@@ -66,6 +66,8 @@ export const RD_CONNS: GuacConnection[] = [
   c("6", "Reception kiosk", "vnc", ["Front desk"]),
   c("7", "Build server", "ssh", ["Engineering"]),
   c("8", "Test bench Windows 11", "rdp", ["Engineering"]),
+  // The pool's members: the server lists them in a group of its name, and each opens on its own.
+  ...[1, 2, 3, 4].map((n) => c(`2${n}`, `Training PC ${n}`, "rdp", ["Training PCs"], { active: n < 4 ? 1 : 0 })),
 ];
 
 /** The server the add-server scenes add (board GuacSignIn). */

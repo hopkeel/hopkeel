@@ -1038,15 +1038,15 @@ export type GuacConnection = {
 	protocol: string,
 	/**  The connection groups above it, outermost first. */
 	groups: string[],
-	/**  Sessions open on it now, anyone's, as the server counts them. */
-	active: number,
+	/**  Sessions open on it now, anyone's, as the server counts them; null when unknown. */
+	active: number | null,
 	/**  The names of its shared views the user may read. The app can't open one yet. */
 	shared_views: string[],
 	/**
-	 *  A pool: the server opens whichever member is free. `id` is the pool's, so the app
-	 *  can't open it as a connection yet.
+	 *  A pool and how many members it has: the server opens whichever is free. `id` is the
+	 *  pool's, so the app can't open it as a connection yet. Null for a connection.
 	 */
-	pool: boolean,
+	pool: number | null,
 };
 
 /**  A server's sign-in changed (sent to the main window only). */
