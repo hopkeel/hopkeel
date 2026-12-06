@@ -191,7 +191,7 @@
   z-index: 2;
   border-radius: 0 0 10px 10px;
   transform: translateY(-110%);
-  transition: transform 160ms ease;
+  transition: transform var(--motion-fast) var(--ease-out);
 }
 .rd-tools[data-full] .rd-bar:hover,
 .rd-tools[data-full] .rd-bar:focus-within,
