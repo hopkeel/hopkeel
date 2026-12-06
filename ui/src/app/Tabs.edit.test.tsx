@@ -80,6 +80,17 @@ it("a saved host's tab menu offers Edit host, Edit identity and Edit folder sett
   fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
   const menu = await screen.findByRole("menu", { name: "Tab actions" });
   expect(menuItems(menu).slice(3, 6)).toEqual(EDITS);
+  // Each item leads with its icon (owner, 2026-12-05); one without a fitting glyph keeps the empty slot.
+  const icon = (name: string) =>
+    within(menu).getByRole("menuitem", { name }).querySelector(".mi-icon")?.getAttribute("data-icon") ?? null;
+  expect(["Pin tab", "Edit host…", "Split right", "Split down", "Broadcast…", "Close tab"].map(icon)).toEqual([
+    "pin",
+    "edit",
+    "panelSplit",
+    "panelDown",
+    null,
+    "close",
+  ]);
   await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit identity…" }));
   expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
   fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));

@@ -1,6 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { useSessions } from "../state/sessions";
 import { sessionEditItems, useEditScope } from "./editTargets";
+import { MenuIcon } from "./ItemMenu";
 
 /**
  * The tab menu's edit group for pane `sessionId`: Edit host…, Edit identity…, Edit folder settings… (owner,
@@ -18,6 +19,7 @@ export function TabEditItems({ sessionId, tabId }: { sessionId: string | undefin
       <Menu.Separator className="tab-menu-sep" />
       {items.map((it) => (
         <Menu.Item key={it.id} className="tab-mi" onClick={it.onClick}>
+          <MenuIcon name="edit" />
           {it.label}
         </Menu.Item>
       ))}

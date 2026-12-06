@@ -224,13 +224,17 @@
 .rcard-mi {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 16px;
-  padding: 6px 8px;
+  padding: 6px 8px 6px 30px;
   border-radius: 5px;
   color: var(--text);
   cursor: pointer;
   outline: none;
+}
+.rcard-mi > .mi-icon {
+  left: 8px;
+  top: 7px;
 }
 .rcard-mi[data-highlighted] {
   background: var(--line);
@@ -251,6 +255,7 @@
   margin-top: 0;
 }
 .rcard-mi kbd {
+  margin-left: auto;
   font: 11px var(--font-mono);
   color: var(--text-dim);
 }

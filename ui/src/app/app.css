@@ -267,9 +267,9 @@
 .tab-mi {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
-  padding: 7px 8px;
+  padding: 7px 8px 7px 30px;
   border-radius: 5px;
   color: var(--text);
   cursor: pointer;
@@ -291,9 +291,15 @@
   max-width: 260px;
 }
 .tab-mi kbd {
+  margin-left: auto;
   font: 11px var(--font-mono);
   color: var(--text-dim);
 }
+.tab-mi > .mi-icon {
+  left: 8px;
+  top: 8px;
+}
+
 .tab-menu-sep {
   height: 1px;
   margin: 4px 2px;
@@ -428,6 +434,7 @@
   max-width: 360px;
 }
 .tov-mi {
+  padding-left: 8px;
   justify-content: flex-start;
   gap: 7px;
   white-space: nowrap;

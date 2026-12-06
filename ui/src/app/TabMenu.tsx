@@ -6,7 +6,7 @@ import { PICK_KEY, togglePick, useSplit } from "../features/split/split";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
 import { CLOSE_KEY, IS_MAC } from "./platform";
-import { MenuNote, focusLeft } from "./ItemMenu";
+import { MenuIcon, MenuNote, focusLeft } from "./ItemMenu";
 import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
 import { TabEditItems } from "./TabEditItems";
 
@@ -121,6 +121,7 @@ export function TabMenu({
             {id !== undefined && (
               <>
                 <Menu.Item className="tab-mi" onClick={() => useSessions.getState().setPinned(id, !isPinned)}>
+                  <MenuIcon name="pin" />
                   {isPinned ? "Unpin tab" : "Pin tab"}
                 </Menu.Item>
                 {!remote && (
@@ -134,10 +135,12 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
+                      <MenuIcon name="list" />
                       Connection log
                     </Menu.Item>
                     {saving ? (
                       <Menu.Item className="tab-mi" onClick={() => savePane && void stopSaving(savePane)}>
+                        <MenuIcon name="stop" />
                         Stop saving output
                       </Menu.Item>
                     ) : (
@@ -146,6 +149,7 @@ export function TabMenu({
                         {...save.props}
                         onClick={() => savePane && void saveOutput(savePane)}
                       >
+                        <MenuIcon name="download" />
                         Save output…
                         {save.note}
                       </Menu.Item>
@@ -161,6 +165,7 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
+                      <MenuIcon name="panelSplit" />
                       Split right
                       {splitRight.note}
                     </Menu.Item>
@@ -172,12 +177,14 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
+                      <MenuIcon name="panelDown" />
                       Split down
                       {splitDown.note}
                     </Menu.Item>
                   </>
                 )}
                 <Menu.Item className="tab-mi" aria-keyshortcuts="Control+Space" onClick={() => togglePick(id)}>
+                  <MenuIcon name="grid" />
                   {picked ? "Unpick from split view" : "Pick for split view"}
                   <kbd aria-hidden="true">{PICK_KEY}</kbd>
                 </Menu.Item>
@@ -201,6 +208,7 @@ export function TabMenu({
                         toPane.current = focusedOf(id);
                       }}
                     >
+                      <MenuIcon name="close" />
                       Close pane
                       {closePaneWhy.note}
                     </Menu.Item>
@@ -213,13 +221,16 @@ export function TabMenu({
                   aria-keyshortcuts={IS_MAC ? "Meta+W" : "Control+W"}
                   onClick={() => onClose(id)}
                 >
+                  <MenuIcon name="close" />
                   Close tab<kbd aria-hidden="true">{CLOSE_KEY}</kbd>
                   {closeTab.note}
                 </Menu.Item>
                 <Menu.Item className="tab-mi" onClick={() => closeAll(order.filter((x) => x !== id))}>
+                  <MenuIcon name="close" />
                   Close other tabs
                 </Menu.Item>
                 <Menu.Item className="tab-mi" onClick={() => closeAll(order.slice(order.indexOf(id) + 1))}>
+                  <MenuIcon name="close" />
                   Close tabs to the right
                 </Menu.Item>
               </>

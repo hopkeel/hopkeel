@@ -1,7 +1,7 @@
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "vitest";
-import { ItemMenu, useItemMenu } from "./ItemMenu";
+import { ItemMenu, menuIcon, useItemMenu } from "./ItemMenu";
 
 // Rows with no ⋯ and their menus rendered beside them, not inside (as the Keys table and the Files blank area do).
 function List() {
@@ -75,4 +75,48 @@ it("a row whose menu another row's replaced knows it, so its close leaves focus 
   // a's own close, arriving late, leaves b open.
   act(() => result.current.onOpenChange("a")(false));
   expect(result.current.openFor).toBe("b");
+});
+
+it("menuIcon picks a leading icon by the label's verb, and none where no glyph fits", () => {
+  expect(menuIcon("Edit host…")).toBe("edit");
+  expect(menuIcon("Rename…")).toBe("edit");
+  expect(menuIcon("Delete 3 hosts…")).toBe("trash");
+  expect(menuIcon("Copy ID")).toBe("copy");
+  expect(menuIcon("Connect")).toBe("play");
+  expect(menuIcon("Split down")).toBe("panelDown");
+  expect(menuIcon("New folder…")).toBe("folderAdd");
+  expect(menuIcon("Sync settings…")).toBe("settings");
+  expect(menuIcon("Re-run failed")).toBeNull();
+  expect(menuIcon("Rotate…")).toBeNull();
+});
+
+it("every item gets the icon slot: its verb's icon, an item's own, or none, with the label and danger tone kept", async () => {
+  function One() {
+    const m = useItemMenu();
+    return (
+      <>
+        <button onContextMenu={m.onContextMenu()}>row</button>
+        <ItemMenu
+          m={m}
+          menuLabel="Row actions"
+          items={[
+            { id: "e", label: "Edit…", onClick: () => {} },
+            { id: "p", label: "Paste", onClick: () => {} },
+            { id: "x", label: "Copy link", icon: null, onClick: () => {} },
+            { id: "d", label: "Delete…", danger: true, onClick: () => {} },
+          ]}
+        />
+      </>
+    );
+  }
+  render(<One />);
+  fireEvent.contextMenu(screen.getByRole("button", { name: "row" }));
+  const menu = await screen.findByRole("menu", { name: "Row actions" });
+  const icon = (name: string) =>
+    within(menu).getByRole("menuitem", { name }).querySelector(".mi-icon")?.getAttribute("data-icon") ?? null;
+  expect(icon("Edit…")).toBe("edit");
+  expect(icon("Paste")).toBeNull();
+  expect(icon("Copy link")).toBeNull();
+  expect(icon("Delete…")).toBe("trash");
+  expect(within(menu).getByRole("menuitem", { name: "Delete…" })).toHaveClass("danger");
 });

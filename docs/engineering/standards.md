@@ -518,7 +518,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Upload / download | arrow up / down into a tray | icon (icon + text if primary) |
   | Search | magnifier | icon (title-bar search is the pill) |
   | Filter | funnel | icon |
-  | More actions | ⋯ | icon, opens a menu (menu items are text) |
+  | More actions | ⋯ | icon, opens a menu (menu items are text, each led by an icon, below) |
   | Tabs that do not fit (title bar) | — | text `+N` (rule 4), `aria-label` "N more tabs", opens a menu of those tabs |
   | Maximize / restore a region | ⤢ / ⤡ | icon |
   | View toggle (list / grid) | rows / grid | icon, `aria-pressed` |
@@ -543,6 +543,12 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   its Logs Refresh).
 
   Window caption buttons (minimize / maximize / close) are OS chrome and exempt from A-08.
+
+  **Menu items** (owner, 2026-12-05) are text led by a 14 px icon in a slot every item keeps, so labels line up when
+  an item has none. `ItemMenu` picks it from the label's verb (`menuIcon`), using this table's glyphs plus three
+  that lead menu items only and never stand alone on a button: trash (Delete / remove / discard / revoke), pin
+  (Pin / unpin tab) and a panel split across (Split down). A verb with no glyph here gets an empty slot, never an
+  invented one (rule 4). Destructive items keep the danger tone, icon included.
 
   **Why:** one rule set for every screen; dense lists stay scannable while decisions and
   destructive actions stay unambiguous. Owner, 2026-11-19. `review`

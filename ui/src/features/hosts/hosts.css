@@ -408,6 +408,27 @@ textarea {
   opacity: 0.55;
   cursor: default;
 }
+/* Every menu item keeps a 14 px icon slot on its left (owner, 2026-12-05), so labels line up with or without an
+   icon, even in a menu whose items render no icon. The check items (vault menu, session options) have their own
+   check in that place. */
+.menu-item,
+.tab-mi,
+.rcard-mi {
+  position: relative;
+}
+.menu-item:not(.vm-item, .lb-check) {
+  padding-left: 33px;
+}
+.mi-icon {
+  position: absolute;
+  left: 10px;
+  top: 9px;
+  color: var(--text-dim);
+}
+.danger > .mi-icon,
+[data-highlighted] > .mi-icon {
+  color: inherit;
+}
 .menu-item kbd {
   margin-left: 24px;
   float: right;
