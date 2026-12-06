@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Icon, IconButton } from "../../app/icons";
 import { useSessions } from "../../state/sessions";
 import { ClipboardPanel } from "./ClipboardPanel";
@@ -20,6 +20,33 @@ type Props = Readonly<{
   setRemoteText: (t: string) => void;
 }>;
 
+/** Where the toolbar sits in its strip: centred plus the dragged offset, on whole device pixels. Centring by CSS (or a
+ * translate) lands an odd leftover width on half a pixel, which blurs the bar's text in WebKitGTK. */
+function useWholePixels(bar: RefObject<HTMLDivElement | null>, dx: number) {
+  const [at, setAt] = useState({ left: 0, top: 0 });
+  useLayoutEffect(() => {
+    const el = bar.current;
+    const box = el?.parentElement;
+    if (!el || !box) return;
+    const place = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const grid = (v: number) => Math.round(v * dpr) / dpr;
+      const b = box.getBoundingClientRect();
+      const room = Math.max(0, (b.width - el.offsetWidth) / 2);
+      const x = room + Math.max(-room, Math.min(room, dx));
+      const left = grid(b.left + x) - b.left;
+      const top = grid(b.top) - b.top;
+      setAt((p) => (p.left === left && p.top === top ? p : { left, top }));
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(box);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [bar, dx]);
+  return at;
+}
+
 /** The session toolbar floating over a remote desktop (board GuacSession): move it, Send Ctrl+Alt+Del, the keys menu,
  * the clipboard panel, full screen, more actions, and Disconnect. In full screen it is the bar that slides down from
  * the top edge, with the session's name and the keyboard control. */
@@ -29,6 +56,7 @@ export function SessionToolbar({ sessionId, title, engine, captured, full, remot
   const [dx, setDx] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; dx: number } | null>(null);
+  const at = useWholePixels(bar, dx);
 
   /** Keeps the toolbar inside the tab: centred, plus the offset it was dragged by. */
   const move = (to: number) => {
@@ -39,13 +67,7 @@ export function SessionToolbar({ sessionId, title, engine, captured, full, remot
 
   return (
     <div className="rd-tools" data-full={full || undefined}>
-      <div
-        ref={bar}
-        className="rd-bar"
-        role="toolbar"
-        aria-label={`${title} session`}
-        style={full ? undefined : { transform: `translateX(${dx}px)` }}
-      >
+      <div ref={bar} className="rd-bar" role="toolbar" aria-label={`${title} session`} style={at}>
         {full ? (
           <span className="rd-name">
             {title}
