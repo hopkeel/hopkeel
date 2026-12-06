@@ -2401,6 +2401,55 @@ fn a_crash_before_the_deletion_commits_stays_read_only_and_a_rerun_finishes() {
     assert_converted(&v, &t, &old);
 }
 
+/// Review I1, a crash after the bump committed and the files were deleted, before the deletion
+/// committed: HEAD is the bump, the files are gone. Still read-only; a re-run adds exactly one
+/// change on the existing bump, never a second bump.
+#[test]
+fn a_crash_after_the_bump_reruns_onto_the_same_bump() {
+    let t = team();
+    let (old, _) = make_old_rule(&t, &only_priya(&t));
+    let meta = t.d.path().join(".hopkeel/vault.toml");
+    let text = std::fs::read_to_string(&meta).unwrap();
+    std::fs::write(&meta, text.replace("\"1.0\"", "\"2.0\"")).unwrap();
+    let mut st = hopkeel_core::store::GitStore::open(t.d.path()).unwrap();
+    let bump = st
+        .commit(&[PathBuf::from(".hopkeel/vault.toml")], "bump", None)
+        .unwrap();
+    drop(st);
+    std::fs::remove_file(t.d.path().join(RULES)).unwrap();
+    std::fs::remove_file(t.d.path().join(ACCESS)).unwrap();
+    let mut v = reopen_as(&t, &t.priya, &old);
+    assert!(v.read_only() && v.folder_access());
+    v.make_standard(&|_, _| {}).unwrap();
+    let convert = head(&v);
+    assert_eq!(parent(&v, &convert), bump, "no second bump");
+    let files = files_of(&v, &convert);
+    assert!(files.contains(&RULES.to_string()) && files.contains(&ACCESS.to_string()));
+    assert!(!files.contains(&".hopkeel/vault.toml".to_string()));
+    assert!(!v.read_only() && !v.folder_access());
+}
+
+/// An older build, simulated by this one a major up (with
+/// `the_old_folder_access_files_go_only_after_the_bump` in
+/// verify.rs for the walk): at a trusted head that is a bump to 3.0, the vault opens read-only,
+/// written by a newer format, as a 1.x build does at the 2.0 bump.
+#[test]
+fn a_build_one_major_behind_is_read_only_at_the_bump() {
+    let t = team();
+    let (_, _) = make_old_rule(&t, &only_priya(&t));
+    let meta = t.d.path().join(".hopkeel/vault.toml");
+    let text = std::fs::read_to_string(&meta).unwrap();
+    std::fs::write(&meta, text.replace("\"1.0\"", "\"3.0\"")).unwrap();
+    let mut st = hopkeel_core::store::GitStore::open(t.d.path()).unwrap();
+    let bump = st
+        .commit(&[PathBuf::from(".hopkeel/vault.toml")], "bump", None)
+        .unwrap();
+    drop(st);
+    let mut v = reopen_as(&t, &t.priya, &bump);
+    assert!(v.read_only() && v.newer_format());
+    assert!(v.put_host(&folder(&["prod"]), host("After", None)).is_err());
+}
+
 /// Review I1 on a member's device: the old files deleted by hand change nothing.
 #[test]
 fn a_members_missing_old_files_keep_the_vault_read_only() {

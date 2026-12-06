@@ -2695,5 +2695,16 @@ fn the_old_folder_access_files_go_only_after_the_bump() {
     let a = w.adv(&mut t, &convert);
     assert!(a.unverified.is_empty(), "{a:?}");
     assert_eq!(a.verified, vec![bump.clone(), convert.clone()]);
-    assert_eq!(t.trusted_head, Some(convert));
+    assert_eq!(t.trusted_head, Some(convert.clone()));
+
+    // An older build, simulated by this one a major up: an admin's bump to 3.0 alone verifies,
+    // and the change after it that relies on a rule this build lacks (here, writing an old file
+    // back) is refused, so the walk stops at the bump; that head is read-only as a newer format
+    // (reseal.rs `a_build_one_major_behind_is_read_only_at_the_bump`).
+    let next = w.change(&w.admin, &convert, &[(META, Some(meta("3.0")))]);
+    let relies = b"admin_only_secrets = true\n".to_vec();
+    let after = w.change(&w.admin, &next, &[(OLD_RULES, Some(relies))]);
+    let a = w.adv(&mut t, &after);
+    assert_eq!(t.trusted_head, Some(next), "{a:?}");
+    assert!(reason_of(&a, &after).is_some(), "{a:?}");
 }

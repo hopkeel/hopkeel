@@ -1340,6 +1340,20 @@ mod tests {
             .contains(&META_FILE.to_string()));
         assert!(v.hosts().any(|(_, h)| h.label == "Cache"));
 
+        // The remote moved on meanwhile: the trusted head is now a sibling of the bump's parent.
+        let (_k, _p, mut v, trusted) = queued_with_bump(true);
+        let before = v.store().unwrap().head().unwrap().unwrap();
+        v.repo_mut().unwrap().reset_to(&trusted).unwrap();
+        v.reload().unwrap();
+        proxied(&mut v, "Side", &[_p.device_recipient()]);
+        let side = v.store().unwrap().head().unwrap().unwrap();
+        v.repo_mut().unwrap().reset_to(&before).unwrap();
+        v.reload().unwrap();
+        let e = v.reseal_queued(&side).unwrap_err();
+        assert!(matches!(e, CoreError::Conflict(_)), "{e:?}");
+        assert_eq!(v.store().unwrap().head().unwrap(), Some(before));
+        assert_eq!(refs(&v), 0);
+
         let (_k, _p, mut v, trusted) = queued_with_bump(false);
         let before = v.store().unwrap().head().unwrap();
         let e = v.reseal_queued(&trusted).unwrap_err();
