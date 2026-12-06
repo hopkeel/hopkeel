@@ -646,6 +646,8 @@ async fn drive(
         Ok::<_, AppError>((rt, rx, routed.warning))
     };
     let (rt, mut rx) = tokio::select! {
+        // A stop asked for wins over the dial failing meanwhile (a deleted host fails it at once).
+        biased;
         _ = &mut stop => {
             st.state = TunnelState::Stopped;
             return report(st);
@@ -669,6 +671,7 @@ async fn drive(
     };
     loop {
         tokio::select! {
+            biased;
             _ = &mut stop => {
                 rt.stop().await;
                 st.state = TunnelState::Stopped;
