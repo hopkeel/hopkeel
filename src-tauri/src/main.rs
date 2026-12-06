@@ -309,6 +309,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Hopkeel");
     links::listen(app.handle(), &state);
+    grab::watch_webview(app.handle());
     commands::guac::forget_stores(app.handle(), stale_stores);
     let emitter: std::sync::Arc<dyn state::Emitter> =
         std::sync::Arc::new(session::AppEmitter(app.handle().clone()));

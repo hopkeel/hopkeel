@@ -12,9 +12,11 @@ import { useRemoteSession } from "./useRemoteSession";
 import "./remote.css";
 
 const NOTES: Record<Exclude<RemoteNote, null>, string> = {
-  hint: `Keys go to the remote desktop, the Windows key and Alt+Tab included. Press ${RELEASE_CHORD} to use Hopkeel's shortcuts.`,
+  hint: `Keys typed in the desktop go to the remote. Press ${RELEASE_CHORD} to give them back to Hopkeel.`,
   released: "Keys are back with Hopkeel. Click the desktop to type in it.",
 };
+/** The hint while the window holds an OS-level grab: only then do the system's own shortcuts reach the desktop. */
+const GRABBED_HINT = `Keys go to the remote desktop, the Windows key and Alt+Tab included. Press ${RELEASE_CHORD} to use Hopkeel's shortcuts.`;
 
 /** A remote desktop session's tab (M3b G5): the bar, the display scaled to the tab, and its state over it. */
 export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
@@ -25,6 +27,7 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
   const reason = useSessions((s) => s.sessions[sessionId]?.reason ?? null);
   const remote = useSessions((s) => s.sessions[sessionId]?.target.remote);
   const reconnecting = useRemoteTabs((s) => s.reconnecting[sessionId] ?? false);
+  const osGrab = useRemoteTabs((s) => s.osGrab);
   const { engine, note, remoteText, setRemoteText, desk, visible, box, dpr } = useRemoteSession(sessionId, host, title);
   const up = state === "up";
   const { captured, full, onFocus, onBlur } = useCapture(sessionId, up, visible);
@@ -146,7 +149,7 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
       )}
       {note && state === "up" && (
         <div className="rd-note" role="status">
-          {NOTES[note]}
+          {note === "hint" && osGrab ? GRABBED_HINT : NOTES[note]}
         </div>
       )}
     </div>

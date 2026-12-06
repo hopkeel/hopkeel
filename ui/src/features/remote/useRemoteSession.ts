@@ -181,6 +181,7 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
       },
       onEnd: ended,
       onRelease: release,
+      captures: () => captureOf(useRemoteTabs.getState(), id),
       onClipboardText: setRemoteText,
       onDisplaySize: (width, height) => setDesk({ width, height }),
     });

@@ -45,6 +45,8 @@ export type RemoteOpts = {
   onEnd: (e: TunnelEnd) => void;
   /** Esc was pressed twice: the tab should give the keyboard back to the app. */
   onRelease: () => void;
+  /** Whether the tab captures the keyboard now: only then is Esc Esc the release chord. */
+  captures: () => boolean;
   /** Text the desktop copied, while it may come to this computer (the clipboard panel shows it). */
   onClipboardText?: (text: string) => void;
   /** The desktop's own size changed (its pixels). */
@@ -106,6 +108,12 @@ export function createRemote(o: RemoteOpts): Remote {
     (e) => {
       if (e.defaultPrevented) return void e.stopImmediatePropagation();
       if (e.key !== "Escape" || e.repeat) return;
+      // Any Esc that isn't the chord's second press is a plain key: its keyup goes to the desktop (G7 review I1: a
+      // flag left from a chord whose keyup landed elsewhere would hold the next Esc down on the remote).
+      swallowUp = false;
+      // Ctrl+Esc and the like are the desktop's own keys, and with capture off Esc is just a key (G7 review M5).
+      const plain = !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && o.captures();
+      if (!plain) return void (lastEsc = 0);
       // Esc reaches the desktop as typed. A second press inside the window is the release chord: it stays here, and
       // the desktop has seen exactly one Esc.
       const now = Date.now();
@@ -140,6 +148,8 @@ export function createRemote(o: RemoteOpts): Remote {
   keyboard.onkeyup = (keysym) => client.sendKeyEvent(0, toSuper(keysym));
   stage.addEventListener("blur", () => {
     lastEsc = 0;
+    // The chord's keyup lands wherever focus went: nothing is left to swallow here.
+    swallowUp = false;
     keyboard.reset();
   });
 

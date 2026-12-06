@@ -16,6 +16,35 @@ function windowFullscreen(on: boolean) {
   }
 }
 
+/** Calls `ended` when the window, once in OS full screen, leaves it by other means than ours. Returns the unsubscribe. */
+export function onWindowFullscreenEnd(ended: () => void): () => void {
+  let seen = false;
+  let stop: (() => void) | null = null;
+  let gone = false;
+  try {
+    const w = getCurrentWindow();
+    void w
+      .onResized(() => {
+        void w.isFullscreen().then((now) => {
+          // Only after it was seen full screen: the resizes on the way in don't count.
+          if (now) seen = true;
+          else if (seen) ended();
+        });
+      })
+      .then((un) => {
+        if (gone) un();
+        else stop = un;
+      })
+      .catch(() => {});
+  } catch {
+    /* no Tauri window (tests, the visual harness) */
+  }
+  return () => {
+    gone = true;
+    stop?.();
+  };
+}
+
 /** Shows only `id`'s desktop, full screen, capturing the keyboard. */
 export function enterFullscreen(id: string) {
   setCapture(id, true);
@@ -31,23 +60,43 @@ export function exitFullscreen(id: string) {
   windowFullscreen(false);
 }
 
-let wanted = false;
-let sent = false;
-let busy: Promise<void> | null = null;
+/** How often a wanted grab is renewed: Rust lets go of one not renewed for 5 s (a hung page holds nothing). */
+export const LEASE_RENEW_MS = 2000;
 
-/** Asks Rust to grab (or let go of) the keyboard. Calls go one at a time and only the latest wish is sent, so a quick
- * focus-then-blur never lands as a grab after its release. */
-export function grabKeyboard(on: boolean) {
-  wanted = on;
+let wanted = false;
+/** The wish Rust last got; null forces the next call (a renewal). */
+let sent: boolean | null = false;
+let busy: Promise<void> | null = null;
+let renew: ReturnType<typeof setInterval> | null = null;
+
+function flush() {
   if (busy) return;
   const step = async (): Promise<void> => {
     while (sent !== wanted) {
       const want = wanted;
       sent = want;
       // A refusal or a missing window leaves the webview's own capture, which still works.
-      await commands.guacGrabKeyboard(want).catch(() => false);
+      const held = await commands.guacGrabKeyboard(want).catch(() => false);
+      // Only the answer to the latest wish says what the window holds.
+      if (want === wanted) useRemoteTabs.setState({ osGrab: want && held });
     }
     busy = null;
   };
   busy = step();
+}
+
+/** Asks Rust to grab (or let go of) the keyboard. Calls go one at a time and only the latest wish is sent, so a quick
+ * focus-then-blur never lands as a grab after its release. A wanted grab is renewed every LEASE_RENEW_MS. */
+export function grabKeyboard(on: boolean) {
+  wanted = on;
+  if (on && !renew)
+    renew = setInterval(() => {
+      sent = null;
+      flush();
+    }, LEASE_RENEW_MS);
+  if (!on && renew) {
+    clearInterval(renew);
+    renew = null;
+  }
+  flush();
 }

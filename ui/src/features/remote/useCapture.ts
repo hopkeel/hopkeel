@@ -2,7 +2,7 @@
 // has focus, captures the keyboard, is connected, on screen and (outside full screen) under the pointer; full screen
 // ends with the session, the tab or the view.
 import { useEffect, useState } from "react";
-import { exitFullscreen, grabKeyboard } from "./fullscreen";
+import { exitFullscreen, grabKeyboard, onWindowFullscreenEnd } from "./fullscreen";
 import { captureOf, useRemoteTabs } from "./tabState";
 
 /** Whether the pointer is over the window. On X11 a keyboard grab hides the window's focus loss (GDK ignores focus
@@ -41,6 +41,11 @@ export function useCapture(id: string, up: boolean, visible: boolean) {
     if (full && (!up || !visible)) exitFullscreen(id);
   }, [full, up, visible, id]);
   useEffect(() => () => exitFullscreen(id), [id]);
+  // The window left OS full screen from outside (the window manager's own keys): out of ours too (G7 review M6).
+  useEffect(() => {
+    if (!full) return;
+    return onWindowFullscreenEnd(() => exitFullscreen(id));
+  }, [full, id]);
 
   return {
     /** Keys typed now go to the desktop. */

@@ -408,7 +408,8 @@ export const commands = {
 	/**
 	 *  Grabs (`on`) or lets go of the keyboard for the main window. Returns whether it is grabbed
 	 *  now: `false` on platforms without an OS-level grab, while the window isn't focused, or when
-	 *  the system refused it (the webview's own capture still works).
+	 *  the system refused it (the webview's own capture still works). While it wants the grab, the
+	 *  webview asks again every 2 s (the UI's `LEASE_RENEW_MS`); a grab not renewed for 5 s is let go.
 	 */
 	guacGrabKeyboard: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("guac_grab_keyboard", { on }, options),
 };

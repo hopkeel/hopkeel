@@ -84,6 +84,20 @@ it("both options start off and save one option each", async () => {
   expect(within(clip).getByRole("radio", { name: "To the remote" })).toHaveFocus();
 });
 
+// G7 review M4: saving never disables the focused option, so arrow keys keep moving.
+it("ArrowRight twice moves twice while the first choice is still saving", async () => {
+  setup([server()], { srv: SSO });
+  let done = () => {};
+  cmd.guacSetServerOptions.mockImplementationOnce(() => new Promise<null>((r) => (done = () => r(null))));
+  const clip = screen.getByRole("radiogroup", { name: "Share the clipboard" });
+  within(clip).getByRole("radio", { name: "Off" }).focus();
+  await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+  expect(within(clip).getByRole("radio", { name: "To the remote" })).toHaveFocus();
+  expect(within(clip).getByRole("radio", { name: "To the remote" })).toHaveAttribute("aria-checked", "true");
+  await act(async () => done());
+  expect(cmd.guacSetServerOptions).toHaveBeenLastCalledWith("srv", null, "ToRemote");
+});
+
 it("a password server has no identity provider to stay signed in to", () => {
   setup([server()], { srv: { kind: "Password" } });
   expect(screen.queryByRole("switch", { name: /Stay signed in/ })).toBeNull();

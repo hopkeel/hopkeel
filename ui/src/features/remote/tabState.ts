@@ -14,6 +14,8 @@ type TabState = {
   retriedAt: Readonly<Record<string, number>>;
   notes: Readonly<Record<string, RemoteNote>>;
   fullscreen: string | null;
+  /** The window holds an OS-level keyboard grab: the system's own shortcuts reach the desktop too. */
+  osGrab: boolean;
 };
 
 export const useRemoteTabs = create<TabState>(() => ({
@@ -23,6 +25,7 @@ export const useRemoteTabs = create<TabState>(() => ({
   retriedAt: {},
   notes: {},
   fullscreen: null,
+  osGrab: false,
 }));
 
 export const captureOf = (s: TabState, id: string) => s.capture[id] ?? true;

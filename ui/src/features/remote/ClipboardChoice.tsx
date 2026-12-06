@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { GuacClipboard } from "../../bindings";
 
 const CHOICES: readonly [GuacClipboard, string][] = [
@@ -21,12 +21,27 @@ export function ClipboardChoice({
   value,
   onPick,
 }: Readonly<{ value: GuacClipboard; onPick: (c: GuacClipboard) => Promise<void> }>) {
-  const [busy, setBusy] = useState(false);
+  // The pick shows at once; saves go one at a time, the latest last. No option is ever disabled, so the focused one
+  // keeps focus while it saves (G7 review M4, A-03).
+  const [pending, setPending] = useState<GuacClipboard | null>(null);
+  const shown = pending ?? value;
+  const saving = useRef(false);
+  const queued = useRef<GuacClipboard | null>(null);
   const id = useId();
   const pick = (c: GuacClipboard) => {
-    if (c === value || busy) return;
-    setBusy(true);
-    void onPick(c).finally(() => setBusy(false));
+    if (c === shown) return;
+    setPending(c);
+    queued.current = c;
+    if (saving.current) return;
+    saving.current = true;
+    void (async () => {
+      for (let c2 = queued.current; c2 !== null; c2 = queued.current) {
+        queued.current = null;
+        await onPick(c2).catch(() => {});
+      }
+      saving.current = false;
+      setPending(null);
+    })();
   };
   return (
     <div className="rds-opt">
@@ -34,7 +49,7 @@ export function ClipboardChoice({
         <span className="set-label" id={id}>
           Share the clipboard
         </span>
-        <span className="set-note">{NOTES[value]}</span>
+        <span className="set-note">{NOTES[shown]}</span>
       </div>
       <div className="seg" role="radiogroup" aria-labelledby={id}>
         {CHOICES.map(([c, label]) => (
@@ -42,10 +57,9 @@ export function ClipboardChoice({
             key={c}
             type="button"
             role="radio"
-            aria-checked={value === c}
+            aria-checked={shown === c}
             // One Tab stop (A-03): the chosen one.
-            tabIndex={value === c ? 0 : -1}
-            disabled={busy}
+            tabIndex={shown === c ? 0 : -1}
             data-pick={c}
             onClick={() => pick(c)}
             onKeyDown={(e) => {

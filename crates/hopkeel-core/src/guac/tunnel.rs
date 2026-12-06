@@ -798,8 +798,10 @@ enum Side {
 
 /// Holds clipboard streams back while sharing is off (M3b-R7, review M2): a `clipboard`
 /// instruction opens a stream that its `blob`s and `end` follow. Each side numbers its own
-/// streams. Only text is ever shared. A stream passes or drops whole, by the toggle when it
-/// opened (final review M1, N1): a toggle mid-stream never leaves a blob without its stream.
+/// streams. Only text is ever shared. A stream passes only if its direction was allowed when it
+/// opened (final review M1, N1): a toggle mid-stream never leaves a blob without its stream. A
+/// change that forbids its direction closes it (G7 review M2): the rest of it, `end` included,
+/// is dropped, so the receiver never applies text that was meant to stop.
 #[derive(Default)]
 struct ClipFilter {
     /// Open clipboard streams by number: whether they pass (text, and sharing on when opened).
@@ -809,7 +811,7 @@ struct ClipFilter {
 
 impl ClipFilter {
     /// Whether `i` from `side` passes, with `share` saying whether that side's direction is
-    /// allowed now (which only a new stream reads).
+    /// allowed now: a new stream opens by it, and an open one closes once it is false.
     ///
     /// Errors: an ending, when a side opens more clipboard streams than any client would.
     fn passes(
@@ -838,8 +840,12 @@ impl ClipFilter {
                 let stream = i.arg(0).unwrap_or_default();
                 match streams.get(stream).copied() {
                     Some(pass) => {
+                        let pass = pass && share;
                         if op == "end" {
                             streams.remove(stream);
+                        } else if !pass {
+                            // Closed for good: allowed again later, it stays dropped.
+                            streams.insert(stream.to_string(), false);
                         }
                         Ok(pass)
                     }
@@ -1126,21 +1132,45 @@ mod tests {
         );
     }
 
-    /// Final review M1 (N1): a stream passes or drops as a whole, decided when it opens; a
-    /// toggle mid-stream applies to the next stream, so no blob is left without its stream and
-    /// no stream without its end.
+    /// G7 review M2: text the app started sending under Both never finishes once the mode stops
+    /// letting it reach the remote; guacd applies clipboard text on `end`, which never arrives.
+    #[tokio::test]
+    async fn a_mode_change_closes_a_clipboard_stream_already_open() {
+        let (t, mut server) = pair(1 << 20).await;
+        let (input, _out, _task, control) = start_with(t, Control::new(Clipboard::Both));
+        input
+            .send("9.clipboard,1.7,10.text/plain;3.key,2.65,1.1;".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            non_ping(&mut server).await,
+            "9.clipboard,1.7,10.text/plain;3.key,2.65,1.1;"
+        );
+        control.set_clipboard(Clipboard::ToThisComputer);
+        input
+            .send("4.blob,1.7,4.QUFB;3.end,1.7;3.key,2.65,1.0;".into())
+            .await
+            .unwrap();
+        assert_eq!(non_ping(&mut server).await, "3.key,2.65,1.0;");
+    }
+
+    /// Final review M1 (N1): a stream opened while its direction is forbidden drops whole, so no
+    /// blob is left without its stream. G7 review M2: one opened while allowed closes when its
+    /// direction is forbidden: the rest, `end` included, drops, and stays dropped.
     #[test]
-    fn a_clipboard_stream_passes_or_drops_whole_by_the_toggle_at_its_start() {
+    fn a_clipboard_stream_opens_by_the_mode_and_closes_when_its_way_is_forbidden() {
         let p = |s: &str| protocol::parse_all(s).unwrap().remove(0);
         let mut f = ClipFilter::default();
         for side in [Side::Server, Side::App] {
-            // Opened while on: the rest passes after the toggle goes off.
+            // Opened while on, then forbidden: the rest never passes, even once allowed again.
             assert_eq!(
                 f.passes(side, &p("9.clipboard,1.1,10.text/plain;"), true),
                 Ok(true)
             );
-            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), false), Ok(true));
-            assert_eq!(f.passes(side, &p("3.end,1.1;"), false), Ok(true));
+            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), true), Ok(true));
+            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), false), Ok(false));
+            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), true), Ok(false));
+            assert_eq!(f.passes(side, &p("3.end,1.1;"), true), Ok(false));
             // Opened while off: the rest stays put after the toggle goes on.
             assert_eq!(
                 f.passes(side, &p("9.clipboard,1.2,10.text/plain;"), false),

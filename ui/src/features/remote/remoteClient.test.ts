@@ -47,6 +47,7 @@ function harness(over: Partial<RemoteOpts> = {}) {
     onState: (s) => states.push(s),
     onEnd: (e) => ends.push(e),
     onRelease: released,
+    captures: () => true,
     ...over,
   };
   const r = createRemote(opts);
@@ -381,6 +382,51 @@ describe("a remote desktop client", () => {
     await vi.advanceTimersByTimeAsync(20);
     expect(h.released).toHaveBeenCalledTimes(1);
     expect([esc(1), esc(0)]).toEqual([1, 1]); // nothing more
+  });
+
+  // G7 review M5: Esc Esc is the chord only while capturing, and only bare.
+  it("Esc Esc releases nothing with capture off or a modifier held; both reach the desktop", async () => {
+    vi.useFakeTimers();
+    let capturing = false;
+    const h = harness({ captures: () => capturing });
+    remote = h.r;
+    h.r.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const esc = (init: KeyboardEventInit = {}) => {
+      keydown(h.r.stage, "Escape", "Escape", init);
+      h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true, ...init }));
+    };
+    esc();
+    esc();
+    capturing = true;
+    vi.advanceTimersByTime(DOUBLE_ESC_MS + 100);
+    esc({ ctrlKey: true });
+    esc({ ctrlKey: true });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.released).not.toHaveBeenCalled();
+    expect((h.sent.join("").match(/3\.key,5\.65307,1\.0;/g) ?? []).length).toBe(4);
+  });
+
+  // G7 review I1: the chord's keyup lands on whatever took focus; the next Esc must not be swallowed.
+  it("an Esc after a chord whose keyup went elsewhere reaches the desktop down and up", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    remote = h.r;
+    h.r.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    keydown(h.r.stage, "Escape", "Escape");
+    h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
+    keydown(h.r.stage, "Escape", "Escape");
+    expect(h.released).toHaveBeenCalledTimes(1);
+    // No keyup on the stage: it went to the button the release focused. Later, one Esc without a blur between.
+    await vi.advanceTimersByTimeAsync(DOUBLE_ESC_MS + 100);
+    h.sent.length = 0;
+    keydown(h.r.stage, "Escape", "Escape");
+    h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(1000);
+    const sent = h.sent.join("");
+    expect((sent.match(/3\.key,5\.65307,1\.1;/g) ?? []).length).toBe(1);
+    expect((sent.match(/3\.key,5\.65307,1\.0;/g) ?? []).length).toBe(1);
   });
 
   // G7: the Windows/Command key reaches the desktop as Super, alone and with another key.
