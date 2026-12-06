@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuacClipboard, GuacTunnelEvent } from "../../bindings";
+import { DOUBLE_ESC_MS } from "./capture";
 import { createRemote, KEYS, type Remote, type RemoteOpts } from "./remoteClient";
 import type { TunnelIpc } from "./tunnel";
 
@@ -158,16 +159,24 @@ describe("a remote desktop client", () => {
     expect(keys).toEqual(["3.key,5.65474,1.1;"]);
   });
 
-  it("releases the keyboard when Escape is held for a second, and not on a tap", () => {
+  it("releases the keyboard on Esc pressed twice, and not on one Esc or two far apart", () => {
     vi.useFakeTimers();
     const h = harness();
     remote = h.r;
-    keydown(h.r.stage, "Escape", "Escape");
-    h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
-    vi.advanceTimersByTime(1500);
+    const tap = () => {
+      keydown(h.r.stage, "Escape", "Escape");
+      h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
+    };
+    tap();
+    vi.advanceTimersByTime(DOUBLE_ESC_MS + 100);
+    tap();
     expect(h.released).not.toHaveBeenCalled();
-    keydown(h.r.stage, "Escape", "Escape");
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(100);
+    tap();
+    expect(h.released).toHaveBeenCalledTimes(1);
+    // The chord starts over: a third press is a first Esc again.
+    vi.advanceTimersByTime(100);
+    tap();
     expect(h.released).toHaveBeenCalledTimes(1);
   });
 
@@ -353,25 +362,50 @@ describe("a remote desktop client", () => {
   });
 
   // M2: Escape is held back: a tap sends one Escape on release; a hold releases the keyboard and sends nothing.
-  it("holds Escape back: a tap sends it once on release, a hold sends nothing and releases", async () => {
+  it("sends one Esc to the desktop as typed; the chord's second Esc never reaches it", async () => {
     vi.useFakeTimers();
     const h = harness();
     remote = h.r;
     h.r.connect();
     await vi.advanceTimersByTimeAsync(0);
-    const esc = () => (h.sent.join("").match(/3\.key,5\.65307,1\.[01];/g) ?? []).length;
+    const esc = (state: 0 | 1) =>
+      (h.sent.join("").match(new RegExp(`3\\.key,5\\.65307,1\\.${state};`, "g")) ?? []).length;
     keydown(h.r.stage, "Escape", "Escape");
-    await vi.advanceTimersByTimeAsync(100);
-    expect(esc()).toBe(0);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(esc(1)).toBe(1); // straight away, not on release
     h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(esc()).toBe(2); // down and up, once
+    await vi.advanceTimersByTimeAsync(20);
+    expect(esc(0)).toBe(1);
     keydown(h.r.stage, "Escape", "Escape");
-    for (let i = 0; i < 10; i++) keydown(h.r.stage, "Escape", "Escape", { repeat: true });
-    await vi.advanceTimersByTimeAsync(1200);
     h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(20);
     expect(h.released).toHaveBeenCalledTimes(1);
-    expect(esc()).toBe(2); // nothing more
+    expect([esc(1), esc(0)]).toEqual([1, 1]); // nothing more
+  });
+
+  // G7: the Windows/Command key reaches the desktop as Super, alone and with another key.
+  it("sends the Windows key as Super", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    remote = h.r;
+    h.r.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const up = (key: string, code: string, init: KeyboardEventInit = {}) =>
+      h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key, code, bubbles: true, cancelable: true, ...init }));
+    // A tap.
+    keydown(h.r.stage, "Meta", "MetaLeft", { keyCode: 91, metaKey: true });
+    up("Meta", "MetaLeft", { keyCode: 91 });
+    await vi.advanceTimersByTimeAsync(20);
+    // Super+E.
+    keydown(h.r.stage, "Meta", "MetaLeft", { keyCode: 91, metaKey: true });
+    keydown(h.r.stage, "e", "KeyE", { keyCode: 69, metaKey: true });
+    up("e", "KeyE", { keyCode: 69, metaKey: true });
+    up("Meta", "MetaLeft", { keyCode: 91 });
+    await vi.advanceTimersByTimeAsync(20);
+    const sent = h.sent.join("");
+    expect(sent).toContain(`3.key,5.${0xffeb},1.1;`);
+    expect(sent).toContain(`3.key,5.${0xffeb},1.0;`);
+    expect(sent).not.toContain(`5.${0xffe7}`);
+    expect(sent).toContain("3.key,3.101,1.1;"); // the E, with Super down
   });
 });

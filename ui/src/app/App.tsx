@@ -185,7 +185,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // A remote desktop that captures the keyboard gets every key (hold Esc to release it).
+      // A remote desktop that captures the keyboard gets every key (Esc Esc releases it).
       if (keysCaptured(e)) return;
       const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
       if (isCloseTabShortcut(e, inTerminal)) {

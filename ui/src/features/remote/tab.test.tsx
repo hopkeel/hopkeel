@@ -46,9 +46,18 @@ it("its tab menu offers only what works for a remote desktop", async () => {
   render(
     <TabMenu menu={{ id, byKey: false }} open onOpenChange={() => {}} pinned={[]} order={[id]} onClose={() => {}} />,
   );
-  const names = (await screen.findAllByRole("menuitem")).map((m) => m.textContent?.replace(/Ctrl.*|⌘.*/, "").trim());
+  const names = (await screen.findAllByRole("menuitem")).map((m) =>
+    m.textContent?.replace(/Ctrl.*|⌘.*|F11.*/, "").trim(),
+  );
   // Pin too: a pinned remote tab is restored even with "pinned tabs only" (review M1).
-  expect(names).toEqual(["Pin tab", "Pick for split view", "Close tab", "Close other tabs", "Close tabs to the right"]);
+  expect(names).toEqual([
+    "Pin tab",
+    "Full screen",
+    "Pick for split view",
+    "Close tab",
+    "Close other tabs",
+    "Close tabs to the right",
+  ]);
 });
 
 it("focusing its pane puts the keys in the desktop's display, as a terminal pane's input", () => {

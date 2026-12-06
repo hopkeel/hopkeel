@@ -9,7 +9,7 @@ import { deviceSize, remoteIpc } from "./ipc";
 import type { DisplaySize } from "./tunnel";
 import { createRemote, toRemote, type Remote } from "./remoteClient";
 import { isSignedIn, onGuacEvent, serverOf, useRemote } from "./store";
-import { captureOf, mutedOf, setReconnecting, setRetriedAt, useRemoteTabs } from "./tabState";
+import { captureOf, mutedOf, noteOf, setNote, setReconnecting, setRetriedAt, useRemoteTabs } from "./tabState";
 import type { TunnelEnd } from "./tunnel";
 
 /** Wait after the tab's last size change before asking the desktop to match it. */
@@ -36,8 +36,6 @@ function useBox(ref: RefObject<HTMLElement | null>) {
   }, [ref]);
   return box;
 }
-
-export type RemoteNote = "hint" | "released" | null;
 
 /** Why a tab can't open on its server now: the list didn't load, the server was removed, or it isn't signed in. */
 function serverBlock(remote: RemoteTarget): { kind: string; message: string } | null {
@@ -92,7 +90,11 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
   const sent = useRef<DisplaySize | null>(null);
   // Read once per attempt: a renamed tab must not reopen its session.
   const titleNow = useRef(title);
-  const [note, setNote] = useState<RemoteNote>(null);
+  const note = useRemoteTabs((s) => noteOf(s, id));
+  /** The desktop's last copied text, while it may come here (the clipboard panel's; component state only). */
+  const [remoteText, setRemoteText] = useState("");
+  /** The desktop's own size, in its pixels. */
+  const [desk, setDesk] = useState({ width: 0, height: 0 });
 
   useEffect(() => {
     boxNow.current = box;
@@ -103,18 +105,18 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
   }, [title]);
   useEffect(() => {
     if (!note) return;
-    const t = setTimeout(() => setNote(null), NOTE_MS);
+    const t = setTimeout(() => setNote(id, null), NOTE_MS);
     return () => clearTimeout(t);
-  }, [note]);
+  }, [note, id]);
 
-  // Escape held: the keys go back to the app, and focus to the tab's own controls.
+  // Esc Esc: the keys go back to the app, and focus to the tab's keyboard control (the way back in).
   const release = useCallback(() => {
     engine.current?.releaseKeys();
-    const bar = host.current?.closest(".rd")?.querySelector<HTMLElement>(".rd-bar button");
-    if (bar) bar.focus();
+    const back = host.current?.closest(".rd")?.querySelector<HTMLElement>("[data-release-target]");
+    if (back) back.focus();
     else engine.current?.stage.blur();
-    setNote("released");
-  }, [host]);
+    setNote(id, "released");
+  }, [host, id]);
 
   useEffect(() => {
     const el = host.current;
@@ -179,6 +181,8 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
       },
       onEnd: ended,
       onRelease: release,
+      onClipboardText: setRemoteText,
+      onDisplaySize: (width, height) => setDesk({ width, height }),
     });
     r.stage.setAttribute("role", "application");
     r.stage.setAttribute("aria-label", `Remote desktop: ${titleNow.current}`);
@@ -208,7 +212,7 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
       } catch {
         /* a preference only */
       }
-      setNote("hint");
+      setNote(id, "hint");
     });
     el.append(r.stage);
     engine.current = r;
@@ -251,5 +255,5 @@ export function useRemoteSession(id: string, host: RefObject<HTMLDivElement | nu
     return () => clearTimeout(t);
   }, [box.w, box.h, visible, up, protocol, dpr]);
 
-  return { engine, note, setNote };
+  return { engine, note, remoteText, setRemoteText, desk, visible, box, dpr };
 }

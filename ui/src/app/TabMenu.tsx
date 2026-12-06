@@ -9,6 +9,7 @@ import { CLOSE_KEY, IS_MAC } from "./platform";
 import { MenuNote, focusLeft } from "./ItemMenu";
 import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
 import { TabEditItems } from "./TabEditItems";
+import { enterFullscreen } from "../features/remote/fullscreen";
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
 export type TabMenuTarget = { id: string; byKey: boolean };
@@ -40,6 +41,8 @@ export function TabMenu({
   const toLog = useRef<string | null>(null);
   // Set by "Close pane": focus then goes into the pane that takes over, as the pane header's × does.
   const toPane = useRef<string | null>(null);
+  // Set by "Full screen": focus then goes to that remote desktop's display, which captures the keyboard.
+  const toDisplay = useRef<string | null>(null);
   const id = menu?.id;
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
@@ -68,6 +71,8 @@ export function TabMenu({
   const save = why("so", "Save output…", !paneUp && !saving && "Connect first.");
   // A remote desktop tab: one pane and no shell, so only Pin (it is restored like any tab) and the strip's own items.
   const remote = useSessions((s) => id !== undefined && !!s.sessions[id]?.target.remote);
+  const remoteUp = useSessions((s) => id !== undefined && s.sessions[id]?.state === "up");
+  const fullWhy = why("fs", "Full screen", !remoteUp && "Connect first.");
   return (
     <Menu.Root
       open={open}
@@ -102,6 +107,11 @@ export function TabMenu({
               if (focusLeft(popup.current)) return false;
               const log = toLog.current;
               toLog.current = null;
+              const fsId = toDisplay.current;
+              toDisplay.current = null;
+              const display =
+                fsId && document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(fsId)}"] .rd-display`);
+              if (display) return display;
               const heir = toPane.current;
               toPane.current = null;
               const input =
@@ -117,6 +127,22 @@ export function TabMenu({
                 <Menu.Item className="tab-mi" onClick={() => useSessions.getState().setPinned(id, !isPinned)}>
                   {isPinned ? "Unpin tab" : "Pin tab"}
                 </Menu.Item>
+                {remote && (
+                  <Menu.Item
+                    className="tab-mi"
+                    aria-keyshortcuts="F11"
+                    {...fullWhy.props}
+                    onClick={() => {
+                      setActive(id);
+                      toDisplay.current = id;
+                      enterFullscreen(id);
+                    }}
+                  >
+                    Full screen
+                    <kbd aria-hidden="true">F11</kbd>
+                    {fullWhy.note}
+                  </Menu.Item>
+                )}
                 {!remote && (
                   <>
                     <Menu.Item
