@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, personalVaultId, useHosts } from "../../state/hosts";
+import { readOnlyWhy } from "../vaults/readOnly";
 import { hasNewSecrets, useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { reloadFailed, reloadLanded } from "../../state/ui";
 import {
@@ -149,13 +150,7 @@ export function HostEditor({
   const inhTerm = nearest(chain, "terminal");
   const inhProxy = inheritedProxy(chain);
 
-  const block = hostId
-    ? null
-    : !f.vault_id
-      ? "Choose a vault"
-      : vaults.find((v) => v.id === f.vault_id)?.read_only
-        ? "This vault is read-only for you"
-        : null;
+  const block = hostId ? null : !f.vault_id ? "Choose a vault" : readOnlyWhy(vaults.find((v) => v.id === f.vault_id));
 
   async function save() {
     if (!f || block) return;

@@ -3397,8 +3397,104 @@ mod team {
         assert!(marco.vault.folder_access());
         assert_eq!(
             hopkeel_core::vault::FOLDER_ACCESS_VAULT,
-            "This vault was made with a test build of Hopkeel that had folder access. Create it again."
+            "This vault was made with a test build of Hopkeel that had folder access, so it opens read-only."
         );
+    }
+
+    /// Making it standard (owner, 2026-12-05): an old build's vault with the admin-only rule on
+    /// and a value sealed to the admin alone. The admin converts it (and restarts before the
+    /// push), the changes go out, and the other member's device verifies them, follows the new
+    /// head, opens the value and writes again, all without reopening.
+    pub fn an_admin_makes_an_old_rule_vault_standard(w: Where, rt: tokio::runtime::Handle) {
+        let (p, m) = (dev("priya-laptop"), dev("marco-laptop"));
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("vault");
+        drop(Vault::create(&root, "team", Some(p.ks.clone())).unwrap());
+        let meta = root.join(".hopkeel/vault.toml");
+        let text = std::fs::read_to_string(&meta).unwrap();
+        std::fs::write(&meta, text.replace("\"2.0\"", "\"1.0\"")).unwrap();
+        std::fs::write(
+            root.join(".hopkeel/rules.toml"),
+            "admin_only_secrets = true\n",
+        )
+        .unwrap();
+        let marco_file = format!(".hopkeel/members/{}.toml", m.ks.person());
+        let body = member_of(&m.ks, &p.ks).to_toml().unwrap();
+        std::fs::create_dir_all(root.join(".hopkeel/members")).unwrap();
+        std::fs::write(root.join(&marco_file), body).unwrap();
+        let secret = EntityId::new();
+        let rel = format!("secrets/{secret}.age");
+        let blob = hopkeel_core::crypto::secrets::seal(
+            &secrecy::SecretSlice::from(b"db-password".to_vec()),
+            &[p.ks.device_recipient(), p.ks.recovery_recipient()],
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("secrets")).unwrap();
+        std::fs::write(root.join(&rel), blob).unwrap();
+        let mut s = GitStore::open(&root).unwrap();
+        let paths = [
+            ".hopkeel/vault.toml",
+            ".hopkeel/rules.toml",
+            &marco_file,
+            &rel,
+        ];
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        s.commit(&paths, "old build", None).unwrap();
+        s.mark_team().unwrap();
+        drop(s);
+        let mut v = Vault::open(&root, Some(p.ks.clone())).unwrap();
+        v.anchor_if_needed(&p.ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        drop(v);
+        let r = remote(&w, "priya", &rt);
+        let mut s = GitStore::open(&root).unwrap();
+        let old = if r.is_empty().unwrap() {
+            None
+        } else {
+            r.fetch(&mut s).unwrap()
+        };
+        let head = s.head().unwrap().unwrap();
+        assert_eq!(
+            r.push(&s, &head, old.as_ref()).unwrap(),
+            PushOutcome::Pushed
+        );
+        drop(s);
+
+        let (mut priya, _) = join(&w, "priya", p, &rt);
+        let (mut marco, err) = join(&w, "marco", m, &rt);
+        assert!(err.is_none(), "{err:?}");
+        assert!(priya.vault.read_only() && marco.vault.read_only());
+        assert!(marco.vault.get_secret(secret, &marco.dev.ks).is_err());
+
+        priya.vault.make_standard(&|_, _| {}).unwrap();
+        assert!(!priya.vault.read_only());
+        // A restart before the push: the trusted head still has the rule, the tree doesn't.
+        let ks = priya.dev.ks.clone();
+        let trusted = priya.trust.trusted_head.clone();
+        priya.vault = Vault::open_clone(&priya.root, Some(ks), trusted.as_ref())
+            .unwrap()
+            .0;
+        assert!(!priya.vault.read_only() && !priya.vault.folder_access());
+        let o = priya.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 2),
+            "{o:?}"
+        );
+        assert_eq!(priya.remote_tip(), Some(priya.head()));
+
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.refused.is_empty(), "{o:?}");
+        assert_eq!(marco.trust.trusted_head, Some(priya.head()));
+        assert!(!marco.vault.read_only() && !marco.vault.folder_access());
+        assert_eq!(marco.vault.format_version(), "2.0");
+        let got = marco.vault.get_secret(secret, &marco.dev.ks).unwrap();
+        assert_eq!(secrecy::ExposeSecret::expose_secret(&got), "db-password");
+        marco.vault.put_host(&prod(), host("After")).unwrap();
+        let o = marco.sync();
+        assert_eq!((o.state, o.pushed), (SyncState::UpToDate, 1));
     }
 
     // ---- Minimal team vaults, tiny round ----
@@ -4310,6 +4406,10 @@ scenario!(
 scenario!(
     old_role_vault_opens_read_only_with_the_reason,
     old_role_vault_opens_read_only_with_the_reason_on_gitea
+);
+scenario!(
+    an_admin_makes_an_old_rule_vault_standard,
+    an_admin_makes_an_old_rule_vault_standard_on_gitea
 );
 scenario!(
     a_change_a_member_signed_is_never_pushed_off,

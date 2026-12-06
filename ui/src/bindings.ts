@@ -1690,7 +1690,10 @@ export type ProxyType = "socks5" | "http";
 
 /**  Why a vault is read-only here, in words for the user. */
 export type ReadOnlyReason = 
-/**  Made by a test build with folder access (`FOLDER_ACCESS_VAULT`): never converted. */
+/**
+ *  Made by a test build with folder access (`FOLDER_ACCESS_VAULT`), until an admin makes it
+ *  standard (`Vault::make_standard`, run outside the app for now).
+ */
 { type: "FolderAccess"; message: string } | 
 /**  This device was recovered: its new key isn't in the vault until an admin re-adds it. */
 { type: "Recovered"; message: string } | 

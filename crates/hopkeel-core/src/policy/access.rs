@@ -64,7 +64,8 @@ pub struct Policy {
     /// Made by a test build with folder access: `.hopkeel/access.toml` holds a grant, or
     /// `.hopkeel/rules.toml` turns on the admin-only rule, or either does not parse (fail closed).
     /// Such a team vault opens read-only ([`crate::vault::FOLDER_ACCESS_VAULT`]); it is never
-    /// widened, since members would then be unable to open values never sealed to them.
+    /// widened silently, since members would then be unable to open values never sealed to them.
+    /// An admin's [`crate::vault::Vault::make_standard`] re-seals every value, then drops the files.
     pub folder_access: bool,
 }
 

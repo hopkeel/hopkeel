@@ -289,11 +289,14 @@ it("personal_vault_keeps_its_changes_section", () => {
 });
 
 it("old_role_vault_opens_read_only_with_the_reason", async () => {
-  const message = "This vault was made with a test build of Hopkeel that had folder access. Create it again.";
+  const message = "This vault was made with a test build of Hopkeel that had folder access, so it opens read-only.";
   const s = summary({ read_only: true, read_only_reason: { type: "FolderAccess", message } });
   useHosts.setState({ vaults: [s] });
   vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: s }));
   render(<VaultTab />);
   expect(await screen.findByText(message)).toBeInTheDocument();
-  expect(screen.getByText("Read-only")).toBeInTheDocument();
+  expect(screen.getByText("Read-only")).toHaveAttribute(
+    "title",
+    "Made with a test build of Hopkeel that had folder access.",
+  );
 });

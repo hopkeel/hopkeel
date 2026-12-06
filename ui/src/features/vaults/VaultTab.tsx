@@ -11,6 +11,7 @@ import { VaultSettings } from "./VaultSettings";
 import { syncText } from "./syncText";
 import { runSyncNow, useSync } from "./sync";
 import { canSync } from "./vaultActions";
+import { readOnlyWhy } from "./readOnly";
 import "./vaults.css";
 
 const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
@@ -75,7 +76,7 @@ export function VaultTab() {
               {ROLE[vault.role] ?? vault.role}
             </span>
             {vault.read_only && (
-              <span className="v-chip">
+              <span className="v-chip" title={readOnlyWhy(vault) ?? undefined}>
                 <Icon name="lock" />
                 Read-only
               </span>

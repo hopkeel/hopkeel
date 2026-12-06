@@ -4,6 +4,7 @@ import { serverName } from "../serverName";
 import { agoText } from "../syncRow";
 import { syncText } from "../syncText";
 import { stateWords } from "../VaultMenu";
+import { readOnlyWhy } from "../readOnly";
 
 export const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 
@@ -142,7 +143,7 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
 export function sendBlocked(v: VaultSummaryDto): string | null {
   if (v.state.type === "Paused") return "Sync is paused: resume it to send.";
   if (v.state.type === "HistoryRewritten") return "Nothing can be sent while the server's history is rewritten.";
-  if (v.read_only) return "This vault is read-only on this device.";
+  if (v.read_only) return readOnlyWhy(v);
   return null;
 }
 

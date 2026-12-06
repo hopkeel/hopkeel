@@ -17,6 +17,7 @@ use crate::policy::{
 use crate::store::{self as history, ChangeId, VaultStore};
 use crate::{CoreError, Result};
 
+mod convert;
 mod copy;
 mod edit;
 pub use copy::{
@@ -33,8 +34,8 @@ pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVE
 pub use rotation::{RotationItemView, RotationPlan, RotationView};
 
 const GITIGNORE: &str = ".gitignore";
-const FORMAT_VERSION: &str = "1.0";
-const SUPPORTED_MAJOR: u64 = 1;
+const FORMAT_VERSION: &str = "2.0";
+const SUPPORTED_MAJOR: u64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadError {
@@ -43,7 +44,7 @@ pub struct LoadError {
     pub reason: String,
 }
 
-// Strictness for major 1 is enforced in `open`; a newer major may add keys.
+// Strictness for majors this build knows is enforced in `open`; a newer major may add keys.
 #[derive(Clone, Serialize, Deserialize)]
 struct Meta {
     id: EntityId,
@@ -57,7 +58,7 @@ pub const TEAM_LIST_FILE: &str = ".hopkeel/vaults.toml";
 /// Why a team vault with folder access ([`Vault::folder_access`]) is read-only (owner board
 /// `M3SimpleTeam`, 2026-11-23).
 pub const FOLDER_ACCESS_VAULT: &str =
-    "This vault was made with a test build of Hopkeel that had folder access. Create it again.";
+    "This vault was made with a test build of Hopkeel that had folder access, so it opens read-only.";
 
 /// One team vault as the personal vault lists it, so this person's other devices can find it
 /// (M3-R13). Never a token, a secret or a local path; a CA certificate is public.
@@ -797,7 +798,8 @@ impl Vault {
         let newer = newer || self.newer_format();
         self.trusted = Some(policy.clone());
         if self.team {
-            self.guard.read_only = newer || policy.folder_access || !is_member(policy, signer);
+            let folder_access = policy.folder_access && self.old_files_here();
+            self.guard.read_only = newer || folder_access || !is_member(policy, signer);
         } else if newer {
             self.guard.read_only = true;
         }
@@ -805,10 +807,22 @@ impl Vault {
 
     /// A team vault made by a test build with folder access (per-folder roles, readers or the
     /// admin-only rule), at the trusted head or in the working tree: it opens read-only, with
-    /// [`FOLDER_ACCESS_VAULT`] as the reason. Never converted. Personal vaults: false.
+    /// [`FOLDER_ACCESS_VAULT`] as the reason, until an admin makes it standard
+    /// ([`Vault::make_standard`]). The trusted head's word stops counting once this device's own
+    /// tree no longer holds the old files: that is the admin's conversion on its way out, which
+    /// peers judge before taking it. Personal vaults: false.
     pub fn folder_access(&self) -> bool {
         self.team
-            && (self.policy.folder_access || self.trusted.as_ref().is_some_and(|t| t.folder_access))
+            && (self.policy.folder_access
+                || (self.trusted.as_ref().is_some_and(|t| t.folder_access)
+                    && self.old_files_here()))
+    }
+
+    /// The working tree still holds a test build's folder access files.
+    fn old_files_here(&self) -> bool {
+        [ACCESS_FILE, RULES_FILE]
+            .iter()
+            .any(|f| self.guard.occupied(Path::new(f)))
     }
 
     /// Written by a newer major format than this build supports (always read-only).
