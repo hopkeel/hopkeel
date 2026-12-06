@@ -6,7 +6,7 @@ import type { RailCardCtx } from "../rail/cards";
 import { subFolders } from "../hosts/FolderRow";
 import { IconButton } from "../../app/icons";
 import { Beta } from "./Beta";
-import { ConnectionGrid, type Row } from "./ConnectionGrid";
+import { cantOpen, ConnectionGrid, type Row } from "./ConnectionGrid";
 import { cancelSignIn, loadConnections, pick, signIn, signOut, useRemote, waitWords } from "./store";
 import "./hosts.css";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the connection's details cards on load
@@ -45,10 +45,17 @@ export function useRemotePick(sel: Sel): RailCardCtx["remote"] {
   const c = useRemote((r) => {
     const l = p && r.conns[p.server];
     return p && l?.status === "loaded"
-      ? l.list.find((x) => !x.pool && x.id === p.c.id && x.data_source === p.c.data_source)
+      ? l.list.find((x) => x.pool === p.c.pool && x.id === p.c.id && x.data_source === p.c.data_source)
       : undefined;
   });
-  return server && c ? { server, c } : null;
+  return p && server && c ? { server, c, view: p.view } : null;
+}
+
+/** The rail's Open for the picked connection; disabled, saying why, for a pool or a shared view. */
+export function openAction(r: RailCardCtx["remote"]) {
+  if (!r) return null;
+  const row: Row = r.view ? { kind: "view", name: r.view, of: r.c } : { kind: "conn", c: r.c };
+  return { label: "Open", onClick: () => openConnection(r.server.id, r.c), why: cantOpen(row) };
 }
 
 /** A connection's row, then a row for each of its shared views. */
@@ -173,7 +180,9 @@ export function RemoteFolder({ sel, onSelect }: Readonly<{ sel: At; onSelect: (s
               empty={filter.trim() ? "No connections match." : "No connections here."}
               onGroup={(name) => onSelect({ kind: "remote", server: id, path: [...sel.path, name] })}
               onOpen={(c) => openConnection(id, c)}
-              onCurrent={(r) => pick(id, r.kind === "conn" && !r.c.pool ? r.c : null)}
+              onCurrent={(r) =>
+                r.kind === "group" ? pick(id, null) : r.kind === "view" ? pick(id, r.of, r.name) : pick(id, r.c)
+              }
             />
           ) : (
             <p role="status" className="dim">

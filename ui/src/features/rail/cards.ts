@@ -6,7 +6,7 @@ import type { Session } from "../../state/sessions";
 export type RailCardCtx = {
   host: HostSummary | null;
   session?: Session;
-  remote?: { server: GuacServer; c: GuacConnection } | null;
+  remote?: { server: GuacServer; c: GuacConnection; view: string | null } | null;
 };
 export type RailCard = {
   /** Namespaced: "core.host"; extensions "<ext>.<card>" (registered by `defineExtension`). */
@@ -14,6 +14,9 @@ export type RailCard = {
   title: string;
   /** Default position. */
   order: number;
+  /** Shows for a remote desktop connection (`ctx.remote`). Every other card is about a saved host or its SSH session
+   * (extensions run over SSH), so it never shows for one. */
+  forRemote?: boolean;
   /** Display name of the extension; undefined = built in. */
   provider?: string;
   defaultCollapsed?: boolean;

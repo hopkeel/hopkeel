@@ -3,6 +3,7 @@ import { PanelBoundary } from "../../app/PanelBoundary";
 import { useHosts } from "../../state/hosts";
 import { useExtVersion } from "../../extensions/prefs";
 import { openExtensionSettings, setCardsOpen, useRailShown, useUi } from "../../state/ui";
+import { Icon } from "../../app/icons";
 import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { runningByHost, useTunnels } from "../tunnels/store";
@@ -206,6 +207,8 @@ type RailProps = Readonly<{
   hostId: string | null;
   session?: RailCardCtx["session"];
   remote?: RailCardCtx["remote"];
+  /** The foot's primary action (Open for a remote connection); `why` disables it and says why. */
+  action?: Readonly<{ label: string; onClick: () => void; why: string | null }> | null;
 }>;
 
 /** The right-hand rail: collapsible, reorderable cards for one host. Open state is shared by every place it appears.
@@ -218,7 +221,7 @@ export function Rail(props: RailProps) {
   );
 }
 
-function RailCards({ tabId, hostId, session, remote }: RailProps) {
+function RailCards({ tabId, hostId, session, remote, action }: RailProps) {
   // Closed by the user: unmounted (no card polls). Hidden by the editor flyover: kept mounted and hidden, so the cards
   // keep their state and do not poll again when it closes (B-M8).
   const userOpen = useUi((s) => s.railOpen);
@@ -241,7 +244,8 @@ function RailCards({ tabId, hostId, session, remote }: RailProps) {
   const rendered =
     host || session || remote
       ? all
-          .filter((c) => !isHidden(hiddenMap, c))
+          // A remote connection alone (no saved host, no session) shows only the cards made for one.
+          .filter((c) => !isHidden(hiddenMap, c) && (host || session || c.forRemote))
           .map((card) => ({ card, body: card.render(ctx) }))
           .filter((r) => hasBody(r.body) || r.card.summary?.(ctx))
       : [];
@@ -259,6 +263,18 @@ function RailCards({ tabId, hostId, session, remote }: RailProps) {
         )}
       </div>
       <footer className="rail-foot">
+        {action && (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary rail-action"
+            onClick={action.onClick}
+            disabled={!!action.why}
+            title={action.why ?? undefined}
+          >
+            <Icon name="play" />
+            {action.label}
+          </button>
+        )}
         <span>{hidden ? `${hidden} hidden ${hidden === 1 ? "card" : "cards"}` : ""}</span>
         <button
           ref={cardsBtn}

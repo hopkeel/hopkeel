@@ -25,12 +25,14 @@ export type Method = GuacMethod | { kind: "Unknown"; error: string };
 
 /** Per-server values, by server id. `signInError`: the last sign-in's error in plain words (cleared by the next try). */
 type PerServer = { conns: Conns; methods: Method; signInError: string | null };
+/** A connection, a pool, or (`view`) one of a connection's shared views. */
+export type Picked = { server: string; c: GuacConnection; view: string | null };
 type Store = {
   servers: readonly GuacServer[];
   loaded: boolean;
   error: string | null;
   /** The connection the Hosts list is on, for the details card (M3b G8). */
-  picked: { server: string; c: GuacConnection } | null;
+  picked: Picked | null;
 } & Maps;
 type Maps = { [K in keyof PerServer]: Readonly<Record<string, PerServer[K]>> };
 
@@ -57,8 +59,18 @@ function setIn<K extends keyof PerServer>(key: K, id: string, v: PerServer[K] | 
 }
 
 /** The Hosts list moved to connection `c` of `server`, or off every connection (a group, a shared view). */
-export const pick = (server: string, c: GuacConnection | null) =>
-  useRemote.setState({ picked: c ? { server, c } : null });
+export function pick(server: string, c: GuacConnection | null, view: string | null = null) {
+  const p = useRemote.getState().picked;
+  const same = c
+    ? p?.server === server &&
+      p.c.id === c.id &&
+      p.c.data_source === c.data_source &&
+      p.c.pool === c.pool &&
+      p.view === view
+    : p === null;
+  // Called again for the same row as the list re-renders: no change, no re-render.
+  if (!same) useRemote.setState({ picked: c ? { server, c, view } : null });
+}
 
 export const serverOf = (id: string) => useRemote.getState().servers.find((s) => s.id === id);
 export const isSignedIn = (st: GuacSignInState): st is Extract<GuacSignInState, { kind: "SignedIn" }> =>

@@ -207,11 +207,27 @@ it("a pool and a shared view are listed with their type and login, and neither o
   expect(useSessions.getState().sessions).toEqual({});
 });
 
-it("the row in focus is the details card's connection; a group clears it", () => {
+it("the details card follows the highlighted row from the first view, then the row in focus", () => {
+  put(IN, { srv: { status: "loaded", list: [LIST[0] as GuacConnection] } });
+  const { unmount } = render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
+  // No focus yet: the first row is highlighted, and it is the card's.
+  expect(useRemote.getState().picked).toEqual({ server: "srv", c: LIST[0], view: null });
+  unmount();
   put(IN, loaded);
   render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
-  act(() => screen.getByRole("row", { name: /Office RDP/ }).focus());
-  expect(useRemote.getState().picked).toEqual({ server: "srv", c: LIST[0] });
-  act(() => screen.getByRole("row", { name: /Lab/ }).focus());
+  // The first row is a group: no card.
   expect(useRemote.getState().picked).toBeNull();
+  act(() => screen.getByRole("row", { name: /Office RDP/ }).focus());
+  expect(useRemote.getState().picked).toEqual({ server: "srv", c: LIST[0], view: null });
+});
+
+it("a pool or a shared view is picked too, so the rail can say why it doesn't open", () => {
+  const office = conn("1", "Office RDP", "rdp", [], { shared_views: ["Watch only"] });
+  const pool = conn("9", "Training PCs", "rdp", [], { pool: true });
+  put(IN, { srv: { status: "loaded", list: [office, pool] } });
+  render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
+  act(() => screen.getByRole("row", { name: /Watch only/ }).focus());
+  expect(useRemote.getState().picked).toEqual({ server: "srv", c: office, view: "Watch only" });
+  act(() => screen.getByRole("row", { name: /Training PCs/ }).focus());
+  expect(useRemote.getState().picked).toEqual({ server: "srv", c: pool, view: null });
 });

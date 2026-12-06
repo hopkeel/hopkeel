@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { GuacField } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
+import { showServerInHosts } from "../hosts/reveal";
 import { PasswordSignIn } from "./PasswordSignIn";
 import { SignInCard } from "./SignInCard";
 import { addServer, answerSignIn, methodWords, removeServer, signIn, useRemote, type Method } from "./store";
@@ -101,8 +102,9 @@ export function AddServer({ onClose }: Readonly<{ onClose: () => void }>) {
         onSubmit={(e) => {
           e.preventDefault();
           if (!sso) return void submit();
-          // Single sign-on finishes in its own window; the server's folder says so meanwhile.
+          // Single sign-on finishes in its own window; the server's folder, selected, says so meanwhile.
           void signIn(sso.id);
+          showServerInHosts(sso.id);
           onClose();
         }}
       >

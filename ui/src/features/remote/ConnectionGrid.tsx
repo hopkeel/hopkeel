@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { GuacConnection } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { TypeIcon } from "./TypeIcon";
@@ -53,6 +53,12 @@ export function ConnectionGrid({
   // The current row stays in range as the list changes (adjusted during render).
   const at = Math.min(cur, Math.max(0, rows.length - 1));
   if (at !== cur) setCur(at);
+  const current = rows[at];
+  // The details card follows the highlighted row from the first view, not only once a row has focus: the pick lives
+  // in the remote store, outside React (pick ignores a repeat of the same row).
+  useEffect(() => {
+    if (current) onCurrent?.(current);
+  }, [current, onCurrent]);
   if (rows.length === 0) return <p className="empty">{empty}</p>;
   const act = (r: Row) => {
     if (r.kind === "group") onGroup(r.name);
@@ -98,10 +104,7 @@ export function ConnectionGrid({
               aria-disabled={why ? true : undefined}
               data-kind={r.kind}
               title={why ?? (r.kind === "conn" ? `${r.c.name} · ${protocolLabel(r.c.protocol)}` : undefined)}
-              onFocus={() => {
-                setCur(i);
-                onCurrent?.(r);
-              }}
+              onFocus={() => setCur(i)}
               onDoubleClick={() => act(r)}
               onKeyDown={(e) => onKey(e, i, r)}
             >

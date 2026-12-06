@@ -15,6 +15,7 @@ const cmd = vi.hoisted(() => ({
 }));
 vi.mock("../../bindings", () => ({ commands: cmd, GUAC_EVENT: "guac" }));
 import { useUi } from "../../state/ui";
+import { onShowServerInHosts } from "../hosts/reveal";
 import { RemoteDesktop } from "./RemoteDesktop";
 import { AddServer } from "./AddServer";
 import { useRemote } from "./store";
@@ -160,9 +161,14 @@ it("a single sign-on server says where it signs in, and its button opens the win
   expect(await screen.findByText(/desk\.example signs in with Microsoft\./)).toBeInTheDocument();
   // No window until asked.
   expect(cmd.guacSignIn).not.toHaveBeenCalled();
+  const shown = vi.fn();
+  const off = onShowServerInHosts(shown);
   await userEvent.click(screen.getByRole("button", { name: "Sign in with Microsoft" }));
+  off();
   expect(cmd.guacSignIn).toHaveBeenCalledWith("n", []);
   expect(done).toHaveBeenCalled();
+  // Hosts selects the new server, whose folder says to finish in the window.
+  expect(shown).toHaveBeenCalledWith("n");
 });
 
 it("a refused address keeps the form and says why", async () => {

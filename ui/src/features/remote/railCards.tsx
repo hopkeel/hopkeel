@@ -20,6 +20,7 @@ registerRailCard({
   id: "remote.active",
   title: "Active now",
   order: 12,
+  forRemote: true,
   // The server counts anyone's sessions on it; who and since when it tells only its administrators.
   summary: ({ remote }) => (remote ? sessions(remote.c.active) : null),
   render: () => null,
@@ -29,10 +30,13 @@ registerRailCard({
   id: "remote.credentials",
   title: "Credentials",
   order: 14,
+  forRemote: true,
   summaryWhenCollapsed: true,
-  summary: ({ remote }) => (remote ? HELD : null),
+  // A shared view has no login of its own.
+  summary: ({ remote }) => (remote && !remote.view ? HELD : null),
   render: ({ remote }) =>
-    remote && (
+    remote &&
+    !remote.view && (
       <>
         <dl className="kvs">
           <Row k="Login">{HELD}</Row>
@@ -48,6 +52,7 @@ registerRailCard({
   id: "remote.clipboard",
   title: "Clipboard",
   order: 16,
+  forRemote: true,
   summaryWhenCollapsed: true,
   summary: ({ remote }) => (remote ? clipboardWords(remote.server) : null),
   render: ({ remote }) =>

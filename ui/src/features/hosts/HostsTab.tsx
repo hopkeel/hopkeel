@@ -1,4 +1,4 @@
-import { RemoteFolder, useRemotePick } from "../remote/RemoteFolder";
+import { openAction, RemoteFolder, useRemotePick } from "../remote/RemoteFolder";
 import { useRemote } from "../remote/store";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
@@ -30,7 +30,7 @@ import { HostTable } from "./HostTable";
 import { subFolders, type SubFolders } from "./FolderRow";
 import { treeItems, type FolderActions } from "./TreeMenu";
 import { ExportDialog } from "./ExportDialog";
-import { onShowInHosts } from "./reveal";
+import { onShowInHosts, onShowServerInHosts } from "./reveal";
 import { ImportDialog } from "./ImportDialog";
 import { LoadErrorsBanner } from "./LoadErrorsBanner";
 import { ViewEditor } from "./ViewEditor";
@@ -201,6 +201,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       }),
     [],
   );
+
+  // A remote desktop server just added (single sign-on finishing in its window): its folder.
+  useEffect(() => onShowServerInHosts((server) => setSel({ kind: "remote", server, path: [] })), []);
 
   // Activity's "Show hosts in Hosts": that vault's folder (the personal vault has no `vault` in the nav).
   useEffect(
@@ -536,6 +539,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         tabId="hosts"
         hostId={sel.kind !== "remote" && railIds.length === 1 ? (railIds[0] ?? null) : null}
         remote={remotePick}
+        action={openAction(remotePick)}
       />
       {copyMove && (
         <CopyMoveDialog
