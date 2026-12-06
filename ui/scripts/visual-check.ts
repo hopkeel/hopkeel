@@ -470,6 +470,7 @@ const MUST = [
   'FRACTIONAL: div[role=dialog] "frac dialog"',
   'FIELDH: select "tall pick"',
   'UNREACHABLE: button "Cut off"',
+  'UNREACHABLE: button "Held by transform"',
   'TABSTRIP: button[role=tab] "Too close"',
   'TABSTRIP: button[role=tab] "Clipped tab"',
   'TABSTRIP: button[role=tab] "Squeezed"',

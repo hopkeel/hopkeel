@@ -16,12 +16,13 @@
   left: 0;
   right: 0;
   z-index: 2;
-  display: flex;
-  justify-content: center;
   pointer-events: none;
 }
+/* Placed by SessionToolbar (left, top) on whole device pixels: centred, plus where it was dragged. */
 .rd-bar {
+  position: absolute;
   display: flex;
+  white-space: nowrap;
   align-items: center;
   gap: 4px;
   padding: 5px 6px;
@@ -167,10 +168,17 @@
   border-radius: 50%;
   background: var(--accent);
 }
+/* A narrow pane (split view) shortens the words, never the keyboard control: it stays whole at the right. */
+.rd-strip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .rd-strip-keys {
   margin-left: auto;
 }
 .rd-strip .rd-keys {
+  flex: none;
   height: 22px;
   margin-left: -8px;
   padding: 0 8px;
@@ -187,10 +195,10 @@
   top: 0;
 }
 .rd-tools[data-full] .rd-bar {
-  position: relative;
   z-index: 2;
   border-radius: 0 0 10px 10px;
-  transform: translateY(-110%);
+  /* Whole pixels while hidden too: the bar's own height plus 4 px, never a percentage of it with a fraction. */
+  transform: translateY(calc(-100% - 4px));
   transition: transform var(--motion-fast) var(--ease-out);
 }
 .rd-tools[data-full] .rd-bar:hover,

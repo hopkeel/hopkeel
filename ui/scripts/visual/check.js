@@ -225,6 +225,29 @@
       }
     });
 
+    // A position: fixed box escapes every ancestor's overflow up to its containing block: the viewport, unless an
+    // ancestor has a transform, filter, perspective or paint/layout containment (full screen's over-the-window pane).
+    function holdsFixed(cs) {
+      return (
+        cs.transform !== "none" ||
+        cs.filter !== "none" ||
+        cs.perspective !== "none" ||
+        /paint|layout|strict|content/.test(cs.contain || "")
+      );
+    }
+    /** Whether `p`, an ancestor of `el`, can cut `el` off: not when a fixed box between them escapes it. */
+    function canClip(el, p) {
+      for (var n = el; n && n !== p; n = n.parentElement) {
+        if (getComputedStyle(n).position !== "fixed") continue;
+        // Its containing block at or inside `p` keeps it within `p`'s clip; none up to `p` lets it escape.
+        for (var a = n.parentElement; a; a = a.parentElement) {
+          if (holdsFixed(getComputedStyle(a))) return true;
+          if (a === p) return false;
+        }
+      }
+      return true;
+    }
+
     // 4b. Clipped by an overflow ancestor: a text or control box cut part-way by an ancestor with overflow hidden/clip
     // (a clipped active tab). Not: text an ellipsis cuts on purpose, scroll containers (auto/scroll), wholly hidden
     // boxes (collapsed or off-screen on purpose), xterm internals and aria-hidden decoration.
@@ -256,6 +279,7 @@
           if (sx || sy) return;
           continue;
         }
+        if (!canClip(el, p)) continue;
         var q = p.getBoundingClientRect(),
           bl = parseFloat(cs.borderLeftWidth),
           bt = parseFloat(cs.borderTopWidth);
@@ -416,7 +440,7 @@
             (/auto|scroll/.test(cs.overflowY) && p.scrollHeight > p.clientHeight + 1) ||
             (/auto|scroll/.test(cs.overflowX) && p.scrollWidth > p.clientWidth + 1);
           if (scrolls) return;
-          if (/hidden|clip/.test(cs.overflowY + cs.overflowX)) {
+          if (/hidden|clip/.test(cs.overflowY + cs.overflowX) && canClip(el, p)) {
             var b = p.getBoundingClientRect();
             if (r.bottom > b.bottom + 1 || r.top < b.top - 1 || r.right > b.right + 1 || r.left < b.left - 1)
               add("UNREACHABLE", el, "cut off by " + name(p).slice(0, 60) + " with nothing to scroll");
