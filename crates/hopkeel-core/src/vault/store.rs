@@ -34,7 +34,13 @@ pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVE
 pub use rotation::{RotationItemView, RotationPlan, RotationView};
 
 const GITIGNORE: &str = ".gitignore";
-const FORMAT_VERSION: &str = "2.0";
+/// What a new vault (personal or team) is written as: older builds keep opening it writable.
+const FORMAT_VERSION: &str = "1.0";
+/// What [`Vault::make_standard`] bumps to, alone in its own change, before deleting the old
+/// folder access files: the only change major 2's verifier newly accepts (SEC-09), so only a
+/// converted vault ever needs it, and older builds stop at the bump, read-only.
+const STANDARD_FORMAT: &str = "2.0";
+/// The newest major this build reads and writes.
 const SUPPORTED_MAJOR: u64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -798,7 +804,7 @@ impl Vault {
         let newer = newer || self.newer_format();
         self.trusted = Some(policy.clone());
         if self.team {
-            let folder_access = policy.folder_access && self.old_files_here();
+            let folder_access = policy.folder_access && self.head_folder_access();
             self.guard.read_only = newer || folder_access || !is_member(policy, signer);
         } else if newer {
             self.guard.read_only = true;
@@ -806,23 +812,31 @@ impl Vault {
     }
 
     /// A team vault made by a test build with folder access (per-folder roles, readers or the
-    /// admin-only rule), at the trusted head or in the working tree: it opens read-only, with
-    /// [`FOLDER_ACCESS_VAULT`] as the reason, until an admin makes it standard
-    /// ([`Vault::make_standard`]). The trusted head's word stops counting once this device's own
-    /// tree no longer holds the old files: that is the admin's conversion on its way out, which
-    /// peers judge before taking it. Personal vaults: false.
+    /// admin-only rule), in the working tree or at this device's committed HEAD while the trusted
+    /// head (when there is one) has it too: it opens read-only, with [`FOLDER_ACCESS_VAULT`] as
+    /// the reason, until an admin makes it standard ([`Vault::make_standard`]). The trusted head's
+    /// word stops counting only once a committed change here dropped the old files: the admin's
+    /// own conversion on its way out, which peers judge before taking it. A file merely missing
+    /// from the working tree (a crash, a hand deletion) changes nothing. Personal vaults: false.
     pub fn folder_access(&self) -> bool {
         self.team
             && (self.policy.folder_access
-                || (self.trusted.as_ref().is_some_and(|t| t.folder_access)
-                    && self.old_files_here()))
+                || (self.head_folder_access()
+                    && self.trusted.as_ref().is_none_or(|t| t.folder_access)))
     }
 
-    /// The working tree still holds a test build's folder access files.
-    fn old_files_here(&self) -> bool {
-        [ACCESS_FILE, RULES_FILE]
-            .iter()
-            .any(|f| self.guard.occupied(Path::new(f)))
+    /// Folder access as this device's committed HEAD has it; true when it can't be read (fail
+    /// closed), the working tree's when there is no history.
+    fn head_folder_access(&self) -> bool {
+        let Some(repo) = self.repo.as_deref() else {
+            return self.policy.folder_access;
+        };
+        let at = |h: &ChangeId| Policy::folder_access_in(&(repo as &dyn VaultStore, h));
+        match repo.head() {
+            Ok(Some(h)) => at(&h).unwrap_or(true),
+            Ok(None) => self.policy.folder_access,
+            Err(_) => true,
+        }
     }
 
     /// Written by a newer major format than this build supports (always read-only).
@@ -2370,6 +2384,15 @@ fn now() -> i64 {
 
 fn format_major(v: &str) -> Option<u64> {
     v.split('.').next().and_then(|m| m.parse::<u64>().ok())
+}
+
+/// The major `format_version` the `vault.toml` in `repo` at `c` names; None if missing or bad.
+fn major_at(repo: &dyn VaultStore, c: &ChangeId) -> Result<Option<u64>> {
+    Ok(repo
+        .read_at(c, META_FILE)?
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("format_version")?.as_str().and_then(format_major)))
 }
 
 /// A `format_version` this build must not write (newer major, or unreadable: fails closed).

@@ -168,6 +168,54 @@ impl Vault {
         ))
     }
 
+    /// Mark every value in `secrets` as sealed to unknown recipients (an old build sealed some to
+    /// admins only): the next pass re-seals each one to every member.
+    fn mark_unknown(&mut self, secrets: &[String]) {
+        for id in secrets.iter().filter_map(|p| secret_of(p)) {
+            self.sealed.insert(id, BTreeSet::new());
+        }
+    }
+
+    /// A dry run of [`Self::reseal_all_unknown`], writing nothing: refused as the pass itself
+    /// would be (no admin able to open a value afterwards, a value peers wouldn't let this device
+    /// write), or when the plan doesn't cover every value.
+    pub(super) fn plan_reseal_all(&mut self, secrets: &[String]) -> Result<()> {
+        let signer = self.signer.clone().ok_or(CoreError::ReadOnlyVault)?;
+        self.mark_unknown(secrets);
+        let res = self.plan(&*signer, None, &[], None);
+        self.sealed.clear();
+        let planned = res?;
+        if let Some(p) = planned.iter().find(|p| !p.writable) {
+            return Err(CoreError::Conflict(format!(
+                "Only a member of this vault can make this change to {}",
+                p.label
+            )));
+        }
+        let want = secrets.iter().filter(|p| secret_of(p).is_some()).count();
+        if planned.len() != want {
+            return Err(CoreError::Conflict(
+                "Hopkeel couldn't tell who every saved password and key would be for".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Re-seal every value in `secrets` to every member, in this pending change (see
+    /// [`Self::mark_unknown`]); the paths written.
+    pub(super) fn reseal_all_unknown(
+        &mut self,
+        secrets: &[String],
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<Vec<PathBuf>> {
+        self.mark_unknown(secrets);
+        Ok(self
+            .reseal_pass(None, &[], progress, false)?
+            .0
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect())
+    }
+
     /// The automatic pass for a pending change writing `paths`: skipped when none of them can move
     /// who reads a secret (tunnels, snippets, views, `known_hosts`).
     pub(super) fn reseal_for(&mut self, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -737,7 +785,7 @@ impl Vault {
         }
         let mut befores = BTreeMap::new();
         let mut history = vec![];
-        let mut own = 0;
+        let mut own: usize = 0;
         for c in local.into_iter().rev() {
             let parents = repo.parents(&c)?;
             let [parent] = parents.as_slice() else {
@@ -767,10 +815,52 @@ impl Vault {
             return Ok(vec![]);
         }
         let paths: Vec<PathBuf> = resealed.iter().map(|(p, _)| p.clone()).collect();
-        if let Err(e) = self.squash_onto(trusted, &paths, own) {
+        let base = match self.squash_base(trusted) {
+            Ok(b) => b,
+            Err(e) => return Err(self.undone(&paths, e)),
+        };
+        let own = if &base == trusted {
+            own
+        } else {
+            own.saturating_sub(1)
+        };
+        if let Err(e) = self.squash_onto(&base, &paths, own) {
             return Err(self.undone(&paths, e));
         }
         Ok(resealed.into_iter().map(|(_, i)| i).collect())
+    }
+
+    /// Where a squash of the queued changes may start: `trusted`, or a format bump sitting right
+    /// on it (SEC-09: the bump stays its own change, under everything squashed). Refused when a
+    /// bump is anywhere else in the queue: folding it into other changes would put a change the
+    /// new major's verifier accepts on a parent still at the old major.
+    fn squash_base(&self, trusted: &ChangeId) -> Result<ChangeId> {
+        let repo = self.repo()?;
+        let Some(head) = repo.head()? else {
+            return Ok(trusted.clone());
+        };
+        let mut bumps = vec![];
+        for c in repo.range(Some(trusted), &head)? {
+            let parents = repo.parents(&c)?;
+            let Some(p) = parents.first() else { continue };
+            if super::major_at(repo, &c)? != super::major_at(repo, p)? {
+                bumps.push((c, parents));
+            }
+        }
+        match bumps.as_slice() {
+            [] => Ok(trusted.clone()),
+            [(c, parents)]
+                if parents.as_slice() == std::slice::from_ref(trusted)
+                    && repo.changed_paths(Some(trusted), c)? == [crate::policy::META_FILE] =>
+            {
+                Ok(c.clone())
+            }
+            _ => Err(CoreError::Conflict(
+                "This vault's format change has to go out on its own, and these changes can't be \
+                 re-encrypted around it. Discard them and make the vault standard again."
+                    .into(),
+            )),
+        }
     }
 
     /// Does any `(path, change)` hold a secret version sealed to readers other than its readers
@@ -977,7 +1067,7 @@ mod tests {
     use super::*;
     use crate::crypto::KeyStore;
     use crate::model::{FolderPath, Host, Proxy, ProxyKind};
-    use crate::policy::{Device, Member};
+    use crate::policy::{Device, Member, META_FILE};
     use crate::store::GitStore;
 
     fn keys(name: &str) -> (tempfile::TempDir, Arc<KeyStore>) {
@@ -1176,5 +1266,85 @@ mod tests {
         assert!(st.is_ancestor(&c.trusted, &head).unwrap());
         assert_eq!(refs(&c.v), 0);
         assert!(c.v.hosts().any(|(_, h)| h.label == "Cache"));
+    }
+
+    /// A team vault with a trusted head, then queued: a format bump (first, or after a host) and
+    /// changes needing a squash (a host sealed to Ana, Ana's removal). (keys, vault, trusted).
+    fn queued_with_bump(
+        bump_first: bool,
+    ) -> ([tempfile::TempDir; 3], Arc<KeyStore>, Vault, ChangeId) {
+        let (kp, priya) = keys("priya");
+        let (ka, ana) = keys("ana");
+        let d = tempfile::TempDir::new().unwrap();
+        let mut v =
+            Vault::create_team(d.path(), "team", priya.clone(), &priya.recovery_recipient())
+                .unwrap();
+        v.put_members(&Member {
+            id: ana.person(),
+            slug: "ana".into(),
+            name: "Ana".into(),
+            role: Role::Member,
+            recovery: ana.recovery_recipient().to_string(),
+            devices: vec![Device {
+                id: ana.device_id(),
+                name: "ana".into(),
+                age: ana.device_recipient().to_string(),
+                ssh: ana.signing_public_key().to_openssh().unwrap(),
+                added: 1,
+                added_by: None,
+            }],
+        })
+        .unwrap();
+        let to = [priya.device_recipient()];
+        proxied(&mut v, "Web", &to);
+        let trusted = v.store().unwrap().head().unwrap().unwrap();
+        if bump_first {
+            v.commit_bump(None).unwrap();
+        }
+        proxied(&mut v, "Cache", &to);
+        if !bump_first {
+            v.commit_bump(None).unwrap();
+        }
+        v.remove_member(ana.person()).unwrap();
+        ([kp, ka, d], priya, v, trusted)
+    }
+
+    fn major(v: &Vault, c: &ChangeId) -> Option<u64> {
+        super::super::major_at(v.store().unwrap(), c).unwrap()
+    }
+
+    /// Review M6: a push-time squash never folds the format bump into other changes. A bump right
+    /// on the trusted head stays its own change, with the squash on top of it; a bump anywhere
+    /// else in the queue refuses the squash, changing nothing.
+    #[test]
+    fn a_squash_keeps_the_format_bump_its_own_change() {
+        let (_k, _p, mut v, trusted) = queued_with_bump(true);
+        v.reseal_queued(&trusted).unwrap();
+        let st = v.store().unwrap();
+        let head = st.head().unwrap().unwrap();
+        assert_eq!(
+            st.range(Some(&trusted), &head).unwrap().len(),
+            2,
+            "squashed"
+        );
+        let bump = st.parents(&head).unwrap()[0].clone();
+        assert_eq!(st.parents(&bump).unwrap(), vec![trusted.clone()]);
+        assert_eq!(
+            st.changed_paths(Some(&trusted), &bump).unwrap(),
+            vec![META_FILE.to_string()]
+        );
+        assert_eq!((major(&v, &trusted), major(&v, &bump)), (Some(1), Some(2)));
+        assert!(!st
+            .changed_paths(Some(&bump), &head)
+            .unwrap()
+            .contains(&META_FILE.to_string()));
+        assert!(v.hosts().any(|(_, h)| h.label == "Cache"));
+
+        let (_k, _p, mut v, trusted) = queued_with_bump(false);
+        let before = v.store().unwrap().head().unwrap();
+        let e = v.reseal_queued(&trusted).unwrap_err();
+        assert!(matches!(e, CoreError::Conflict(_)), "{e:?}");
+        assert_eq!(v.store().unwrap().head().unwrap(), before);
+        assert_eq!(refs(&v), 0);
     }
 }

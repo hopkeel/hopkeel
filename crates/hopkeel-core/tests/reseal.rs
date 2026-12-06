@@ -2259,63 +2259,111 @@ fn a_settled_move_leaves_what_changed_since_the_move() {
 
 // ---- Making a folder-access vault standard (owner, 2026-12-05) ----
 
-/// `t` as a test build with folder access left it: the admin-only rule on and the db-admin value
-/// sealed to `to` alone, committed outside the app (an old build). Returns that commit.
-fn make_old_rule(t: &Team, to: &[age::x25519::Recipient]) -> ChangeId {
-    let rel = secret_path(t.secret);
-    let blob =
-        hopkeel_core::crypto::secrets::seal(&secrecy::SecretSlice::from(b"hunter2".to_vec()), to)
-            .unwrap();
-    std::fs::write(t.d.path().join(&rel), blob).unwrap();
-    std::fs::write(
-        t.d.path().join(".hopkeel/rules.toml"),
-        "admin_only_secrets = true\n",
-    )
-    .unwrap();
-    let meta = t.d.path().join(".hopkeel/vault.toml");
-    let text = std::fs::read_to_string(&meta).unwrap();
-    std::fs::write(&meta, text.replace("\"2.0\"", "\"1.0\"")).unwrap();
+const RULES: &str = ".hopkeel/rules.toml";
+const ACCESS: &str = ".hopkeel/access.toml";
+
+/// `t` as a test build with folder access left it, committed outside the app (an old build): the
+/// admin-only rule on, a grants file, and the db-admin value plus an unused one sealed to `to`
+/// alone. Returns that commit and the unused value's id.
+fn make_old_rule(t: &Team, to: &[age::x25519::Recipient]) -> (ChangeId, EntityId) {
+    let extra = EntityId::new();
+    let mut paths = vec![];
+    for (id, plain) in [(t.secret, "hunter2"), (extra, "spare")] {
+        let rel = secret_path(id);
+        let blob = hopkeel_core::crypto::secrets::seal(
+            &secrecy::SecretSlice::from(plain.as_bytes().to_vec()),
+            to,
+        )
+        .unwrap();
+        std::fs::write(t.d.path().join(&rel), blob).unwrap();
+        paths.push(PathBuf::from(rel));
+    }
+    std::fs::write(t.d.path().join(RULES), "admin_only_secrets = true\n").unwrap();
+    let grant = format!(
+        "[[grant]]\nperson = \"{}\"\narea = \"prod/\"\nlevel = \"viewer\"\n",
+        t.marco.ks.person()
+    );
+    std::fs::write(t.d.path().join(ACCESS), grant).unwrap();
+    paths.extend([PathBuf::from(RULES), PathBuf::from(ACCESS)]);
     let mut st = hopkeel_core::store::GitStore::open(t.d.path()).unwrap();
-    let paths = [
-        PathBuf::from(&rel),
-        PathBuf::from(".hopkeel/rules.toml"),
-        PathBuf::from(".hopkeel/vault.toml"),
-    ];
-    st.commit(&paths, "old build", None).unwrap()
+    (st.commit(&paths, "old build", None).unwrap(), extra)
+}
+
+/// Only Priya's devices and recovery key: what the old admin-only rule sealed to.
+fn only_priya(t: &Team) -> [age::x25519::Recipient; 2] {
+    [
+        t.priya.ks.device_recipient(),
+        t.priya.ks.recovery_recipient(),
+    ]
+}
+
+fn reopen_as(t: &Team, who: &Dev, trusted: &ChangeId) -> Vault {
+    Vault::open_clone(t.d.path(), Some(who.ks.clone()), Some(trusted))
+        .unwrap()
+        .0
+}
+
+fn format_at(v: &Vault, c: &ChangeId) -> String {
+    let b = v
+        .store()
+        .unwrap()
+        .read_at(c, ".hopkeel/vault.toml")
+        .unwrap()
+        .unwrap();
+    let t: toml::Table = String::from_utf8(b).unwrap().parse().unwrap();
+    t["format_version"].as_str().unwrap().to_owned()
+}
+
+/// HEAD is the conversion, its parent the bump alone (at 2.0, on `old`), and both verify for a
+/// device that trusts `old`.
+fn assert_converted(v: &Vault, t: &Team, old: &ChangeId) {
+    let convert = head(v);
+    let bump = parent(v, &convert);
+    assert_eq!(&parent(v, &bump), old);
+    assert_eq!(files_of(v, &bump), vec![".hopkeel/vault.toml".to_string()]);
+    assert_eq!(format_at(v, old), "1.0");
+    assert_eq!(
+        format_at(v, &bump),
+        "2.0",
+        "the deletion's parent is at major 2"
+    );
+    let files = files_of(v, &convert);
+    assert!(files.contains(&RULES.to_string()) && files.contains(&ACCESS.to_string()));
+    assert!(!files.contains(&".hopkeel/vault.toml".to_string()));
+    let mut trust = creator_trust(v.id(), &*t.priya.ks);
+    trust.trusted_head = Some(old.clone());
+    let a = advance(v.store().unwrap(), &mut trust, &convert).unwrap();
+    assert!(a.unverified.is_empty(), "{:?}", a.unverified);
+    assert_eq!(a.new_head, Some(convert));
 }
 
 /// Making a folder-access vault standard: a format bump in its own admin change (SEC-09), then
-/// one change deleting the old rule and re-sealing every value so every member's devices and
+/// one change deleting both old files and re-sealing every value so every member's devices and
 /// recovery keys open it. Peers verify both, and the vault is writable at once.
 #[test]
 fn an_admin_makes_a_folder_access_vault_standard() {
     let t = team();
-    let only_priya = [
-        t.priya.ks.device_recipient(),
-        t.priya.ks.recovery_recipient(),
-    ];
-    let old = make_old_rule(&t, &only_priya);
-    drop(t.v);
-    let (mut v, _) = Vault::open_clone(t.d.path(), Some(t.priya.ks.clone()), Some(&old)).unwrap();
+    let (old, extra) = make_old_rule(&t, &only_priya(&t));
+    let mut v = reopen_as(&t, &t.priya, &old);
     assert!(v.read_only() && v.folder_access());
-    assert_eq!(
-        open_as(t.d.path(), t.secret, t.marco.ks.age_identity().unwrap()),
-        None
-    );
+    assert_eq!(v.format_version(), "1.0", "new vaults stay at 1.0");
+    let marco = t.marco.ks.age_identity().unwrap();
+    assert_eq!(open_as(t.d.path(), t.secret, marco), None);
 
-    let done = std::cell::Cell::new(0);
-    let paths = v.make_standard(&|n, _| done.set(n)).unwrap();
-    assert_eq!(done.get(), 1);
+    let seen = std::cell::Cell::new((0, 0));
+    let paths = v.make_standard(&|n, of| seen.set((n, of))).unwrap();
+    assert_eq!(seen.get(), (2, 2), "every value");
     assert!(
         !v.read_only() && !v.folder_access(),
         "writable without reopening"
     );
     assert_eq!(v.format_version(), "2.0");
-    assert!(paths.contains(&PathBuf::from(secret_path(t.secret))));
-    assert!(paths.contains(&PathBuf::from(".hopkeel/rules.toml")));
-    assert!(!t.d.path().join(".hopkeel/rules.toml").exists());
+    for p in [secret_path(t.secret), secret_path(extra)] {
+        assert!(paths.contains(&PathBuf::from(p)));
+    }
+    assert!(!t.d.path().join(RULES).exists() && !t.d.path().join(ACCESS).exists());
     for id in [
-        t.marco.ks.age_identity().unwrap(),
+        marco,
         t.ana.ks.age_identity().unwrap(),
         t.marco.rk.identity(),
         t.ana.rk.identity(),
@@ -2325,63 +2373,114 @@ fn an_admin_makes_a_folder_access_vault_standard() {
             open_as(t.d.path(), t.secret, id).as_deref(),
             Some("hunter2")
         );
+        assert_eq!(open_as(t.d.path(), extra, id).as_deref(), Some("spare"));
     }
-
-    // Two changes: the bump alone, then the conversion; both verify on top of the old head.
-    let convert = head(&v);
-    let bump = parent(&v, &convert);
-    assert_eq!(parent(&v, &bump), old);
-    assert_eq!(files_of(&v, &bump), vec![".hopkeel/vault.toml".to_string()]);
-    let mut files = files_of(&v, &convert);
-    files.sort();
-    assert_eq!(
-        files,
-        vec![".hopkeel/rules.toml".to_string(), secret_path(t.secret)]
-    );
-    let mut trust = creator_trust(v.id(), &*t.priya.ks);
-    trust.trusted_head = Some(old);
-    let a = advance(v.store().unwrap(), &mut trust, &convert).unwrap();
-    assert!(a.unverified.is_empty(), "{:?}", a.unverified);
-    assert_eq!(a.new_head, Some(convert));
+    assert_converted(&v, &t, &old);
 
     // Nothing is left to convert, and members' ordinary changes go through.
     assert!(v.make_standard(&|_, _| {}).is_err());
     v.put_host(&folder(&["prod"]), host("After", None)).unwrap();
 }
 
+/// Review I1, a crash after the deletion but before its commit: the old files are gone from the
+/// working tree only. The vault stays read-only (HEAD and the trusted head still have them), and
+/// running it again finishes the job: the bump, then the deletion of files already gone.
+#[test]
+fn a_crash_before_the_deletion_commits_stays_read_only_and_a_rerun_finishes() {
+    let t = team();
+    let (old, _) = make_old_rule(&t, &only_priya(&t));
+    std::fs::remove_file(t.d.path().join(RULES)).unwrap();
+    std::fs::remove_file(t.d.path().join(ACCESS)).unwrap();
+    let mut v = reopen_as(&t, &t.priya, &old);
+    assert!(
+        v.read_only() && v.folder_access(),
+        "a missing file is no change"
+    );
+    v.make_standard(&|_, _| {}).unwrap();
+    assert!(!v.read_only() && !v.folder_access());
+    assert_converted(&v, &t, &old);
+}
+
+/// Review I1 on a member's device: the old files deleted by hand change nothing.
+#[test]
+fn a_members_missing_old_files_keep_the_vault_read_only() {
+    let t = team();
+    let (old, _) = make_old_rule(&t, &only_priya(&t));
+    std::fs::remove_file(t.d.path().join(RULES)).unwrap();
+    std::fs::remove_file(t.d.path().join(ACCESS)).unwrap();
+    let v = reopen_as(&t, &t.marco, &old);
+    assert!(v.read_only() && v.folder_access());
+}
+
+/// Review I1, a bump that was written but never committed (its commit failed, or a crash): the
+/// working tree says 2.0, HEAD 1.0. Running it again commits the bump first, so the deletion
+/// never lands on a parent at major 1.
+#[test]
+fn an_uncommitted_bump_is_committed_before_the_deletion() {
+    let t = team();
+    let (old, _) = make_old_rule(&t, &only_priya(&t));
+    let meta = t.d.path().join(".hopkeel/vault.toml");
+    let text = std::fs::read_to_string(&meta).unwrap();
+    std::fs::write(&meta, text.replace("\"1.0\"", "\"2.0\"")).unwrap();
+    let mut v = reopen_as(&t, &t.priya, &old);
+    assert_eq!(v.format_version(), "2.0", "the working tree says it");
+    assert!(v.read_only() && v.folder_access());
+    v.make_standard(&|_, _| {}).unwrap();
+    assert_converted(&v, &t, &old);
+}
+
 /// Refused, writing nothing: a value this device can't open (named, never shown), a device that
-/// isn't an admin, and a vault with no folder access.
+/// isn't an admin, a change waiting to be sent, a newer format here or at the trusted head, and a
+/// vault with no folder access.
 #[test]
 fn making_a_vault_standard_fails_closed() {
     let t = team();
-    let only_marco = [t.marco.ks.device_recipient()];
-    let old = make_old_rule(&t, &only_marco);
-    drop(t.v);
-    let (mut v, _) = Vault::open_clone(t.d.path(), Some(t.priya.ks.clone()), Some(&old)).unwrap();
+    let (old, _) = make_old_rule(&t, &[t.marco.ks.device_recipient()]);
+    let mut v = reopen_as(&t, &t.priya, &old);
     let msg = v.make_standard(&|_, _| {}).unwrap_err().to_string();
     assert!(msg.contains("can't open db-admin (password)"), "{msg}");
     assert!(!msg.contains("hunter2"));
-    assert_eq!(head(&v), old);
-    assert!(v.read_only() && v.folder_access());
+    let untouched = |v: &Vault| {
+        assert_eq!(head(v), old);
+        assert!(v.read_only() && v.folder_access());
+        assert!(t.d.path().join(RULES).exists());
+        assert_eq!(format_at(v, &old), "1.0");
+    };
+    untouched(&v);
     assert_eq!(v.format_version(), "1.0");
-    assert!(t.d.path().join(".hopkeel/rules.toml").exists());
     drop(v);
 
-    let (mut v, _) = Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&old)).unwrap();
+    let mut v = reopen_as(&t, &t.marco, &old);
     let e = v.make_standard(&|_, _| {}).unwrap_err();
     assert!(matches!(e, hopkeel_core::CoreError::Forbidden(_)), "{e:?}");
-    assert_eq!(head(&v), old);
+    untouched(&v);
     drop(v);
 
-    // Written by a newer build: refused, nothing written.
+    // Written by a newer build at the trusted head only (this device's line is behind it).
+    let mut st = hopkeel_core::store::GitStore::open(t.d.path()).unwrap();
     let meta = t.d.path().join(".hopkeel/vault.toml");
     let text = std::fs::read_to_string(&meta).unwrap();
     std::fs::write(&meta, text.replace("\"1.0\"", "\"9.0\"")).unwrap();
-    let (mut v, _) = Vault::open_clone(t.d.path(), Some(t.priya.ks.clone()), Some(&old)).unwrap();
+    let newer = st
+        .commit(&[PathBuf::from(".hopkeel/vault.toml")], "newer build", None)
+        .unwrap();
+    st.reset_to(&old).unwrap();
+    drop(st);
+    let mut v = reopen_as(&t, &t.priya, &newer);
+    assert_eq!(v.format_version(), "1.0");
+    let e = v.make_standard(&|_, _| {}).unwrap_err();
+    assert!(matches!(e, hopkeel_core::CoreError::ReadOnlyVault), "{e:?}");
+    untouched(&v);
+    drop(v);
+
+    // Written by a newer build here.
+    std::fs::write(&meta, text.replace("\"1.0\"", "\"9.0\"")).unwrap();
+    let mut v = reopen_as(&t, &t.priya, &old);
     let e = v.make_standard(&|_, _| {}).unwrap_err();
     assert!(matches!(e, hopkeel_core::CoreError::ReadOnlyVault), "{e:?}");
     assert_eq!(head(&v), old);
-    assert!(t.d.path().join(".hopkeel/rules.toml").exists());
+    drop(v);
+    std::fs::write(&meta, &text).unwrap();
 
     let mut t = team();
     let e = t.v.make_standard(&|_, _| {}).unwrap_err();
@@ -2389,4 +2488,58 @@ fn making_a_vault_standard_fails_closed() {
         matches!(e, hopkeel_core::CoreError::InvalidInput(_)),
         "{e:?}"
     );
+}
+
+/// One of this device's changes waits to be sent: a security change behind it would wait too,
+/// so it is refused (owner R2), with nothing written.
+#[test]
+fn making_a_vault_standard_waits_for_nothing() {
+    let mut t = team();
+    let to = only_priya(&t);
+    let (old, _) = make_old_rule(&t, &to);
+    // The old build's commit is what the remote holds (a fetch saw it).
+    let mut st = hopkeel_core::store::GitStore::open(t.d.path()).unwrap();
+    st.set_ref(hopkeel_core::sync::INCOMING, Some(&old))
+        .unwrap();
+    drop(st);
+    // A secret change this device made on top (the vault as opened before the old build wrote),
+    // not sent yet: secret changes always wait.
+    t.v.put_secret(SecretString::from("new"), &to).unwrap();
+    let waiting = head(&t.v);
+    assert_ne!(waiting, old);
+    let mut v = reopen_as(&t, &t.priya, &old);
+    assert!(v.folder_access());
+    let e = v.make_standard(&|_, _| {}).unwrap_err();
+    assert!(
+        matches!(e, hopkeel_core::CoreError::WaitingToSend(_)),
+        "{e:?}"
+    );
+    assert_eq!(head(&v), waiting);
+    assert!(t.d.path().join(RULES).exists());
+}
+
+/// Review M1: what the re-seal would refuse is found before the bump. Here no admin's recovery
+/// key parses, so no admin could open the values afterwards: refused with nothing committed.
+#[test]
+fn a_reseal_that_would_fail_is_refused_before_the_bump() {
+    let t = team();
+    let (_, _) = make_old_rule(&t, &only_priya(&t));
+    let recovery = t.priya.ks.recovery_recipient().to_string();
+    let file = std::fs::read_dir(t.d.path().join(".hopkeel/members"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| std::fs::read_to_string(p).unwrap().contains(&recovery))
+        .unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(&recovery, "not-a-key")).unwrap();
+    let rel = file.strip_prefix(t.d.path()).unwrap().to_path_buf();
+    let mut st = hopkeel_core::store::GitStore::open(t.d.path()).unwrap();
+    let old = st.commit(&[rel], "old build", None).unwrap();
+    drop(st);
+    let mut v = reopen_as(&t, &t.priya, &old);
+    let e = v.make_standard(&|_, _| {}).unwrap_err();
+    assert!(e.to_string().contains("no admin able to open"), "{e}");
+    assert_eq!(head(&v), old);
+    assert_eq!(format_at(&v, &head(&v)), "1.0");
+    assert_eq!(v.format_version(), "1.0");
 }

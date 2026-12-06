@@ -1,39 +1,44 @@
 //! Making a team vault a test build gave folder access standard (owner, 2026-12-05: admins may
 //! convert): its old files go, and every value is re-sealed so every member can open it.
+//! Every decision about what is done already reads this device's committed HEAD, never the
+//! working tree: a crash or a hand-deleted file must not count as a verified change.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use super::{format_major, Meta, Vault, FORMAT_VERSION, SUPPORTED_MAJOR};
+use super::{major_at, Meta, Vault, STANDARD_FORMAT, SUPPORTED_MAJOR};
 use crate::policy::{secret_of, Readers, ACCESS_FILE, META_FILE, RULES_FILE};
+use crate::store::ChangeId;
 use crate::{CoreError, Result};
 
 impl Vault {
     /// Make this folder-access team vault ([`Vault::folder_access`]) a standard one, as this
-    /// admin's signed changes: first the format bump to major 2 in its own change (SEC-09: older
-    /// builds then open the vault read-only rather than refuse what follows), then one change
-    /// that deletes `.hopkeel/access.toml` and `.hopkeel/rules.toml` and re-seals every value to
-    /// every member. The vault is writable afterwards. `progress(done, total)` reports each value
-    /// re-sealed.
+    /// admin's signed changes: first `vault.toml` to major 2 in its own change (SEC-09: older
+    /// builds stop there and open the vault read-only rather than refuse what follows), then one
+    /// change that deletes `.hopkeel/access.toml` and `.hopkeel/rules.toml` and re-seals every
+    /// value to every member. The vault is writable afterwards. `progress(done, total)` reports
+    /// each value re-sealed.
     ///
-    /// Refused, writing nothing, when the vault has no folder access, a newer build wrote it, this
-    /// device isn't an admin at the trusted head, one of this device's changes waits to be sent,
-    /// or this device can't open some value (named by label and kind, never its value). Every
-    /// value is opened before anything is written; a write failing after the bump leaves the bump
-    /// alone as a local change, and running this again finishes the job.
+    /// Refused, writing nothing, when the vault has no folder access, a newer build wrote it (here
+    /// or at the trusted head), this device isn't an admin at the trusted head, one of this
+    /// device's changes waits to be sent, or the re-seal can't be done: a value this device can't
+    /// open (named by label and kind, never its value), one no admin would open afterwards. All of
+    /// that is checked before the bump. Whether the bump and the deletion are still to do is read
+    /// from HEAD, so running this again after any failure (a crash included) finishes the job and
+    /// never puts the deletion on a parent still at major 1.
     pub fn make_standard(&mut self, progress: &dyn Fn(usize, usize)) -> Result<Vec<PathBuf>> {
         if !self.folder_access() {
             return Err(CoreError::InvalidInput(
                 "this vault has no folder access to remove".into(),
             ));
         }
-        if self.newer_format() {
+        if self.newer_format() || self.trusted_newer()? {
             return Err(CoreError::ReadOnlyVault);
         }
         self.check_admin()?;
         self.refuse_if_waiting()?;
         let secrets = self.list_secrets()?;
         self.check_opens(&secrets)?;
+        self.plan_reseal_all(&secrets)?;
         // Folder access was the only reason this vault was read-only (the checks above).
         let was = self.guard.read_only;
         self.guard.read_only = false;
@@ -42,6 +47,16 @@ impl Vault {
             self.guard.read_only = was;
         }
         res
+    }
+
+    /// The trusted head's `vault.toml` names a newer major (or none: fail closed).
+    fn trusted_newer(&self) -> Result<bool> {
+        let (Some(h), Some(repo)) = (&self.trusted_head, self.repo.as_deref()) else {
+            return Ok(false);
+        };
+        Ok(repo
+            .read_at(h, META_FILE)?
+            .is_none_or(|b| crate::sync::engine::format_newer(&b)))
     }
 
     /// Refused, naming the first value this device can't open.
@@ -66,53 +81,77 @@ impl Vault {
         Ok(())
     }
 
+    fn committed_head(&self) -> Result<ChangeId> {
+        self.repo()?
+            .head()?
+            .ok_or_else(|| CoreError::Conflict("this vault has no history yet".into()))
+    }
+
     fn convert(
         &mut self,
         secrets: &[String],
         progress: &dyn Fn(usize, usize),
     ) -> Result<Vec<PathBuf>> {
-        if format_major(&self.meta.format_version).is_none_or(|m| m < SUPPORTED_MAJOR) {
-            let meta = Meta {
-                format_version: FORMAT_VERSION.into(),
-                ..self.meta.clone()
-            };
-            let rel = PathBuf::from(META_FILE);
-            let body = toml::to_string(&meta).map_err(|e| CoreError::Parse(e.to_string()))?;
-            self.guard.write(&rel, body)?;
-            self.meta = meta;
-            self.commit("vault", "format", vec![rel], Some(FORMAT_VERSION.into()))?;
+        let head = self.committed_head()?;
+        if major_at(self.repo()?, &head)?.is_none_or(|m| m < SUPPORTED_MAJOR) {
+            let committed = self.repo()?.read_at(&head, META_FILE)?;
+            self.commit_bump(committed)?;
+        }
+        // What HEAD (the bump now) still holds; a file already gone from disk is removed again.
+        let head = self.committed_head()?;
+        let mut gone = vec![];
+        for f in [ACCESS_FILE, RULES_FILE] {
+            if self.repo()?.read_at(&head, f)?.is_some() {
+                gone.push(PathBuf::from(f));
+            }
         }
         self.batch(
             |_| "vault: make standard".into(),
             |v| {
-                // Who each value was sealed to is unknown (an old build sealed some to admins
-                // only): an empty "before" makes the pass re-seal every one to every member.
-                for id in secrets.iter().filter_map(|p| secret_of(p)) {
-                    v.sealed.insert(id, BTreeSet::new());
-                }
-                let resealed: Vec<PathBuf> = v
-                    .reseal_pass(None, &[], progress, false)?
-                    .0
-                    .into_iter()
-                    .map(|(p, _)| p)
-                    .collect();
+                let resealed = v.reseal_all_unknown(secrets, progress)?;
                 let mut paths = if resealed.is_empty() {
                     vec![]
                 } else {
                     v.commit("secrets", "reseal", resealed, None)?
                 };
-                let gone: Vec<PathBuf> = [ACCESS_FILE, RULES_FILE]
-                    .iter()
-                    .map(PathBuf::from)
-                    .filter(|p| v.guard.occupied(p))
-                    .collect();
                 for p in &gone {
                     v.guard.remove(p)?;
                 }
                 v.refresh_policy();
-                paths.extend(v.commit("vault", "make standard", gone, None)?);
+                if !gone.is_empty() {
+                    paths.extend(v.commit("vault", "make standard", gone, None)?);
+                }
                 Ok(paths)
             },
         )
+    }
+
+    /// `vault.toml` at [`STANDARD_FORMAT`], committed alone. On failure the file goes back as
+    /// HEAD had it (`committed`), so nothing reads major 2 that no change says.
+    pub(super) fn commit_bump(&mut self, committed: Option<Vec<u8>>) -> Result<()> {
+        let meta = Meta {
+            format_version: STANDARD_FORMAT.into(),
+            ..self.meta.clone()
+        };
+        let rel = PathBuf::from(META_FILE);
+        let body = toml::to_string(&meta).map_err(|e| CoreError::Parse(e.to_string()))?;
+        self.guard.write(&rel, body)?;
+        match self.commit(
+            "vault",
+            "format",
+            vec![rel.clone()],
+            Some(STANDARD_FORMAT.into()),
+        ) {
+            Ok(_) => {
+                self.meta = meta;
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(b) = committed {
+                    let _ = self.guard.write(&rel, b);
+                }
+                Err(e)
+            }
+        }
     }
 }

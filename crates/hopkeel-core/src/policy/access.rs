@@ -139,13 +139,20 @@ impl Policy {
                 p.members.push(m);
             }
         }
+        p.folder_access = Policy::folder_access_in(tree)?;
+        Ok(p)
+    }
+
+    /// [`Policy::folder_access`] as `tree`'s two old files say, without loading the members.
+    pub(crate) fn folder_access_in(tree: &dyn Tree) -> Result<bool> {
+        let mut on = false;
         if let Some(bytes) = tree.read(ACCESS_FILE)? {
-            p.folder_access |= parse::<OldAccess>(&bytes).map_or(true, |a| !a.grant.is_empty());
+            on |= parse::<OldAccess>(&bytes).map_or(true, |a| !a.grant.is_empty());
         }
         if let Some(bytes) = tree.read(RULES_FILE)? {
-            p.folder_access |= parse::<OldRules>(&bytes).map_or(true, |r| r.admin_only_secrets);
+            on |= parse::<OldRules>(&bytes).map_or(true, |r| r.admin_only_secrets);
         }
-        Ok(p)
+        Ok(on)
     }
 
     pub fn member(&self, person: EntityId) -> Option<&Member> {

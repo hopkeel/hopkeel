@@ -3410,9 +3410,6 @@ mod team {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("vault");
         drop(Vault::create(&root, "team", Some(p.ks.clone())).unwrap());
-        let meta = root.join(".hopkeel/vault.toml");
-        let text = std::fs::read_to_string(&meta).unwrap();
-        std::fs::write(&meta, text.replace("\"2.0\"", "\"1.0\"")).unwrap();
         std::fs::write(
             root.join(".hopkeel/rules.toml"),
             "admin_only_secrets = true\n",

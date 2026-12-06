@@ -185,7 +185,7 @@ pub fn clone_remote<P: SyncProvider + ?Sized>(
 }
 
 /// Whether a `vault.toml` names a format newer than this build (unreadable: yes, fail closed).
-fn format_newer(meta: &[u8]) -> bool {
+pub(crate) fn format_newer(meta: &[u8]) -> bool {
     let v = std::str::from_utf8(meta)
         .ok()
         .and_then(|t| t.parse::<toml::Table>().ok())

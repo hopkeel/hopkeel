@@ -79,7 +79,7 @@ fn create_then_open_roundtrip() {
     assert_eq!(v2.identity(i.id).unwrap().slug, "me");
     assert!(fs::read_to_string(d.path().join(".hopkeel/vault.toml"))
         .unwrap()
-        .contains("format_version = \"2.0\""));
+        .contains("format_version = \"1.0\""));
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn newer_major_version_is_read_only() {
     let p = d.path().join(".hopkeel/vault.toml");
     let s = fs::read_to_string(&p)
         .unwrap()
-        .replace("\"2.0\"", "\"3.0\"");
+        .replace("\"1.0\"", "\"3.0\"");
     fs::write(&p, s).unwrap();
     let mut v = Vault::open(d.path(), None).unwrap();
     assert!(v.read_only());
@@ -351,7 +351,7 @@ fn unknown_key_in_newer_major_vault_toml_opens_read_only() {
     let p = d.path().join(".hopkeel/vault.toml");
     let s = fs::read_to_string(&p)
         .unwrap()
-        .replace("\"2.0\"", "\"3.0\"");
+        .replace("\"1.0\"", "\"3.0\"");
     fs::write(&p, format!("{s}future_key = true\n")).unwrap();
     assert!(Vault::open(d.path(), None).unwrap().read_only());
     // A major this build knows stays strict.

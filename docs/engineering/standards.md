@@ -621,7 +621,10 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   manifest format and any relaxation of the write rule (`policy::may_write`). Older builds then open
   the vault read-only instead of judging the new changes refused. The bump lands in its own
   admin-signed change, before the first change that relies on the new rule: an older build that met
-  the new change first would refuse it and never reach the bump on that line.
+  the new change first would refuse it and never reach the bump on that line. `SUPPORTED_MAJOR` is
+  what this build reads; a vault is bumped only when it starts relying on the new rule. New vaults
+  keep `FORMAT_VERSION` (1.0) so older builds still write them; making a folder-access vault
+  standard (`Vault::make_standard`) is the only change that writes 2.0 (`STANDARD_FORMAT`).
   **Why:** a team vault takes changes no member signed off the remote (review C1, 2026-12-05); an
   older build that refuses what a newer one accepts must never be in a position to judge them.
   `review`
