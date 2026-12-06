@@ -75,7 +75,7 @@ const NEW_SERVER: GuacServer = {
   url: "https://desk.example.org/guacamole/",
   stay_signed_in: false,
   can_stay_signed_in: true,
-  share_clipboard: true,
+  clipboard: "Both",
   state: { kind: "SignedOut" },
 };
 const USER_PASS = [

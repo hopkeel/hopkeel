@@ -1,4 +1,4 @@
-import type { GuacConnection, GuacServer } from "../../bindings";
+import type { GuacClipboard, GuacConnection, GuacServer } from "../../bindings";
 
 // How remote desktop protocols read in the app: the word on a connection row, and the longer label in the hover
 // card and the session's bar.
@@ -18,9 +18,14 @@ export function typeWords(c: Pick<GuacConnection, "protocol" | "pool">): string 
   return protocolWord(c.protocol);
 }
 
-/** The server's clipboard mode in words, for the details card. The one place that reads the field: G7 replaces
- * `share_clipboard` with a four-way `clipboard`. */
-export const clipboardWords = (s: Pick<GuacServer, "share_clipboard">) => (s.share_clipboard ? "Both ways" : "Off");
+const CLIPBOARD: Readonly<Record<GuacClipboard, string>> = {
+  Off: "Off",
+  ToThisComputer: "To this computer",
+  ToRemote: "To the remote",
+  Both: "Both ways",
+};
+/** The server's clipboard direction in words, for the details card. */
+export const clipboardWords = (s: Pick<GuacServer, "clipboard">) => CLIPBOARD[s.clipboard];
 
 /** A server address's host name, or the address as typed when it doesn't parse. */
 export function hostOf(url: string): string {

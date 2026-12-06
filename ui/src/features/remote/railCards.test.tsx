@@ -14,7 +14,7 @@ const SERVER: GuacServer = {
   url: "https://desktops.example/",
   stay_signed_in: false,
   can_stay_signed_in: true,
-  share_clipboard: true,
+  clipboard: "Both",
   state: { kind: "SignedIn", username: "ben" },
 };
 const C: GuacConnection = {
