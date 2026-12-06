@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useReducedMotion } from "../../theme/reducedMotion";
-import { LOGO_PATH, LOGO_POINTS, LINE_LENGTH, logoFrames, svgList, type LogoFrames, type Mode } from "./logoMotion";
+import { LOGO_PATH, LOGO_POINTS, LINE_LENGTH, logoFrames, svgList, type LogoFrames, type Mode } from "./logoPath";
 import "./brand.css";
 
 const FRAMES: Record<Mode, LogoFrames> = { launch: logoFrames("launch"), working: logoFrames("working") };

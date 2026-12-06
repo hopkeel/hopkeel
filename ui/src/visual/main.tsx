@@ -13,7 +13,7 @@ import { LogoMotion } from "../features/brand/LogoMotion";
 import type { MarkKey } from "../features/os/marks";
 import { MARKS } from "../features/os/marks";
 import { rememberOs } from "../features/os/osCache";
-import type { Glyph } from "../features/os/osGlyph";
+import type { Glyph } from "../features/os/osShape";
 import { OsGlyph, OsMark } from "../features/os/OsGlyph";
 import { registerRailCard } from "../features/rail/cards";
 import { splitPane, usePanes } from "../features/panes/panes";

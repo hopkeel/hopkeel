@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import { useHosts } from "../../state/hosts";
 import { cleanTitle } from "../terminal/programTitle";
-import type { OsInfo } from "./osGlyph";
+import type { OsInfo } from "./osShape";
 
 export const OS_KEY = "hopkeel.os.v1";
 export type CachedOs = OsInfo & { readonly detectedAt: number };

@@ -1,7 +1,7 @@
 import { copyText } from "../../app/clipboard";
 import { prefsOf, useExtStore } from "../../extensions/prefs";
 import { useLocalInfo } from "../local/local";
-import { osName } from "../os/osGlyph";
+import { osName } from "../os/osShape";
 import { setExtensionOn } from "../../extensions/registry";
 import type { ExtensionManifest } from "../../extensions/types";
 import { ItemMenu, useItemMenu, type ItemMenuState } from "../../app/ItemMenu";

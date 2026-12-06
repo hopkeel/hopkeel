@@ -3,7 +3,7 @@ import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
 import { Confirm, Modal } from "../../features/hosts/common";
 import { place } from "../session";
-import { otherTags, unusedOf, usedBy, usersOf, type Image } from "./images";
+import { otherTags, unusedOf, usedBy, usersOf, type Image } from "./imageList";
 import { fmtSize, type Container, type Df } from "./parse";
 import type { DockerCtx } from "./ui";
 import { MENU_ICON } from "../../app/menuIcons";

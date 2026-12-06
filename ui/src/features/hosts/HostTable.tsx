@@ -9,7 +9,7 @@ import { useHosts } from "../../state/hosts";
 import { browseFiles } from "../files/register";
 import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
-import { osGlyph, osName } from "../os/osGlyph";
+import { osGlyph, osName } from "../os/osShape";
 import { OsMark } from "../os/OsGlyph";
 import { useShallow } from "zustand/shallow";
 import { runningByHost, useTunnels } from "../tunnels/store";

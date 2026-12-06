@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import images from "./fixtures/images.txt?raw";
 import ps from "./fixtures/ps.txt?raw";
-import { otherTags, parseImages, unusedOf, usedBy, usersOf, type Image } from "./images";
+import { otherTags, parseImages, unusedOf, usedBy, usersOf, type Image } from "./imageList";
 import { parsePs, type Container } from "./parse";
 
 const D2 = "sha256:9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d";

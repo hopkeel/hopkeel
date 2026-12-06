@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { OsGlyph } from "../os/OsGlyph";
-import type { Glyph } from "../os/osGlyph";
+import type { Glyph } from "../os/osShape";
 import type { RouteNode } from "./route";
 
 // The Connecting board's 900x300 stage: this device bottom-left, the destination top-right, hops evenly between.

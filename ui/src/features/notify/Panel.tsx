@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon, IconButton } from "../../app/icons";
-import { osGlyph } from "../os/osGlyph";
+import { osGlyph } from "../os/osShape";
 import { OsGlyph } from "../os/OsGlyph";
 import { useHostOs } from "../os/osCache";
 import { openDeepLink } from "./deepLink";

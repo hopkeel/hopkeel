@@ -164,3 +164,14 @@ jobs:
             echo "$tracked"
             exit 1
           fi
+      # macOS and Windows file systems ignore case: OsGlyph.tsx and osGlyph.ts both answer an
+      # import of "./osGlyph" there, and the release build breaks on those systems only.
+      - name: No two files differ only in case
+        run: |
+          dupes=$(git ls-files | sort -f | uniq -di
+            git ls-files '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' | sed -E 's/\.(tsx|ts|jsx|js|mjs)$//' | sort -f | uniq -di)
+          if [ -n "$dupes" ]; then
+            echo "::error::Files whose names differ only in case (or in a .ts/.tsx/.js extension):"
+            echo "$dupes"
+            exit 1
+          fi

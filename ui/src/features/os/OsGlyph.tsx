@@ -2,7 +2,7 @@
 // (window for Windows, router, unknown): 24-unit grid, 1.6 stroke in currentColor.
 import type { CSSProperties, ReactNode } from "react";
 import type { Status } from "../../app/tabInfo";
-import type { Glyph, Shape } from "./osGlyph";
+import type { Glyph, Shape } from "./osShape";
 import { MARKS } from "./marks";
 import "./os.css";
 

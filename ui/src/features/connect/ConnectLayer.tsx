@@ -3,7 +3,7 @@ import { useHosts } from "../../state/hosts";
 import { useSessions, type Session } from "../../state/sessions";
 import { useReducedMotion } from "../../theme/reducedMotion";
 import { useHostOs } from "../os/osCache";
-import { osGlyph } from "../os/osGlyph";
+import { osGlyph } from "../os/osShape";
 import { DELAYS } from "../../state/reconnect";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
 import { ConnLogPanel } from "./ConnLogPanel";

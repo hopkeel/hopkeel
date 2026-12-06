@@ -2,7 +2,7 @@ import { useEffect, type KeyboardEvent, type MouseEvent } from "react";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { LOCAL_TITLE, useSessions } from "../../state/sessions";
-import { osGlyph, osName } from "../os/osGlyph";
+import { osGlyph, osName } from "../os/osShape";
 import { OsMark } from "../os/OsGlyph";
 import { loadLocalInfo, openLocal, openLocalSettings, useLocalInfo } from "./local";
 import { MENU_ICON } from "../../app/menuIcons";

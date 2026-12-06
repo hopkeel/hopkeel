@@ -4,7 +4,7 @@ import { remoteText } from "../../app/remoteText";
 import { stopReconnect } from "../../state/reconnect";
 import { useSessions, type Session } from "../../state/sessions";
 import { openEditor, useUi } from "../../state/ui";
-import type { Glyph } from "../os/osGlyph";
+import type { Glyph } from "../os/osShape";
 import { closePane, usePanes } from "../panes/panes";
 import { ConnectRoute } from "./ConnectRoute";
 import type { RouteNode, RunMode } from "./route";

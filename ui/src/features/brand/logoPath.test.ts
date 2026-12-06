@@ -11,7 +11,7 @@ import {
   logoFrames,
   svgList,
   type Mode,
-} from "./logoMotion";
+} from "./logoPath";
 
 const last = <T>(xs: readonly T[]) => xs[xs.length - 1];
 const MODES: Mode[] = ["launch", "working"];

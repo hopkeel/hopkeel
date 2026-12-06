@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, type FocusEvent, type Mou
 import { create } from "zustand";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
-import { osName } from "../features/os/osGlyph";
+import { osName } from "../features/os/osShape";
 import { useFocused } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
 import { duration, finishedLine, percentWords, taskFace, useTasks } from "../features/session/finished";

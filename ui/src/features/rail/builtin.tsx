@@ -8,7 +8,7 @@ import { useSettings } from "../../state/tabs";
 import { useLocalInfo } from "../local/local";
 import { LOCAL_ROUTE } from "../local/LocalRow";
 import { useHostOs } from "../os/osCache";
-import { osGlyph, osName } from "../os/osGlyph";
+import { osGlyph, osName } from "../os/osShape";
 import { OsGlyph } from "../os/OsGlyph";
 import { TotpCard } from "../totp/TotpCard";
 import { tunnelsCard } from "../tunnels/card";

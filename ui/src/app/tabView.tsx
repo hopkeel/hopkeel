@@ -2,7 +2,7 @@ import { protocolWord } from "../features/remote/words";
 import type { CSSProperties, ReactNode } from "react";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
-import { osGlyph, osName, type Glyph } from "../features/os/osGlyph";
+import { osGlyph, osName, type Glyph } from "../features/os/osShape";
 import { useVaultLook, useVaultOf } from "../features/vaults/colours";
 import { OsMark } from "../features/os/OsGlyph";
 import { conflictCount, useFiles } from "../features/files/useSftp";

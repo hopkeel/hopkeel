@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MarkKey } from "./marks";
-import { osGlyph, osName, type OsInfo } from "./osGlyph";
+import { osGlyph, osName, type OsInfo } from "./osShape";
 
 const os = (p: Partial<OsInfo>): OsInfo => ({ id: "", id_like: [], pretty: "", kernel: null, arch: null, ...p });
 

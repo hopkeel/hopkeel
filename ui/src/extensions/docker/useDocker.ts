@@ -7,7 +7,7 @@ import { useExtVersion } from "../prefs";
 import { extensionSignal, useExtensionPrefs } from "../registry";
 import { DOCKER_CMDS, parseDf, parsePs, parseStats, type Container, type Df, type Usage } from "./parse";
 import { remoteText } from "../../app/remoteText";
-import { parseImages, type Image } from "./images";
+import { parseImages, type Image } from "./imageList";
 
 export const ID = "docker";
 /** One host's last poll: no Docker (ps exited 127), its socket refused, an error, or its containers, usage, disk use
