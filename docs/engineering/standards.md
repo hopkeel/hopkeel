@@ -545,10 +545,11 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   Window caption buttons (minimize / maximize / close) are OS chrome and exempt from A-08.
 
   **Menu items** (owner, 2026-12-05) are text led by a 14 px icon in a slot every item keeps, so labels line up when
-  an item has none. `ItemMenu` picks it from the label's verb (`menuIcon`), using this table's glyphs plus three
-  that lead menu items only and never stand alone on a button: trash (Delete / remove / discard / revoke), pin
-  (Pin / unpin tab) and a panel split across (Split down). A verb with no glyph here gets an empty slot, never an
-  invented one (rule 4). Destructive items keep the danger tone, icon included.
+  an item has none. `ItemMenu` picks it from the label's verb (`menuIcon`), using this table's glyphs (Show in Hosts
+  and Browse files take Reveal's; View and Review the eye, Hide the eye with a slash) plus some that lead menu items
+  only and never stand alone on a button: trash (Delete / remove / discard / revoke), pin (Pin / unpin tab), a panel
+  split across (Split down), rows (Connection log) and the grid (Pick for split view). A verb with no fitting glyph
+  gets an empty slot, never a guessed one (rule 4). Destructive items keep the danger tone, icon included.
 
   **Why:** one rule set for every screen; dense lists stay scannable while decisions and
   destructive actions stay unambiguous. Owner, 2026-11-19. `review`

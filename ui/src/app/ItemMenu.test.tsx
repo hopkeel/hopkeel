@@ -86,6 +86,7 @@ it("menuIcon picks a leading icon by the label's verb, and none where no glyph f
   expect(menuIcon("Split down")).toBe("panelDown");
   expect(menuIcon("New folder…")).toBe("folderAdd");
   expect(menuIcon("Sync settings…")).toBe("settings");
+  expect(menuIcon("Edit folder settings…")).toBe("edit");
   expect(menuIcon("Re-run failed")).toBeNull();
   expect(menuIcon("Rotate…")).toBeNull();
 });

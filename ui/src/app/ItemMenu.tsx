@@ -35,8 +35,8 @@ export type MenuItem = {
 /** A menu item's leading icon by its label's verb (owner, 2026-12-05), so every menu gets one without each list
  * naming it; first match wins. A verb with no fitting glyph gets none, and its label still lines up. */
 const VERB_ICONS: readonly [RegExp, IconName][] = [
-  [/settings…?$/i, "settings"],
   [/^(Edit|Rename)\b/, "edit"],
+  [/settings…?$/i, "settings"],
   [/^(Delete|Remove|Discard|Revoke)\b/, "trash"],
   [/^Copy\b/, "copy"],
   [/^Close\b/, "close"],

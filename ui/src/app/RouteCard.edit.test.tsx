@@ -191,4 +191,10 @@ it("the destination keeps its pencil while the route hasn't reached it: connecti
   });
   await userEvent.hover(screen.getByRole("tab", { name: /db-part/ }));
   expect(within(card()).getByRole("button", { name: "Edit db-host…" })).toBeInTheDocument();
+  await userEvent.unhover(screen.getByRole("tab", { name: /db-part/ }));
+  // Up, but the destination's progress event never arrived (the backend drops one when its queue is full).
+  s.applyEvent(part, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
+  s.markUp(part, "b9");
+  await userEvent.hover(screen.getByRole("tab", { name: /db-part/ }));
+  expect(within(card()).getByRole("button", { name: "Edit db-host…" })).toBeInTheDocument();
 });

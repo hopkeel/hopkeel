@@ -162,8 +162,11 @@
   height: 24px;
   opacity: 0;
 }
+/* In the header, the ⋯'s 28 px (A-08); in a route row 24, as the route card's, so neighbouring pencils never overlap. */
 .rcard-head > .rcard-edit {
-  margin: 7px 0;
+  width: 28px;
+  height: 28px;
+  margin: 5px 0;
 }
 .route-stop {
   display: inline-flex;
