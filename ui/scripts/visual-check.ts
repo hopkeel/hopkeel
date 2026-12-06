@@ -210,8 +210,10 @@ const SCENES: [string, number, number, string?][] = [
   ["join-empty", 1198, 1391],
   // The footer hint in the narrowest (380 px) flyover.
   ["join-empty-380", 1400, 820],
-  // New view (a dialog): its `.mono` Query field keeps the mono font; the scene throws (THROWN) if it does not.
+  // New view (a dialog): its `.mono` Query field keeps the mono font (the scene throws, THROWN, if it does not), and
+  // "In Personal" sits before Cancel, centred on the buttons. Import: the same "In <vault>" in its buttons row.
   ["view-new", 1400, 820],
+  ["import-dialog", 1400, 820],
   // Task 15u (M3Devices A, B; M3Pairing both sides; M3Recovery 1–8): Settings › Devices, its menu, Revoke… and its
   // result, Rename…, Regenerate… and the show-once key; Add device found, wrong, expired and added; Pair this device's
   // code, reverse check, done and expired; recovery's question and confirm (online, offline); the recovered team

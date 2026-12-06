@@ -88,10 +88,10 @@ export function ViewEditor({
               Delete view
             </button>
           )}
+          <SavedIn id={view ? null : createIn} />
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <SavedIn id={view ? null : createIn} />
           <button
             type="submit"
             className="btn btn-primary"

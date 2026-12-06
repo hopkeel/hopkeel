@@ -80,6 +80,19 @@ function newView(): Scene {
   };
 }
 
+/** Hosts › Import: "In <vault>" in the dialog's buttons row. */
+function importDialog(): Scene {
+  return {
+    focus: null,
+    after: (ready) =>
+      when<HTMLButtonElement>(
+        "button",
+        (b) => (b.click(), when(".dlg .saved-in", () => settled(ready))),
+        (b) => (b.textContent ?? "").trim() === "Import",
+      ),
+  };
+}
+
 // ── Flyover ────────────────────────────────────────────────────────────────────────────────────────────────────
 function flyover(scene: string): Scene {
   if (scene === "flyover-new-min") useUi.setState({ flyoverWidth: 380 });
@@ -965,6 +978,7 @@ export function m2Scene(scene: string): Scene | null {
   if (scene === "palette" || scene === "palette-mid") return palette(scene);
   if (scene.startsWith("flyover-")) return flyover(scene);
   if (scene === "view-new") return newView();
+  if (scene === "import-dialog") return importDialog();
   if (/^connect-(lost|retry|gaveup)(-split|-stacked)?$/.test(scene)) return connect(scene);
   if (scene.startsWith("xfer")) return transfers(scene);
   if (scene === "status-keys") return keySteps();

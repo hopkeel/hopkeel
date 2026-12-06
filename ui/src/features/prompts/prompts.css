@@ -65,6 +65,7 @@
   display: flex;
   gap: 8px;
   justify-content: flex-end;
+  align-items: center;
   flex-wrap: wrap;
 }
 .dlg :is(input, select) {
