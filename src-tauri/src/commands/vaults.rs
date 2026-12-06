@@ -363,7 +363,10 @@ pub type Setups = Mutex<HashMap<EntityId, Setup>>;
 
 /// Deletes a setup's clone (cancel, failure, lock).
 pub(crate) fn discard(teams: &Path, s: Setup) {
-    remove_under(teams, &s.dir);
+    let Setup { dir, store, .. } = s;
+    // Closed first: Windows cannot delete the files of an open repository.
+    drop(store);
+    remove_under(teams, &dir);
 }
 
 fn role_of(r: Role) -> VaultRole {
