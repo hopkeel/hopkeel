@@ -126,15 +126,17 @@ export async function probeMethod(id: string): Promise<void> {
 }
 
 /** Adds a server and asks it how it signs in (the first request to it, over verified TLS); resolves the new server
- * (or the one already listed at that address, `existed`), or the reason it couldn't be added in plain words. */
+ * (or the one already listed at that address, `existed`: Rust says so, whether or not the list here has loaded), or
+ * the reason it couldn't be added in plain words. */
 export async function addServer(
   name: string,
   url: string,
 ): Promise<{ ok: GuacServer; existed: boolean } | { error: string }> {
   try {
-    const s = await commands.guacAddServer(name.trim(), url.trim());
-    const existed = useRemote.getState().servers.some((x) => x.id === s.id);
-    if (!existed) useRemote.setState((st) => ({ servers: [...st.servers, s] }));
+    const { server: s, added } = await commands.guacAddServer(name.trim(), url.trim());
+    const existed = !added;
+    if (!useRemote.getState().servers.some((x) => x.id === s.id))
+      useRemote.setState((st) => ({ servers: [...st.servers, s] }));
     await probeMethod(s.id);
     return { ok: s, existed };
   } catch (e) {

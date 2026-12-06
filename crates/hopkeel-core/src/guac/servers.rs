@@ -137,6 +137,14 @@ impl Servers {
     /// Errors: `InvalidInput` for an empty or overlong name, or an address that isn't
     /// `https://host[:port][/path]` without a user name or password.
     pub fn add(&self, name: &str, url: &str) -> Result<ServerEntry> {
+        self.add_new(name, url).map(|(e, _)| e)
+    }
+
+    /// As [`Servers::add`], and whether this call added it: false for a server already listed at
+    /// that address, which a caller undoing its own add must leave alone.
+    ///
+    /// Errors: as [`Servers::add`].
+    pub fn add_new(&self, name: &str, url: &str) -> Result<(ServerEntry, bool)> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
             return Err(CoreError::InvalidInput(
@@ -155,11 +163,11 @@ impl Servers {
         let mut f = self.load()?;
         let key = |u: &str| u.trim_end_matches('/').to_string();
         if let Some(had) = f.servers.iter().find(|s| key(&s.url) == key(&entry.url)) {
-            return Ok(had.clone());
+            return Ok((had.clone(), false));
         }
         f.servers.push(entry.clone());
         self.save(&f)?;
-        Ok(entry)
+        Ok((entry, true))
     }
 
     /// Removes a server. Removing one that isn't there is not an error.
@@ -275,6 +283,13 @@ mod tests {
             .unwrap();
         assert_eq!(a.id, b.id);
         assert_eq!(b.name, "desk");
+        // Only the first call added it: undoing the second must not remove it (review R2-1).
+        let (c, added) = s
+            .add_new("again", "https://desk.example.org/guacamole/")
+            .unwrap();
+        assert!(!added && c.id == a.id);
+        assert!(s.add_new("new", "https://other.example/").unwrap().1);
+        s.remove(s.list().unwrap()[1].id).unwrap();
         assert_eq!(s.list().unwrap().len(), 1);
         // Another path on the same host is another server.
         s.add("lab", "https://desk.example.org/lab/").unwrap();

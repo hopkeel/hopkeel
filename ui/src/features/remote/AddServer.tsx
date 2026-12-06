@@ -22,6 +22,12 @@ type Next =
   | { kind: "password"; id: string; fields: readonly GuacField[] }
   | { kind: "sso"; id: string; words: string };
 
+/** The latest attempt at each address, across cards: a cancelled attempt whose add lands late removes its server only
+ * if no attempt since (this card again, or a new one opened after the cancel) has asked for the same address (R2-2). */
+const claims = new Map<string, number>();
+let lastClaim = 0;
+const addressKey = (u: string) => u.trim().toLowerCase().replace(/\/+$/, "");
+
 /** "Signs in with Microsoft" as the button's verb: "Sign in with Microsoft". */
 const verb = (words: string) => words.replace(/^Signs in/, "Sign in");
 
@@ -63,10 +69,11 @@ export function AddServer({ onClose }: Readonly<{ onClose: () => void }>) {
     liveRef.current = false;
     onClose();
   };
-  /** After a cancel: a server this card added goes again; one that was listed before stays. */
-  const dropAdded = () => {
+  /** After a cancel: a server this attempt added goes again, unless a later attempt has claimed its address; one that
+   * was listed before stays. */
+  const dropAdded = (claim: number) => {
     const a = added.current;
-    if (a && !a.existed) void removeServer(a.id);
+    if (a && !a.existed && claims.get(addressKey(a.url)) === claim) void removeServer(a.id);
   };
 
   /** Where a server that answered `m` goes next; null when it let us in already. */
@@ -106,8 +113,10 @@ export function AddServer({ onClose }: Readonly<{ onClose: () => void }>) {
     setBusy(true);
     setFail(null);
     const u = url.trim();
+    const claim = ++lastClaim;
+    claims.set(addressKey(u), claim);
     const s = await serverAt(u);
-    if (!liveRef.current) return dropAdded();
+    if (!liveRef.current) return dropAdded(claim);
     if (typeof s === "string") {
       setBusy(false);
       return setFail(s);
@@ -124,12 +133,12 @@ export function AddServer({ onClose }: Readonly<{ onClose: () => void }>) {
     }
     try {
       const n = await after(s.id, m);
-      if (!liveRef.current) return dropAdded();
+      if (!liveRef.current) return dropAdded(claim);
       if (!n) return onClose();
       setBusy(false);
       setNext(n);
     } catch (e) {
-      if (!liveRef.current) return dropAdded();
+      if (!liveRef.current) return dropAdded(claim);
       // The server stays listed; Continue tries it again.
       setBusy(false);
       setFail(errText(e));

@@ -127,7 +127,7 @@ export function remoteResult(cmd: string, args: unknown): unknown {
         return Promise.reject({ kind: "Storage", message: "Couldn't read the server list.", details: null });
       return RD_SERVERS;
     case "guac_add_server":
-      return NEW_SERVER;
+      return { server: NEW_SERVER, added: true };
     case "guac_sign_in_method":
       return a.serverId === "gs-lab" || (a.serverId === "gs-new" && BASE !== "rd-add-sso")
         ? { kind: "Password" }
