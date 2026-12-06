@@ -355,9 +355,9 @@ function joinScene(scene: string): Scene {
       }
       // Owner screenshot 2026-12-05: the empty flyover at 467 px in a 1198×1391 window (footer hint, even edges, one
       // fill). The Keychain behind it: Hosts' own table squeezes at this width, an app-wide layout, not the flyover's.
-      if (scene === "join-empty") {
+      if (scene === "join-empty" || scene === "join-empty-380") {
         setActive(KEYCHAIN);
-        useUi.setState({ flyoverWidth: 467 });
+        useUi.setState({ flyoverWidth: scene === "join-empty" ? 467 : 380 });
         openJoin();
         return when(".flyover .j-text", () => settled(ready));
       }

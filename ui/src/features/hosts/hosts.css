@@ -500,6 +500,7 @@ textarea {
   flex: 1;
   min-width: 0;
   text-align: right;
+  overflow-wrap: anywhere;
 }
 /* 380–60% wide: the folder editor's inheritance aside goes below its form. */
 .flyover .editor-split {
