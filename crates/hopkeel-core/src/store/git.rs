@@ -537,10 +537,15 @@ impl VaultStore for GitStore {
         let commit = self.repo.find_commit(oid(to)?)?;
         let old = head.as_ref().map(|h| self.tree_at(h)).transpose()?;
         self.check_checkout(old.as_ref(), &commit.tree()?)?;
-        // Safe checkout: refuses to overwrite local edits rather than losing them.
+        // Safe checkout: refuses to overwrite local edits rather than losing them. No filters: the
+        // committed bytes, whatever line-ending config the user's git has (commits store raw bytes).
         self.repo.checkout_tree(
             commit.as_object(),
-            Some(git2::build::CheckoutBuilder::new().safe()),
+            Some(
+                git2::build::CheckoutBuilder::new()
+                    .safe()
+                    .disable_filters(true),
+            ),
         )?;
         match head {
             Some(_) => {
@@ -953,6 +958,24 @@ mod tests {
         ));
         assert_eq!(s.head().unwrap(), None);
         assert!(d.path().join("evil").symlink_metadata().is_err());
+    }
+
+    /// Git for Windows ships `core.autocrlf=true` system-wide; a checkout must still write the
+    /// committed bytes, or the next commit (which stores raw file bytes) changes every file.
+    #[test]
+    fn checkout_writes_the_committed_bytes_whatever_the_line_ending_config() {
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let mut c = s
+            .repo
+            .config()
+            .unwrap()
+            .open_level(git2::ConfigLevel::Local)
+            .unwrap();
+        c.set_bool("core.autocrlf", true).unwrap();
+        let t = mk(&s, files(&s, &[("a", "line\nnext\n")]), &[], 10);
+        s.fast_forward(&t).unwrap();
+        assert_eq!(fs::read(d.path().join("a")).unwrap(), b"line\nnext\n");
     }
 
     #[test]
