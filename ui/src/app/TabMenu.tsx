@@ -1,15 +1,22 @@
 import { menuReplaced } from "./menus";
 import { Menu } from "@base-ui/react/menu";
-import { useId, useRef } from "react";
+import { useId, useMemo, useRef } from "react";
 import { ONE_PANE, closePane, focusedOf, splitPane, splitRefusal, useFocused, usePanes } from "../features/panes/panes";
 import { PICK_KEY, togglePick, useSplit } from "../features/split/split";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
 import { CLOSE_KEY, IS_MAC } from "./platform";
-import { MenuNote, focusLeft } from "./ItemMenu";
+import { MenuIcon, MenuNote, focusLeft } from "./ItemMenu";
 import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
 import { TabEditItems } from "./TabEditItems";
 import { enterFullscreen } from "../features/remote/fullscreen";
+import { MENU_ICON } from "./menuIcons";
+
+/** Where tab `id`'s menu opens: at the tab, or at the "+N" button while the tab sits in it (out of the strip). */
+function tabAt(id: string): Element | undefined {
+  const wrap = document.getElementById(`tab-${id}`)?.parentElement;
+  return (wrap?.hasAttribute("data-over") ? document.querySelector(".tov-more") : wrap) ?? undefined;
+}
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
 export type TabMenuTarget = { id: string; byKey: boolean };
@@ -44,6 +51,23 @@ export function TabMenu({
   // Set by "Full screen": focus then goes to that remote desktop's display, which captures the keyboard.
   const toDisplay = useRef<string | null>(null);
   const id = menu?.id;
+  // A new anchor for each tab: Base UI reads a function anchor only as the menu mounts, so a menu reopened on another
+  // tab before it unmounted (a right-click there with this one open) stayed at the first tab.
+  // Read live, and with the element as its context, so the menu follows its tab as the strip lays out again (review M1).
+  const anchor = useMemo(
+    () =>
+      id === undefined
+        ? null
+        : {
+            getBoundingClientRect: () => tabAt(id)?.getBoundingClientRect() ?? new DOMRect(),
+            get contextElement() {
+              return tabAt(id);
+            },
+          },
+    [id],
+  );
+  // Its tab closed under it (a shortcut, another menu's Close other tabs): the menu goes with it.
+  const gone = id !== undefined && !order.includes(id);
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
   const split = usePanes((s) => id !== undefined && s.trees[id]?.kind === "split");
@@ -75,7 +99,7 @@ export function TabMenu({
   const fullWhy = why("fs", "Full screen", !remoteUp && "Connect first.");
   return (
     <Menu.Root
-      open={open}
+      open={open && !gone}
       onOpenChange={onOpenChange}
       // Opened from the keyboard (no trigger to press): start on the first item, as a trigger's menu does.
       onOpenChangeComplete={(o) => {
@@ -86,11 +110,7 @@ export function TabMenu({
       <Menu.Portal>
         <Menu.Positioner
           className="tab-menu-pos"
-          anchor={() => {
-            const wrap = id ? document.getElementById(`tab-${id}`)?.parentElement : null;
-            // A tab in "+N" is out of the strip: the menu opens at that button instead.
-            return wrap?.hasAttribute("data-over") ? document.querySelector(".tov-more") : (wrap ?? null);
-          }}
+          anchor={anchor}
           side="bottom"
           align="start"
           sideOffset={2}
@@ -125,6 +145,7 @@ export function TabMenu({
             {id !== undefined && (
               <>
                 <Menu.Item className="tab-mi" onClick={() => useSessions.getState().setPinned(id, !isPinned)}>
+                  <MenuIcon name={MENU_ICON.pin} />
                   {isPinned ? "Unpin tab" : "Pin tab"}
                 </Menu.Item>
                 {remote && (
@@ -138,6 +159,7 @@ export function TabMenu({
                       enterFullscreen(id);
                     }}
                   >
+                    <MenuIcon name={MENU_ICON.fullScreen} />
                     Full screen
                     <kbd aria-hidden="true">F11</kbd>
                     {fullWhy.note}
@@ -154,10 +176,12 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
+                      <MenuIcon name={MENU_ICON.log} />
                       Connection log
                     </Menu.Item>
                     {saving ? (
                       <Menu.Item className="tab-mi" onClick={() => savePane && void stopSaving(savePane)}>
+                        <MenuIcon name={MENU_ICON.stop} />
                         Stop saving output
                       </Menu.Item>
                     ) : (
@@ -166,6 +190,7 @@ export function TabMenu({
                         {...save.props}
                         onClick={() => savePane && void saveOutput(savePane)}
                       >
+                        <MenuIcon name={MENU_ICON.download} />
                         Save output…
                         {save.note}
                       </Menu.Item>
@@ -181,6 +206,7 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
+                      <MenuIcon name={MENU_ICON.splitRight} />
                       Split right
                       {splitRight.note}
                     </Menu.Item>
@@ -192,12 +218,14 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
+                      <MenuIcon name={MENU_ICON.splitDown} />
                       Split down
                       {splitDown.note}
                     </Menu.Item>
                   </>
                 )}
                 <Menu.Item className="tab-mi" aria-keyshortcuts="Control+Space" onClick={() => togglePick(id)}>
+                  <MenuIcon name={MENU_ICON.pick} />
                   {picked ? "Unpick from split view" : "Pick for split view"}
                   <kbd aria-hidden="true">{PICK_KEY}</kbd>
                 </Menu.Item>
@@ -208,6 +236,7 @@ export function TabMenu({
                       {...broadcast.props}
                       onClick={() => usePanes.setState({ picking: id })}
                     >
+                      <MenuIcon name={MENU_ICON.broadcast} />
                       Broadcast…
                       {broadcast.note}
                     </Menu.Item>
@@ -221,6 +250,7 @@ export function TabMenu({
                         toPane.current = focusedOf(id);
                       }}
                     >
+                      <MenuIcon name={MENU_ICON.close} />
                       Close pane
                       {closePaneWhy.note}
                     </Menu.Item>
@@ -233,13 +263,16 @@ export function TabMenu({
                   aria-keyshortcuts={IS_MAC ? "Meta+W" : "Control+W"}
                   onClick={() => onClose(id)}
                 >
+                  <MenuIcon name={MENU_ICON.close} />
                   Close tab<kbd aria-hidden="true">{CLOSE_KEY}</kbd>
                   {closeTab.note}
                 </Menu.Item>
                 <Menu.Item className="tab-mi" onClick={() => closeAll(order.filter((x) => x !== id))}>
+                  <MenuIcon name={MENU_ICON.close} />
                   Close other tabs
                 </Menu.Item>
                 <Menu.Item className="tab-mi" onClick={() => closeAll(order.slice(order.indexOf(id) + 1))}>
+                  <MenuIcon name={MENU_ICON.close} />
                   Close tabs to the right
                 </Menu.Item>
               </>

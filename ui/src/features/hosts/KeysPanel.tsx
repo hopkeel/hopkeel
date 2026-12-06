@@ -21,6 +21,7 @@ import { RotateKeyDialog } from "./RotateKeyDialog";
 import { Icon, IconButton } from "../../app/icons";
 import { InlineRename } from "../../app/InlineRename";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 
 const DAY = 86_400_000;
 function age(created: string, now = Date.now()) {
@@ -45,15 +46,17 @@ function keyItems(k: KeySummary, usedBy: readonly string[], open: (d: KeyDialog)
     {
       id: "rotate",
       label: "Rotate…",
+      icon: MENU_ICON.none,
       disabled: k.hosts === 0 ? "No host signs in with this key, so there is nothing to rotate." : undefined,
       onClick: () => open("rotate"),
     },
-    { id: "pass", label: "Change passphrase…", onClick: () => open("pass") },
+    { id: "pass", label: "Change passphrase…", icon: MENU_ICON.none, onClick: () => open("pass") },
     // One identity signs in with it: its editor is one click away (owner, 2026-12-05).
     ...identityEditItem(k.used_by.length === 1 ? k.used_by[0] : undefined),
     {
       id: "delete",
       label: "Delete…",
+      icon: MENU_ICON.delete,
       danger: true,
       sep: true,
       disabled: usedBy.length ? inUse : undefined,

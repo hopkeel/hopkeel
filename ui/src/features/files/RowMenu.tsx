@@ -1,8 +1,17 @@
 import type { RemoteEntryDto } from "../../bindings";
 import { remoteText } from "../../app/remoteText";
 import { ItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 
 export type RowAction = "download" | "rename" | "chmod" | "edit" | "copy" | "delete";
+const ROW_ICON = {
+  download: MENU_ICON.download,
+  rename: MENU_ICON.rename,
+  chmod: MENU_ICON.none,
+  edit: MENU_ICON.edit,
+  copy: MENU_ICON.copy,
+  delete: MENU_ICON.delete,
+} as const satisfies Record<RowAction, unknown>;
 
 /** Edit opens the file in the OS default app; only a file (or a link to one) can be edited. */
 const editable = (e: RemoteEntryDto) => e.kind.type === "File" || (e.kind.type === "Symlink" && !e.kind.data.to_dir);
@@ -24,6 +33,7 @@ export function fileItems(
   const item = (a: RowAction, label: string, more: Partial<MenuItem> = {}): MenuItem => ({
     id: a,
     label,
+    icon: ROW_ICON[a],
     onClick: () => onAction(a),
     ...more,
   });

@@ -155,6 +155,37 @@
   color: var(--text);
 }
 
+/* A pencil beside what the card shows (owner, 2026-12-05): quiet as the ⋯, in sight on hover or focus. */
+.rcard-edit {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+}
+/* In the header, the ⋯'s 28 px (A-08); in a route row 24, as the route card's, so neighbouring pencils never overlap. */
+.rcard-head > .rcard-edit {
+  width: 28px;
+  height: 28px;
+  margin: 5px 0;
+}
+.route-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.route-stop > .rcard-edit {
+  margin: -5px 0;
+}
+.rcard:hover .rcard-edit,
+.rcard-edit:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .rcard-edit {
+    opacity: 1;
+  }
+}
+
 /* Body: key/value rows. */
 .rcard-body {
   padding: 2px 12px 12px 32px;
@@ -224,13 +255,17 @@
 .rcard-mi {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 16px;
-  padding: 6px 8px;
+  padding: 6px 8px 6px 30px;
   border-radius: 5px;
   color: var(--text);
   cursor: pointer;
   outline: none;
+}
+.rcard-mi > .mi-icon {
+  left: 8px;
+  top: 7px;
 }
 .rcard-mi[data-highlighted] {
   background: var(--line);
@@ -251,6 +286,7 @@
   margin-top: 0;
 }
 .rcard-mi kbd {
+  margin-left: auto;
   font: 11px var(--font-mono);
   color: var(--text-dim);
 }

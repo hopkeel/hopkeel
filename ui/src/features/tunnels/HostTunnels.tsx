@@ -11,6 +11,7 @@ import { bytes, KIND_LABEL, rowKey, specText, uptime, useTunnels } from "./store
 import { useNowSecs } from "./useNow";
 import { TunnelForm, type Owner } from "./TunnelForm";
 import { IconButton } from "../../app/icons";
+import { MENU_ICON } from "../../app/menuIcons";
 
 const same = (a: readonly string[] | null, b: readonly string[]) => !!a && a.join("/") === b.join("/");
 
@@ -75,7 +76,17 @@ export function HostTunnels(owner: Owner) {
             const dot = inherited && r.state === "stopped" ? "inherited" : r.state;
             const items: MenuItem[] = [
               ...(host ? [startStopItem(r)] : []),
-              ...(inherited ? [] : [{ id: "delete", label: "Delete…", danger: true, onClick: () => setAsking(r) }]),
+              ...(inherited
+                ? []
+                : [
+                    {
+                      id: "delete",
+                      label: "Delete…",
+                      icon: MENU_ICON.delete,
+                      danger: true,
+                      onClick: () => setAsking(r),
+                    },
+                  ]),
             ];
             const k = rowKey(r);
             return (

@@ -6,6 +6,7 @@ import { place } from "../session";
 import { otherTags, unusedOf, usedBy, usersOf, type Image } from "./images";
 import { fmtSize, type Container, type Df } from "./parse";
 import type { DockerCtx } from "./ui";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** How menus and dialogs name a row: its shown name, with the id for a dangling image ("<none> · 7d1e0f3a9b2c"). */
 const label = (i: Image) => (i.repo ? i.name : `${i.name} · ${i.id}`);
@@ -19,10 +20,16 @@ const rowId = (i: Image) => `${i.id} ${i.name} ${i.digest ?? ""}`;
 function imageItems(i: Image, all: readonly Image[], cs: readonly Container[], d: DockerCtx, onRemove: () => void) {
   const n = otherTags(i, all).length && i.ref ? 0 : usedBy(i, all, cs);
   const items: MenuItem[] = [
-    { id: "copy", label: "Copy ID", onClick: () => void copyText(i.id).catch(() => d.say("Copy failed")) },
+    {
+      id: "copy",
+      label: "Copy ID",
+      icon: MENU_ICON.copy,
+      onClick: () => void copyText(i.id).catch(() => d.say("Copy failed")),
+    },
     {
       id: "rm",
       label: "Remove…",
+      icon: MENU_ICON.delete,
       danger: true,
       sep: true,
       disabled: n ? `Used by ${plural(n, "container")} — remove them first` : undefined,

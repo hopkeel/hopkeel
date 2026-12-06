@@ -5,6 +5,7 @@ import { keyOf } from "../../app/shortcuts";
 import { ONE_PANE, paneMoves, splitPane, splitRefusal, usePanes } from "../panes/panes";
 import { useSessions } from "../../state/sessions";
 import { termActions } from "./termActions";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** Shown only where the key works today: macOS's ⌘C / ⌘V reach the webview's own copy and paste (A-06). */
 const COPY_KEY = IS_MAC ? { kbd: "⌘C", keys: "Meta+C" } : {};
@@ -35,18 +36,28 @@ export function termMenuItems(
     (x) => x.id === "edit-host",
   );
   return [
-    { id: "copy", label: "Copy", onClick: a.copy, ...COPY_KEY, ...(sel ? {} : { disabled: "Select text first." }) },
-    ...(up ? [{ id: "paste", label: "Paste", onClick: a.paste, ...PASTE_KEY }] : []),
-    ...(up && sel ? [{ id: "paste-sel", label: "Paste selection", onClick: a.pasteSelection }] : []),
-    { id: "all", label: "Select all", onClick: a.selectAll },
-    { id: "clear", label: "Clear", onClick: a.clear, sep: true },
-    { id: "find", label: "Find…", onClick: a.find, ...FIND_KEY },
+    {
+      id: "copy",
+      label: "Copy",
+      icon: MENU_ICON.copy,
+      onClick: a.copy,
+      ...COPY_KEY,
+      ...(sel ? {} : { disabled: "Select text first." }),
+    },
+    ...(up ? [{ id: "paste", label: "Paste", icon: MENU_ICON.paste, onClick: a.paste, ...PASTE_KEY }] : []),
+    ...(up && sel
+      ? [{ id: "paste-sel", label: "Paste selection", icon: MENU_ICON.paste, onClick: a.pasteSelection }]
+      : []),
+    { id: "all", label: "Select all", icon: MENU_ICON.selectAll, onClick: a.selectAll },
+    { id: "clear", label: "Clear", icon: MENU_ICON.clear, onClick: a.clear, sep: true },
+    { id: "find", label: "Find…", icon: MENU_ICON.find, onClick: a.find, ...FIND_KEY },
     ...editHost.map((x) => ({ ...x, sep: true })),
     ...(tab
       ? [
           {
             id: "split-right",
             label: "Split right",
+            icon: MENU_ICON.splitRight,
             onClick: () => void splitPane(tab, "row"),
             sep: true,
             ...(full ? { disabled: full } : {}),
@@ -54,12 +65,14 @@ export function termMenuItems(
           {
             id: "split-down",
             label: "Split down",
+            icon: MENU_ICON.splitDown,
             onClick: () => void splitPane(tab, "column"),
             ...(full ? { disabled: full } : {}),
           },
           {
             id: "bc",
             label: "Broadcast…",
+            icon: MENU_ICON.broadcast,
             onClick: () => usePanes.setState({ picking: tab }),
             ...(split ? {} : { disabled: ONE_PANE }),
           },

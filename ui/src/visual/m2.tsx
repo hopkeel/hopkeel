@@ -6,7 +6,7 @@ import { applyTransfer } from "../features/files/useSftp";
 import { splitPane } from "../features/panes/panes";
 import { unregisterRailCard } from "../features/rail/cards";
 import { setHidden } from "../features/rail/prefs";
-import { addView, togglePane } from "../features/sidepane/useSidePane";
+import { addView, setMax, togglePane } from "../features/sidepane/useSidePane";
 import { setWhere } from "../extensions/prefs";
 import { useRuns, type HostRun } from "../features/snippets/runs";
 import { cancelReconnect } from "../state/reconnect";
@@ -766,6 +766,8 @@ function images(scene: string): Scene {
   const ctx = { tabId: id, hostId: local ? null : "h-prod-db", backendId: null, route: null };
   togglePane(ctx);
   addView(ctx, "docker.containers");
+  // The host strip (with Clean up) shows only in the maximized view.
+  if (scene === "images-cleanup") setMax(id, "docker.containers");
   /** `when` on the Images tab: Images is clicked again whenever it is not pressed, so a remount of the Docker region
    * (which resets it to Containers) can't leave the scene waiting for a list that never shows. */
   const onImages = <T extends Element>(sel: string, then: (el: T) => void, pick: (el: T) => boolean = () => true) => {
@@ -792,6 +794,9 @@ function images(scene: string): Scene {
               text("Remove…"),
             );
           }
+          // The host strip's Clean up menu: each kind's size in a right-hand column.
+          if (scene === "images-cleanup")
+            return when<HTMLButtonElement>(".dk-cleanup", (b) => (b.click(), when(".dk-menu", () => settled(ready))));
           if (scene === "images-prune")
             return when<HTMLButtonElement>(
               ".dk-listbar .sp-btn",

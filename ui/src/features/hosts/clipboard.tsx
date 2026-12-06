@@ -6,6 +6,7 @@ import { IS_MAC } from "../../app/platform";
 import { errText, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { moveFolderTo, moveHostsTo, within } from "./moves";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** File-explorer Cut / Copy / Paste of hosts and folders (P81, P82), marked in `vault` (the vault in view then). */
 export type Clip = {
@@ -228,11 +229,21 @@ export function clipItems({
   /** Copy to… / Move to…: the picker. */
   onSend?: (mode: CopyMove["mode"]) => void;
 }): MenuItem[] {
+  const icon = { x: MENU_ICON.cut, c: MENU_ICON.copy, v: MENU_ICON.paste } as const;
   const item = (id: "x" | "c" | "v", label: string, onClick?: () => void): MenuItem[] =>
-    onClick ? [{ id: `clip-${id}`, label, onClick, kbd: KEYS[id], keys: `${ARIA_MOD}+${id.toUpperCase()}` }] : [];
+    onClick
+      ? [{ id: `clip-${id}`, label, icon: icon[id], onClick, kbd: KEYS[id], keys: `${ARIA_MOD}+${id.toUpperCase()}` }]
+      : [];
   const send = (mode: CopyMove["mode"], verb: string): MenuItem[] =>
     onSend
-      ? [{ id: `${mode}-to`, label: what ? `${verb} ${what} to…` : `${verb} to…`, onClick: () => onSend(mode) }]
+      ? [
+          {
+            id: `${mode}-to`,
+            label: what ? `${verb} ${what} to…` : `${verb} to…`,
+            icon: mode === "copy" ? MENU_ICON.copyTo : MENU_ICON.moveTo,
+            onClick: () => onSend(mode),
+          },
+        ]
       : [];
   return [
     ...item("x", what ? `Cut ${what}` : "Cut", onCut),

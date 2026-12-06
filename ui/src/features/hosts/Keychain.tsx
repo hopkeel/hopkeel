@@ -8,6 +8,7 @@ import { KnownHostsPanel } from "./KnownHostsPanel";
 import "./hosts.css";
 import { Icon } from "../../app/icons";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 
 const SUBS = ["Identities", "Keys", "Known hosts"] as const;
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
@@ -120,7 +121,14 @@ export function Keychain() {
                 <ItemMenu
                   m={menu}
                   id={i.id}
-                  items={[{ id: "edit", label: "Edit…", onClick: () => requestEditor({ kind: "identity", id: i.id }) }]}
+                  items={[
+                    {
+                      id: "edit",
+                      label: "Edit…",
+                      icon: MENU_ICON.edit,
+                      onClick: () => requestEditor({ kind: "identity", id: i.id }),
+                    },
+                  ]}
                   menuLabel={`Actions for identity ${i.label}`}
                 />
               </li>

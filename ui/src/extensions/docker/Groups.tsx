@@ -7,6 +7,7 @@ import { ItemMenu, useItemMenu, type ItemMenuState } from "../../app/ItemMenu";
 import { ContainerMenu } from "./ContainerMenu";
 import { remoteText } from "../../app/remoteText";
 import { Icon } from "../../app/icons";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** A container's dot: up, unhealthy (amber) or not running (ring). */
 export const dotOf = (c: Container) => (c.health === "unhealthy" ? "warn" : c.running ? "up" : "off");
@@ -61,15 +62,17 @@ function ProjectActions({ g, d, m, max }: { g: Group; d: DockerCtx; m: ItemMenuS
         popupClass="dk-menu"
         itemClass="dk-mi"
         items={[
-          { id: "pull", label: "Pull images", disabled: why, onClick: () => act("pull") },
+          { id: "pull", label: "Pull images", icon: MENU_ICON.download, disabled: why, onClick: () => act("pull") },
           {
             id: "copy",
             label: "Copy compose file path",
+            icon: MENU_ICON.copy,
             onClick: () => void copyText(g.path).catch(() => d.say("Copy failed")),
           },
           {
             id: "down",
             label: "Down (stop and remove containers)…",
+            icon: MENU_ICON.stop,
             danger: true,
             sep: true,
             disabled: why,

@@ -73,6 +73,7 @@ const SCENES: [string, number, number, string?][] = [
   ["images-local", 1400, 820],
   ["images-rm", 1400, 820],
   ["images-prune", 1400, 820],
+  ["images-cleanup", 1400, 820],
   ["images-empty", 1400, 820],
   ...["ok", "warn", "crit"].flatMap((l): [string, number, number][] => [
     [`disk-${l}-1`, 1400, 820],
@@ -371,6 +372,12 @@ const SCENES: [string, number, number, string?][] = [
   // Edit everywhere (owner, 2026-12-05): the tab menu's edit group on top and in the left bar; the route card with
   // its first pencil focused from the keyboard (ArrowDown from the tab).
   ...["edit-tab-menu", "edit-tab-menu-left", "edit-route"].map((s): [string, number, number] => [s, 1400, 820]),
+  // Menus and edit actions round 2 (owner, 2026-12-05): the menu of a tab that isn't active, opened while the active
+  // tab's was; the route card while connecting through a jump host (the destination's pencil on the status line); the
+  // rail's Host, Login and Route cards with their pencils in sight.
+  ["edit-tab-menu-inactive", 1400, 820],
+  ["edit-route-connecting", 1400, 820, "pointer:.tab-wrap[data-active=true] [role=tab]"],
+  ["edit-rail", 1400, 820, ".rail .rcard:first-child"],
   ["owner-sc-accept", 1400, 820, "pointer:.sc-row:nth-child(3) .sc-go"],
   ["owner-sc-many-narrow", 900, 700],
   // Owner R3 (OwnerCopyMove): A the folder menu, B the picker, C the confirm, D1 the result line, D2 Ready to send in

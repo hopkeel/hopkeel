@@ -41,3 +41,16 @@ it("a local tab's strip has no Edit host…", async () => {
   expect(await screen.findByRole("menuitem", { name: "Refresh now" })).toBeInTheDocument();
   expect(screen.queryByRole("menuitem", { name: "Edit host…" })).toBeNull();
 });
+
+it("the strip's menu also edits each jump host, as the other session menus do", async () => {
+  useHosts.setState({
+    hosts: [
+      host({ id: "h1", label: "db", chain_labels: ["bastion"], chain_ids: ["b1"] }),
+      host({ id: "b1", label: "bastion" }),
+    ],
+  });
+  render(<HostStrip cs={[]} df={null} d={ctx()} onRefresh={() => {}} />);
+  await userEvent.click(screen.getByRole("button", { name: "More Docker actions" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit bastion…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "b1", folder: [] });
+});

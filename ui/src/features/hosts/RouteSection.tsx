@@ -4,6 +4,7 @@ import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { useHosts, useSameVault } from "../../state/hosts";
 import { type Inherited, hostName } from "./common";
 import "../rail/rail.css";
+import { MENU_ICON } from "../../app/menuIcons";
 
 const HOP_MIME = "application/x-hopkeel-hop";
 const move = (v: readonly string[], from: number, to: number) => {
@@ -163,6 +164,7 @@ export function RouteSection({
               items={addable.map((h) => ({
                 id: h.id,
                 label: h.label,
+                icon: MENU_ICON.none,
                 onClick: () => set([...hops, h.id]),
               }))}
               label="Add jump host"

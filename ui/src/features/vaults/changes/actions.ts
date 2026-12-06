@@ -5,6 +5,7 @@ import { copyText } from "../../../app/clipboard";
 import type { MenuItem } from "../../../app/ItemMenu";
 import { errText } from "../../../state/hosts";
 import { openSyncCenter } from "../center/store";
+import { MENU_ICON } from "../../../app/menuIcons";
 
 /** Bumped after an action here: the list and an open diff reload. A round's new state reloads them too. `status` is
  * the last action's outcome, announced in the page's status region (A-05), and `err` its failure; both belong to
@@ -102,17 +103,19 @@ export function menuOf(vaultId: string, c: ChangeDto, view: () => void, acted: (
   // What it touched that still exists here: "Edit host db…" (owner, 2026-12-05).
   const edits = refItems(c.edits, vaultId);
   return [
-    { id: "view", label: "View diff", onClick: view },
+    { id: "view", label: "View diff", icon: MENU_ICON.view, onClick: view },
     ...edits,
     {
       id: "copy",
       label: "Copy change id",
+      icon: MENU_ICON.copy,
       sep: edits.length > 0,
       onClick: () => void copyText(c.id).catch(() => {}),
     },
     ...actionsOf(c).map((a, i) => ({
       id: a,
       label: ACT_LABEL[a],
+      icon: MENU_ICON.none,
       sep: i === 0,
       disabled: blockedWhy(c, a) ?? undefined,
       onClick: () => void act(vaultId, c, a).then((ok) => ok && acted(a)),

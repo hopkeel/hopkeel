@@ -5,6 +5,7 @@ import { LOCAL_TITLE, useSessions } from "../../state/sessions";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsMark } from "../os/OsGlyph";
 import { loadLocalInfo, openLocal, openLocalSettings, useLocalInfo } from "./local";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** What the Route column says for this device. */
 export const LOCAL_ROUTE = "local";
@@ -43,9 +44,15 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
     <OsMark glyph={osGlyph(os)} label={state ? `${name}, ${STATUS_LABEL[state].toLowerCase()}` : name} state={state} />
   );
   const items: MenuItem[] = [
-    { id: "open", label: "Open", kbd: "Enter", keys: "Enter", onClick: () => openLocal() },
-    { id: "new-tab", label: "Open in new tab", onClick: () => openLocal(true) },
-    { id: "settings", label: "Local terminal settings…", sep: true, onClick: openLocalSettings },
+    { id: "open", label: "Open", icon: MENU_ICON.open, kbd: "Enter", keys: "Enter", onClick: () => openLocal() },
+    { id: "new-tab", label: "Open in new tab", icon: MENU_ICON.openInNewTab, onClick: () => openLocal(true) },
+    {
+      id: "settings",
+      label: "Local terminal settings…",
+      icon: MENU_ICON.settings,
+      sep: true,
+      onClick: openLocalSettings,
+    },
   ];
   const actions = <ItemMenu m={menu} items={items} label={`Actions for ${LOCAL_TITLE}`} stopClick />;
   const row = {

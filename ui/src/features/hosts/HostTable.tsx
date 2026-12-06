@@ -18,6 +18,7 @@ import { Icon, IconButton } from "../../app/icons";
 import { useConflicts } from "../vaults/conflicts/store";
 import { CUT_DESC, clipItems, clipKey, type HostClipboard } from "./clipboard";
 import { FolderRow, type SubFolders } from "./FolderRow";
+import { MENU_ICON } from "../../app/menuIcons";
 
 type Props = {
   hosts: HostSummary[];
@@ -314,9 +315,16 @@ export function HostTable(p: Props) {
     const many = sel.has(h.id) && sel.size > 1;
     const clip = p.clip;
     return [
-      { id: "connect", label: "Connect", kbd: "Enter", keys: "Enter", onClick: () => p.onOpen(h.id) },
-      { id: "edit", label: "Edit…", onClick: () => p.onEdit(h.id) },
-      { id: "duplicate", label: "Duplicate", onClick: () => p.onDuplicate(h.id) },
+      {
+        id: "connect",
+        label: "Connect",
+        icon: MENU_ICON.connect,
+        kbd: "Enter",
+        keys: "Enter",
+        onClick: () => p.onOpen(h.id),
+      },
+      { id: "edit", label: "Edit…", icon: MENU_ICON.edit, onClick: () => p.onEdit(h.id) },
+      { id: "duplicate", label: "Duplicate", icon: MENU_ICON.duplicate, onClick: () => p.onDuplicate(h.id) },
       ...(clip
         ? clipItems({
             what: many ? `${sel.size} hosts` : undefined,
@@ -326,16 +334,18 @@ export function HostTable(p: Props) {
             onSend: (mode) => clip.send(mode, { hosts: picked(h.id), folders: [] }),
           })
         : []),
-      { id: "files", label: "Browse files", onClick: () => browseFiles(h.id, h.label) },
+      { id: "files", label: "Browse files", icon: MENU_ICON.reveal, onClick: () => browseFiles(h.id, h.label) },
       // M3-R22: a link that opens this host's connect confirm; it carries the two ids, nothing else.
       {
         id: "link",
         label: "Copy link",
+        icon: MENU_ICON.copyLink,
         onClick: () => void copyText(`hopkeel://connect/${h.vault_id}/${h.id}`).catch(() => {}),
       },
       {
         id: "delete",
         label: many ? `Delete ${sel.size} hosts…` : "Delete…",
+        icon: MENU_ICON.delete,
         kbd: "Del",
         keys: "Delete",
         danger: true,

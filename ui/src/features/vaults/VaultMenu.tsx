@@ -1,6 +1,8 @@
 import { Menu } from "@base-ui/react/menu";
 import type { VaultSummaryDto } from "../../bindings";
 import { Icon } from "../../app/icons";
+import { MenuIcon } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 import { useMenu } from "../../app/menus";
 import { useHosts } from "../../state/hosts";
 import { useSettings } from "../../state/tabs";
@@ -76,12 +78,15 @@ export function VaultMenu({ className }: Readonly<{ className: string }>) {
             </Menu.RadioGroup>
             <Menu.Separator className="menu-sep" />
             <Menu.Item className="menu-item" onClick={() => openSyncCenter(open ?? undefined)}>
+              <MenuIcon name={MENU_ICON.sync} />
               Sync center
             </Menu.Item>
             <Menu.Item className="menu-item" onClick={() => requestEditor({ kind: "vault", mode: "clone" })}>
+              <MenuIcon name={MENU_ICON.add} />
               Add team vault…
             </Menu.Item>
             <Menu.Item className="menu-item" onClick={() => openJoin()}>
+              <MenuIcon name={MENU_ICON.join} />
               Join team vault…
             </Menu.Item>
           </Menu.Popup>

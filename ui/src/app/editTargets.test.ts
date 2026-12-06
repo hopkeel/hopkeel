@@ -68,6 +68,20 @@ describe("sessionEditItems", () => {
     expect(ids(sessionEditItems("h1"))).toEqual(["edit-host", "edit-folder"]);
   });
 
+  it("tells jump hosts that share a name apart by their address (review M5)", () => {
+    useHosts.setState((st) => ({
+      hosts: [
+        ...st.hosts.map((x) =>
+          x.id === "top" ? { ...x, chain_labels: ["bastion", "bastion"], chain_ids: ["jump", "jump2"] } : x,
+        ),
+        host({ id: "jump2", label: "bastion", hostname: "10.9.9.9" }),
+      ],
+    }));
+    const labels = sessionEditItems("top").map((i) => i.label);
+    const first = useHosts.getState().hosts.find((x) => x.id === "jump")?.hostname;
+    expect(labels).toEqual(["Edit host…", `Edit bastion (${first})…`, "Edit bastion (10.9.9.9)…"]);
+  });
+
   it("hides everything in a read-only vault", () => {
     expect(sessionEditItems("ro")).toEqual([]);
   });
