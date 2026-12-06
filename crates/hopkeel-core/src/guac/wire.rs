@@ -224,7 +224,8 @@ pub(super) fn flatten(root: &Group, data_source: &str) -> Vec<Connection> {
             pool: false,
         }));
         for child in &g.groups {
-            // A pool is one item, as the server shows it: its members are what it picks from.
+            // A pool is an item of its own (the server picks a free member); its members stay
+            // listed in a folder of its name, so each can still be opened directly.
             if child.kind == "BALANCING" {
                 out.push(Connection {
                     id: child.identifier.clone(),
@@ -241,7 +242,6 @@ pub(super) fn flatten(root: &Group, data_source: &str) -> Vec<Connection> {
                     shared_views: vec![],
                     pool: true,
                 });
-                continue;
             }
             path.push(child.name.clone());
             walk(child, path, ds, out);
@@ -580,8 +580,8 @@ mod tests {
         let got = flatten(&root, "postgresql");
         assert_eq!(
             got.len(),
-            2,
-            "the pool's members are not listed on their own"
+            4,
+            "the pool, then its members in a folder of its name"
         );
         let office = &got[0];
         assert_eq!((office.active, office.pool), (1, false));

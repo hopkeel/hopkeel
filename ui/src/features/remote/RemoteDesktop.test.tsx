@@ -174,21 +174,20 @@ it("a refused address keeps the form and says why", async () => {
   expect(screen.getByLabelText("Server address")).toHaveValue("http://x.example/");
 });
 
-it("a server that can't be reached says so; Continue asks it again without adding it twice", async () => {
-  cmd.guacAddServer.mockImplementation(async () => {
-    const s = server({ id: "n", url: "https://down.example/" });
-    return s;
-  });
+it("a server that can't be reached says so and is taken out again, so a retry adds it once", async () => {
+  cmd.guacAddServer.mockResolvedValue(server({ id: "n", url: "https://down.example/" }));
   cmd.guacSignInMethod.mockRejectedValueOnce({ kind: "Network", message: "No route to host", details: null });
   useRemote.setState({ servers: [], methods: {} });
   render(<AddServer onClose={() => {}} />);
   await userEvent.type(screen.getByLabelText("Server address"), "https://down.example/");
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach down.example. No route to host");
+  expect(cmd.guacRemoveServer).toHaveBeenCalledWith("n");
+  expect(useRemote.getState().servers).toEqual([]);
   cmd.guacSignInMethod.mockResolvedValueOnce(SSO);
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByRole("button", { name: "Sign in with Microsoft" })).toBeInTheDocument();
-  expect(cmd.guacAddServer).toHaveBeenCalledTimes(1);
+  expect(useRemote.getState().servers).toHaveLength(1);
 });
 
 it("where this device can't keep a sign-in apart (macOS before 14), Stay signed in isn't offered", () => {

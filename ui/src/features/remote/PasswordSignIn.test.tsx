@@ -70,7 +70,9 @@ it("asks for the one-time code next, sending the first answers again with it", a
     ),
   ).toBeInTheDocument();
   // The code step has no password: its note speaks of the code.
-  expect(screen.getByText("The code goes to Work desktops only and is never saved.")).toBeInTheDocument();
+  expect(
+    screen.getByText("The sign-in token stays in Hopkeel's memory and ends when you lock, quit or sign out."),
+  ).toBeInTheDocument();
   expect(screen.queryByText(/Your password goes/)).toBeNull();
   await userEvent.type(code, "123456");
   await userEvent.click(screen.getByRole("button", { name: "Sign in" }));

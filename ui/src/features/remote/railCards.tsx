@@ -37,7 +37,9 @@ registerRailCard({
         <dl className="kvs">
           <Row k="Login">{HELD}</Row>
         </dl>
-        <p className="dim small">The server signs in for you; Hopkeel never sees the password.</p>
+        <p className="dim small">
+          Hopkeel sends no login: the server signs in for you, and never shows Hopkeel the password.
+        </p>
       </>
     ),
 });

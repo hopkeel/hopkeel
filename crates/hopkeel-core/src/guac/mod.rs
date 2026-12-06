@@ -229,7 +229,8 @@ pub struct Connection {
     /// The names of its shared views (sharing profiles) the user may read.
     pub shared_views: Vec<String>,
     /// A pool (a balancing group): the server opens whichever member is free. `id` is the
-    /// group's, so it can't be opened as a connection.
+    /// group's, so it can't be opened as a connection. Its members are listed too, under
+    /// a group of its name.
     pub pool: bool,
 }
 

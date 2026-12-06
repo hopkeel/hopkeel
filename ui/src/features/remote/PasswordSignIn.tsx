@@ -140,8 +140,9 @@ export function PasswordSignIn({
           </>
         )}
         <p className="si-note">
-          {code ? "The code" : "Your password"} goes to {name} only and is never saved.
-          {code ? null : " Works with the server's own users and LDAP."}
+          {code
+            ? "The sign-in token stays in Hopkeel's memory and ends when you lock, quit or sign out."
+            : `Your password goes to ${name} only and is never saved. Works with the server's own users and LDAP.`}
         </p>
         {busy && (
           <p role="status" className="si-note">

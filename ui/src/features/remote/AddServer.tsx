@@ -4,7 +4,7 @@ import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
 import { PasswordSignIn } from "./PasswordSignIn";
 import { SignInCard } from "./SignInCard";
-import { addServer, answerSignIn, methodWords, probeMethod, signIn, useRemote, type Method } from "./store";
+import { addServer, answerSignIn, methodWords, removeServer, signIn, useRemote, type Method } from "./store";
 import { hostOf } from "./words";
 
 type Next =
@@ -34,8 +34,9 @@ function Verified({ url }: Readonly<{ url: string }>) {
 /**
  * Add a Guacamole server (M3b G4; board GuacSignIn in G8): its address, then, once the server has said how it signs
  * in, its sign-in in the same card: a password server's fields (then its one-time code as step 2), or single sign-on
- * in its window. The server is named after its host. A refused address keeps the field so it can be corrected; a
- * server added but not signed in to stays in the list, signed out.
+ * in its window. The server is named after its host. A refused or unreachable address keeps the field so it can be
+ * corrected (an unreachable one is taken out of the list again); a server added but not signed in to stays listed,
+ * signed out.
  */
 export function AddServer({ onClose }: Readonly<{ onClose: () => void }>) {
   const [url, setUrl] = useState("");
@@ -45,8 +46,7 @@ export function AddServer({ onClose }: Readonly<{ onClose: () => void }>) {
   const gap = !url.trim() ? "Enter the server's address" : null;
 
   /** Where a server that answered `m` goes next; null when it let us in already. */
-  async function after(id: string, m: Method | undefined): Promise<Next | null> {
-    if (m?.kind === "Unknown" || !m) throw new Error(m?.kind === "Unknown" ? m.error : "The server didn't answer.");
+  async function after(id: string, m: Exclude<Method, { kind: "Unknown" }>): Promise<Next | null> {
     // Single sign-on opens its window only when asked to: the card says where first.
     if (m.kind === "SingleSignOn") return { kind: "sso", id, words: methodWords(m) ?? "Signs in in its own window" };
     // An empty round: the fields a password server asks for, or straight in (anonymous access).
@@ -58,22 +58,27 @@ export function AddServer({ onClose }: Readonly<{ onClose: () => void }>) {
     if (gap || busy) return;
     setBusy(true);
     setFail(null);
-    // A server added on an earlier try (its probe failed) is asked again rather than added twice.
-    const had = useRemote.getState().servers.find((s) => s.url === url.trim());
-    const added = had ? { ok: had } : await addServer(hostOf(url), url);
+    const added = await addServer(hostOf(url), url);
     if ("error" in added) {
       setBusy(false);
       return setFail(added.error);
     }
+    const id = added.ok.id;
+    const m = useRemote.getState().methods[id];
+    if (m?.kind === "Unknown" || !m) {
+      // Not reachable as typed: taken out again, so a corrected address adds one server, not two.
+      await removeServer(id);
+      setBusy(false);
+      return setFail(`Couldn't reach ${hostOf(url)}. ${m?.kind === "Unknown" ? m.error : "The server didn't answer."}`);
+    }
     try {
-      if (had) await probeMethod(had.id);
-      const n = await after(added.ok.id, useRemote.getState().methods[added.ok.id]);
+      const n = await after(id, m);
       if (!n) return onClose();
       setBusy(false);
       setNext(n);
     } catch (e) {
       setBusy(false);
-      setFail(`Couldn't reach ${hostOf(url)}. ${errText(e)}`);
+      setFail(errText(e));
     }
   }
 

@@ -41,7 +41,14 @@ export function useRemotePick(sel: Sel): RailCardCtx["remote"] {
       : null,
   );
   const server = useRemote((r) => (p ? r.servers.find((s) => s.id === p.server) : undefined));
-  return p && server ? { server, c: p.c } : null;
+  // The latest list's copy (a Refresh changes the counts), and none once it is gone from the list.
+  const c = useRemote((r) => {
+    const l = p && r.conns[p.server];
+    return p && l?.status === "loaded"
+      ? l.list.find((x) => !x.pool && x.id === p.c.id && x.data_source === p.c.data_source)
+      : undefined;
+  });
+  return server && c ? { server, c } : null;
 }
 
 /** A connection's row, then a row for each of its shared views. */
