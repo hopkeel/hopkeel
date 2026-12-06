@@ -162,7 +162,10 @@ pub struct OutputSave {
     room: Arc<tokio::sync::Semaphore>,
     done: std::thread::JoinHandle<()>,
     /// Upgradable while the writer thread runs (tests check it ends with the session).
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by tests only"))]
+    #[cfg_attr(
+        not(all(test, unix)),
+        expect(dead_code, reason = "read by the unix-only save tests")
+    )]
     alive: std::sync::Weak<()>,
 }
 
@@ -1129,7 +1132,7 @@ impl AppState {
     }
 
     /// The running save's writer-thread token, for tests that check the thread ends.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn save_alive(&self, id: &str) -> Option<std::sync::Weak<()>> {
         let slot = guard(&self.sessions).get(id)?.save.clone();
         let alive = guard(&slot).as_ref().map(|s| s.alive.clone());

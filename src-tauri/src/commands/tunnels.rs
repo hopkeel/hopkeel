@@ -1118,6 +1118,8 @@ pub(crate) mod tests {
     }
 
     /// `route` hands back the "not saved" warning when an accepted host key cannot be stored.
+    // The unsavable known_hosts is a symlink to a directory: unix only.
+    #[cfg(unix)]
     #[tokio::test]
     async fn live_route_warns_when_host_key_not_saved() {
         if !live() {

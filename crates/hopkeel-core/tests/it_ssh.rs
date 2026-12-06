@@ -3041,8 +3041,8 @@ async fn upload_download_roundtrip_sha256() {
     ))
     .await
     .unwrap();
-    #[cfg(unix)]
-    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    // Only unix made the symlink.
+    assert_eq!(skipped.len(), usize::from(cfg!(unix)), "{skipped:?}");
     assert!(s.stat(&format!("{rtree}/link")).await.unwrap().is_none());
     assert_eq!(get(&s, &format!("{rtree}/sub/n.txt")).await, b"nested");
     let down = local.path().join("down");

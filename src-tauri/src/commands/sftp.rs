@@ -810,6 +810,10 @@ pub(crate) mod tests {
             .unwrap()
             .path();
         let elsewhere = tempfile::tempdir().unwrap();
+        #[cfg_attr(
+            not(unix),
+            expect(unused_mut, reason = "only unix adds the symlinked path")
+        )]
         let mut refused = vec![
             key_file.clone(),
             s.paths.keys.clone(),

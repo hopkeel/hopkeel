@@ -1271,6 +1271,10 @@ mod tests {
         let ok = format!("{dir}/deploy.sh");
         s.sftp_rename(&id, bad, ok.clone()).await.unwrap();
         s.sftp_chmod(&id, ok.clone(), 0o755).await.unwrap();
+        #[cfg_attr(
+            not(unix),
+            expect(unused_variables, reason = "only unix checks the copy's mode")
+        )]
         let (r, _, opened) = start(&s, &id, &ok).await;
         r.unwrap();
         #[cfg(unix)]

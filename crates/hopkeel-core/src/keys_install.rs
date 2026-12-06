@@ -241,6 +241,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     /// Runs the exec command line with a local `sh` against a temp HOME: the same text a remote
     /// login shell gets, quoting included. `bin` goes first on PATH (stand-in tools).
     fn run_local(
@@ -267,11 +268,13 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     fn local(script: &'static str, home: &std::path::Path, line: &str) -> (bool, String) {
         let (code, out) = run_local(script, home, line, None);
         (code == 0, out)
     }
 
+    #[cfg(unix)]
     /// `home/.ssh/authorized_keys` holding `text`; returns its path.
     fn keys_file(home: &std::path::Path, text: &str) -> std::path::PathBuf {
         std::fs::create_dir_all(home.join(".ssh")).unwrap();

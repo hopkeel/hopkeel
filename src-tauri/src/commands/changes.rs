@@ -1627,6 +1627,8 @@ mod tests {
 
     /// Sync center tiny round (N3): when the trust file can't be saved, the accept is undone in
     /// memory too, so "Nothing was accepted" stays true. (N2) Accept all takes every waiting change.
+    // The failed save comes from a read-only (0o500) trust dir: unix permissions only.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unsaved_accept_is_undone_and_accept_all_takes_every_waiting_change() {
         use std::os::unix::fs::PermissionsExt;

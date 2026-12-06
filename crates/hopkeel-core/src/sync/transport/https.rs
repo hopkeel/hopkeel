@@ -585,8 +585,11 @@ pub(crate) mod server_tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    // Only the helper tests use these, and they run a shell script: unix only.
+    #[cfg(unix)]
     use git2::transport::{Service, SmartSubtransport};
 
+    #[cfg(unix)]
     use super::super::{register, ApprovedSlot, Credential, HttpsCtx, RemoteUrl, TransportCtx};
     use super::*;
 
@@ -771,8 +774,9 @@ pub(crate) mod server_tests {
         assert!(log.contains("protocol=https\nhost=localhost:"), "{log}");
         assert!(log.contains("path=team/v.git\nusername=priya\n\n"), "{log}");
         assert!(log.contains("username=u\npassword=p\n\n"), "{log}");
-        // Never run inside a repository whose config could name a helper.
-        let tmp = std::env::temp_dir();
+        // Never run inside a repository whose config could name a helper. `pwd` prints the
+        // resolved path, and macOS's temp dir sits behind a symlink (/var -> /private/var).
+        let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         assert!(
             log.contains(&format!(
                 "cwd={}",
