@@ -19,7 +19,8 @@
   display: inline-flex;
   color: var(--text-dim);
 }
-.rf .filter {
+/* Filled, not outlined: outranks the Hosts tab's field style. */
+.hosts-tab .rf input.filter:not([type="checkbox"]) {
   border-color: transparent;
   background: var(--hover);
 }
