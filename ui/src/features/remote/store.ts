@@ -6,6 +6,7 @@ import {
   commands,
   GUAC_EVENT,
   type GuacAnswer,
+  type GuacClipboard,
   type GuacConnection,
   type GuacEvent,
   type GuacField,
@@ -130,13 +131,13 @@ export async function removeServer(id: string): Promise<string | null> {
 
 export async function setOptions(
   id: string,
-  o: { staySignedIn?: boolean; shareClipboard?: boolean },
+  o: { staySignedIn?: boolean; clipboard?: GuacClipboard },
 ): Promise<string | null> {
   try {
-    await commands.guacSetServerOptions(id, o.staySignedIn ?? null, o.shareClipboard ?? null);
+    await commands.guacSetServerOptions(id, o.staySignedIn ?? null, o.clipboard ?? null);
     patchServer(id, () => ({
       ...(o.staySignedIn !== undefined ? { stay_signed_in: o.staySignedIn } : {}),
-      ...(o.shareClipboard !== undefined ? { share_clipboard: o.shareClipboard } : {}),
+      ...(o.clipboard !== undefined ? { clipboard: o.clipboard } : {}),
     }));
     return null;
   } catch (e) {

@@ -1,16 +1,22 @@
 import { useEffect, useRef } from "react";
 import { Icon } from "../../app/icons";
 import { useSessions } from "../../state/sessions";
-import { RemoteBar } from "./RemoteBar";
+import { RELEASE_CHORD } from "./capture";
+import { enterFullscreen, exitFullscreen } from "./fullscreen";
+import { SessionToolbar } from "./SessionToolbar";
+import { StatusStrip } from "./StatusStrip";
 import { loadServers, signIn, useRemote } from "./store";
-import { useRemoteTabs } from "./tabState";
-import { useRemoteSession, type RemoteNote } from "./useRemoteSession";
+import { useRemoteTabs, type RemoteNote } from "./tabState";
+import { useCapture } from "./useCapture";
+import { useRemoteSession } from "./useRemoteSession";
 import "./remote.css";
 
 const NOTES: Record<Exclude<RemoteNote, null>, string> = {
-  hint: "Keys go to the remote desktop. Hold Esc to use Hopkeel's shortcuts.",
+  hint: `Keys typed in the desktop go to the remote. Press ${RELEASE_CHORD} to give them back to Hopkeel.`,
   released: "Keys are back with Hopkeel. Click the desktop to type in it.",
 };
+/** The hint while the window holds an OS-level grab: only then do the system's own shortcuts reach the desktop. */
+const GRABBED_HINT = `Keys go to the remote desktop, the Windows key and Alt+Tab included. Press ${RELEASE_CHORD} to use Hopkeel's shortcuts.`;
 
 /** A remote desktop session's tab (M3b G5): the bar, the display scaled to the tab, and its state over it. */
 export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
@@ -21,7 +27,13 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
   const reason = useSessions((s) => s.sessions[sessionId]?.reason ?? null);
   const remote = useSessions((s) => s.sessions[sessionId]?.target.remote);
   const reconnecting = useRemoteTabs((s) => s.reconnecting[sessionId] ?? false);
-  const { engine, note } = useRemoteSession(sessionId, host, title);
+  const osGrab = useRemoteTabs((s) => s.osGrab);
+  const { engine, note, remoteText, setRemoteText, desk, visible, box, dpr } = useRemoteSession(sessionId, host, title);
+  const up = state === "up";
+  const { captured, full, onFocus, onBlur } = useCapture(sessionId, up, visible);
+  // Drawn at other than one desktop pixel per device pixel.
+  const scale = desk.width && box.w ? Math.min(box.w / desk.width, box.h / desk.height) * dpr : 1;
+  const scaled = Math.abs(scale - 1) > 0.01;
   const serverId = remote?.serverId;
   const signInError = useRemote((s) => (serverId ? (s.signInError[serverId] ?? null) : null));
   // Expired, or signed out (a tab restored after a restart): sign in here, then it reopens by itself.
@@ -52,9 +64,37 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
   }, [expired, serverId, sessionId]);
 
   return (
-    <div className="rd" data-state={state} ref={rd}>
-      <RemoteBar sessionId={sessionId} title={title} engine={engine} />
-      <div className="rd-stage" ref={host} />
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- F11 from the tab's own controls; the display itself sends every key to the desktop
+    <div
+      className="rd"
+      data-state={state}
+      data-full={full || undefined}
+      ref={rd}
+      onKeyDown={(e) => {
+        // F11 toggles full screen from anywhere in the tab but the display, which sends it to the desktop.
+        if (e.key !== "F11" || (e.target instanceof Element && e.target.closest(".rd-display"))) return;
+        e.preventDefault();
+        if (full) exitFullscreen(sessionId);
+        else if (up) enterFullscreen(sessionId);
+      }}
+    >
+      {/* An ended session's way back is its card; the toolbar has nothing to act on. */}
+      {state !== "closed" && (
+        <SessionToolbar
+          sessionId={sessionId}
+          title={title}
+          engine={engine}
+          captured={captured}
+          full={full}
+          remoteText={remoteText}
+          setRemoteText={setRemoteText}
+        />
+      )}
+      <div className="rd-stage" ref={host} onFocus={onFocus} onBlur={onBlur} />
+      {/* Always there outside full screen: a strip that came with the first frame would resize the new desktop. */}
+      {!full && (
+        <StatusStrip sessionId={sessionId} up={up} engine={engine} captured={captured} desk={desk} scaled={scaled} />
+      )}
       {state === "connecting" && (
         <div className="rd-over">
           <div className="rd-card" role="status">
@@ -109,7 +149,7 @@ export function RemoteView({ sessionId }: Readonly<{ sessionId: string }>) {
       )}
       {note && state === "up" && (
         <div className="rd-note" role="status">
-          {NOTES[note]}
+          {note === "hint" && osGrab ? GRABBED_HINT : NOTES[note]}
         </div>
       )}
     </div>

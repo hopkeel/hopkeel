@@ -8,42 +8,210 @@
   min-height: 0;
   background: var(--ground);
 }
+/* The session toolbar (board GuacSession) floats over the top of the desktop, centred; the grip moves it. Filled, never
+   outlined (owner style): the board's borders are fills here. */
+.rd-tools {
+  position: absolute;
+  top: 12px;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
 .rd-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 6px 0 12px;
-  flex: none;
-  background: var(--bar);
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bar) 94%, transparent);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  pointer-events: auto;
+}
+.rd-bar .ibtn[aria-pressed="true"],
+.rd-bar .ibtn[data-popup-open] {
+  background: var(--selected-bg);
+  color: var(--text);
+}
+.rd-grip {
+  cursor: grab;
+  touch-action: none;
+}
+.rd-chip {
+  width: auto;
+  padding: 0 6px;
+  font: 500 12px var(--font-mono);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.rd-menu-btn {
+  width: auto;
+  gap: 2px;
+  padding: 0 4px 0 6px;
+}
+.rd-chev {
+  width: 10px;
+  height: 10px;
+}
+.rd-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--line);
+}
+.rd-name {
+  padding: 0 8px 0 6px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rd-dim {
+  color: var(--text-dim);
+  font-weight: 400;
+}
+/* A quiet filled control: no outline. */
+.rd-keys,
+.rd-disconnect {
+  border-color: transparent;
+  background: var(--hover);
+  white-space: nowrap;
+}
+.rd-keys:hover:not(:disabled) {
+  background: var(--selected-bg);
+}
+.rd-disconnect {
+  color: var(--danger);
+}
+.rd-disconnect:hover {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+/* The clipboard panel, under its button. */
+.rd-clip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 340px;
+  box-sizing: border-box;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.rd-clip-head {
+  display: flex;
+  align-items: center;
+}
+.rd-clip-head strong {
+  font-weight: 600;
+}
+.rd-clip-head .rd-dim {
+  margin-left: auto;
   font-size: 12px;
 }
-.rd-where {
-  flex: 1;
-  min-width: 0;
-  color: var(--text-dim);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.rd-clip-note {
+  margin: 0;
+  font-size: 12px;
 }
-.rd-tag {
-  margin-left: 8px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--hover);
+.rd-clip-label {
+  margin-bottom: -4px;
   color: var(--text-dim);
+  font-size: 12px;
 }
-/* A quiet filled control, like the toolbar's icon buttons: no outline. */
-.rd-send {
-  gap: 4px;
-  height: 28px;
-  padding: 0 10px;
+.rd-clip-text {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--ground);
+  color: var(--text);
+  font: 12px var(--font-mono);
+  resize: none;
+}
+.rd-clip-text:focus-visible {
+  outline: 2px solid var(--focus);
+}
+.rd-clip-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.rd-clip-acts .btn {
   border-color: transparent;
   background: var(--hover);
 }
-.rd-send:hover:not(:disabled),
-.rd-send[data-popup-open] {
-  background: var(--selected-bg);
+/* The strip under a connected desktop. */
+.rd-strip {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 28px;
+  flex: none;
+  padding: 0 6px 0 12px;
+  background: var(--bar);
+  color: var(--text-dim);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.rd-strip-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.rd-strip-keys {
+  margin-left: auto;
+}
+.rd-strip .rd-keys {
+  height: 22px;
+  margin-left: -8px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+/* Full screen: only this desktop, over everything (menus and dialogs stay above). The bar waits above the top edge
+   and slides down when the pointer touches it, or while it holds focus or an open menu. */
+.rd[data-full] {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+}
+.rd-tools[data-full] {
+  top: 0;
+}
+.rd-tools[data-full] .rd-bar {
+  position: relative;
+  z-index: 2;
+  border-radius: 0 0 10px 10px;
+  transform: translateY(-110%);
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.rd-tools[data-full] .rd-bar:hover,
+.rd-tools[data-full] .rd-bar:focus-within,
+.rd-tools[data-full] .rd-bar:has([data-popup-open]),
+.rd-tools[data-full] .rd-bar:has(+ .rd-edge:hover) {
+  transform: none;
+}
+.rd-edge {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  height: 4px;
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rd-tools[data-full] .rd-bar {
+    transition: none;
+  }
 }
 .rd-stage {
   position: relative;
@@ -79,7 +247,7 @@
 }
 .rd-over {
   position: absolute;
-  inset: 34px 0 0 0;
+  inset: 0;
   display: grid;
   place-items: center;
   pointer-events: none;
@@ -110,7 +278,7 @@
 }
 .rd-note {
   position: absolute;
-  top: 46px;
+  top: 64px;
   /* Centred without a transform, which would put the text on a fractional pixel. */
   left: 0;
   right: 0;

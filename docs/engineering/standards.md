@@ -347,7 +347,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 - **TB-03** Capabilities are minimal. Today they are the app's own `allow-*` permissions plus
   `core:event:default`, `dialog:allow-open`, `dialog:allow-save` (the ssh_config export's save dialog; the path is validated in Rust) and the custom window frame's `core:window:*` set
   (minimize, toggle-maximize, internal-toggle-maximize for the drag region's double-click, close,
-  start-dragging, is-maximized). Edge resizing is native (tauri-runtime-wry), so
+  start-dragging, is-maximized), plus `set-fullscreen` for a remote desktop tab's Full screen action (M3b G7). Edge resizing is native (tauri-runtime-wry), so
   `start-resize-dragging` is not granted. `src-tauri/tauri.macos.conf.json` replaces the whole
   `app.windows` array (JSON Merge Patch), so it repeats title, width, height, minWidth and
   `dragDropEnabled`: keep it in sync with `tauri.conf.json`. `src-tauri/tauri.windows.conf.json` does the same on
@@ -535,6 +535,11 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Reorder handle | grip (six dots) | icon, `aria-label` "Reorder <name>"; drag, or Alt+↑ / Alt+↓ |
   | More info | i in a circle | icon + tooltip (Base UI Tooltip, opens on hover and focus) |
   | Seal / unseal a value (P94) | padlock: open, filled when sealed | icon, `aria-pressed`, `aria-label` "Seal <name>" / "Unseal <name>" |
+  | Move a floating toolbar (remote desktop session) | grip (six dots) | icon, `aria-label` "Move toolbar"; drag, or ← / → |
+  | Send Ctrl+Alt+Del (remote desktop session) | the keys' glyphs ⌃⌥⌦ | icon, `aria-label` "Send Ctrl+Alt+Del" |
+  | Send keys (remote desktop session) | keyboard + chevron | icon, opens a menu of key combinations (menu items are text) |
+  | Clipboard panel (remote desktop session) | clipboard | icon, `aria-pressed` while its panel is open |
+  | Full screen / exit full screen | four corners pointing out / in | icon, tooltip with F11 |
   | Anything not listed | — | text (rule 4) |
 
   The circular arrow serves Refresh, Retry and Run again: on one surface pick **one** of those

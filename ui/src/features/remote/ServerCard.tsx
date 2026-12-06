@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import type { GuacServer } from "../../bindings";
 import { Confirm } from "../hosts/common";
+import { ClipboardChoice } from "./ClipboardChoice";
 import { cancelSignIn, methodWords, removeServer, setOptions, signIn, signOut, useRemote, waitWords } from "./store";
 
 /** Who is signed in to a server, in words. */
@@ -17,7 +18,7 @@ export function stateWords(s: GuacServer): string {
   }
 }
 
-/** One server on Settings › Remote desktop: its address and sign-in, Sign in or out, its two options, and Remove. */
+/** One server on Settings › Remote desktop: its address and sign-in, Sign in or out, its options, and Remove. */
 export function ServerCard({ server: s }: Readonly<{ server: GuacServer }>) {
   const method = useRemote((st) => st.methods[s.id]);
   const signInError = useRemote((st) => st.signInError[s.id] ?? null);
@@ -81,12 +82,7 @@ export function ServerCard({ server: s }: Readonly<{ server: GuacServer }>) {
           onFlip={(on) => act(() => setOptions(s.id, { staySignedIn: on }))}
         />
       )}
-      <Toggle
-        label="Share the clipboard with remote sessions"
-        note="Text you copy here can be pasted on the remote desktop, and the other way round. Off: nothing is shared."
-        on={s.share_clipboard}
-        onFlip={(on) => act(() => setOptions(s.id, { shareClipboard: on }))}
-      />
+      <ClipboardChoice value={s.clipboard} onPick={(c) => act(() => setOptions(s.id, { clipboard: c }))} />
       <div className="rds-foot">
         <button
           type="button"

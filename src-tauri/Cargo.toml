@@ -44,6 +44,13 @@ tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 # The device-local vault registry (`vaults.toml`, M3-R13); the version hopkeel-core already pins.
 toml = "1.2.1"
 
+# The remote desktop keyboard grab (M3b G7): GDK's seat grab through the safe gtk-rs API, on
+# the window Tauri hands out, and the webview's `web-process-terminated` signal, which lets go
+# of it. The versions tauri and wry themselves pin on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "=0.18.2"
+webkit2gtk = "=2.0.2"
+
 # Probes whether an edit folder's owner process is alive; the version hopkeel-core already pins.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "=0.28.0", default-features = false, features = ["signal"] }
@@ -57,12 +64,6 @@ age = "0.11.5"
 hopkeel-core = { path = "../crates/hopkeel-core", features = ["test-kdf", "mem-engine", "test-ca"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
-
-# The real-window sign-in IT trusts the fixture's certificate for that one host, through the
-# platform webview, in test code only (M3b-R3: product code never relaxes TLS). The version
-# wry already uses.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-webkit2gtk = "=2.0.2"
 
 [lints]
 workspace = true

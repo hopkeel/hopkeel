@@ -1,13 +1,33 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuacServer } from "../../bindings";
 import { useSessions, type RemoteTarget } from "../../state/sessions";
 import type * as RemoteClient from "./remoteClient";
 import type { Remote, RemoteOpts } from "./remoteClient";
+import { enterFullscreen, grabKeyboard } from "./fullscreen";
 
-const cmd = vi.hoisted(() => ({ guacSignIn: vi.fn(), guacConnections: vi.fn(async () => []) }));
+const cmd = vi.hoisted(() => ({
+  guacSignIn: vi.fn(),
+  guacConnections: vi.fn(async () => []),
+  guacGrabKeyboard: vi.fn(async (_on: boolean) => true),
+}));
 vi.mock("../../bindings", () => ({ commands: cmd, GUAC_EVENT: "guac" }));
+const setFullscreen = vi.hoisted(() => vi.fn(async (_on: boolean) => {}));
+// The window: whether the OS has it full screen, and its resize listener (G7 review M6).
+const win = vi.hoisted(() => ({ full: false, resized: null as null | (() => void) }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    setFullscreen,
+    isFullscreen: async () => win.full,
+    onResized: async (cb: () => void) => {
+      win.resized = cb;
+      return () => void (win.resized = null);
+    },
+  }),
+}));
+// One test drives the real engine (G7 review I1), its tunnel recorded here.
+const realEngine = vi.hoisted(() => ({ on: false, sent: [] as string[] }));
 
 // The engine is stubbed at its module boundary (T-03): each connect makes one fake, kept here to drive.
 type Fake = Remote & { opts: RemoteOpts; calls: string[] };
@@ -17,9 +37,21 @@ vi.mock("./remoteClient", async (orig) => {
   return {
     ...real,
     createRemote: (opts: RemoteOpts): Remote => {
+      if (realEngine.on) {
+        const ipc: RemoteOpts["ipc"] = {
+          open: async () => "s1",
+          send: async (_id, data) => void realEngine.sent.push(data),
+          ack: async () => {},
+          close: async () => {},
+        };
+        const f: Fake = Object.assign(real.createRemote({ ...opts, ipc }), { opts, calls: [] as string[] });
+        engines.push(f);
+        return f;
+      }
       const calls: string[] = [];
       const stage = document.createElement("div");
       stage.tabIndex = 0;
+      stage.className = "rd-display";
       const f: Fake = {
         opts,
         calls,
@@ -74,7 +106,7 @@ const SERVER: GuacServer = {
   url: "https://desktops.example/",
   stay_signed_in: false,
   can_stay_signed_in: true,
-  share_clipboard: false,
+  clipboard: "Off",
   state: { kind: "SignedIn", username: "ben" },
 };
 const RDP: RemoteTarget = {
@@ -101,7 +133,17 @@ beforeEach(() => {
   engines.length = 0;
   useSessions.setState({ sessions: {} });
   useRemote.setState({ servers: [SERVER], loaded: true, error: null, conns: {}, methods: {}, signInError: {} });
-  useRemoteTabs.setState({ capture: {}, muted: {}, reconnecting: {}, retriedAt: {} });
+  useRemoteTabs.setState({
+    capture: {},
+    muted: {},
+    reconnecting: {},
+    retriedAt: {},
+    notes: {},
+    fullscreen: null,
+    osGrab: false,
+  });
+  win.full = false;
+  win.resized = null;
   localStorage.clear();
   vi.clearAllMocks();
 });
@@ -245,7 +287,10 @@ describe("a remote desktop tab", () => {
     const stage = last().stage;
     expect(stage.dataset.keys).toBe("captured");
     act(() => stage.focus());
-    expect(screen.getByText("Keys go to the remote desktop. Hold Esc to use Hopkeel's shortcuts.")).toBeInTheDocument();
+    await act(async () => {}); // the grab's answer
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Keys go to the remote desktop, the Windows key and Alt+Tab included. Press Esc Esc to use Hopkeel's shortcuts.",
+    );
     await userEvent.click(screen.getByRole("button", { name: "More actions for Office RDP" }));
     const menu = await screen.findByRole("menu");
     await userEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "Capture keyboard" }));
@@ -253,14 +298,89 @@ describe("a remote desktop tab", () => {
     expect(localStorage.getItem("hopkeel.remote.captureHint")).toBe("1");
   });
 
-  it("holding Escape gives the keys back to the app", () => {
+  it("Esc Esc gives the keys back to the app, and focus to the keyboard control", () => {
     openTab();
     act(() => last().opts.onState("up"));
     act(() => last().stage.focus());
+    expect(screen.getByText("Keyboard: captured · Esc Esc releases")).toBeInTheDocument();
     act(() => last().opts.onRelease());
     expect(last().calls).toContain("release");
-    expect(document.activeElement).not.toBe(last().stage);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Capture keyboard" }));
+    expect(screen.getByText("Keyboard: with Hopkeel")).toBeInTheDocument();
     expect(screen.getByText("Keys are back with Hopkeel. Click the desktop to type in it.")).toBeInTheDocument();
+  });
+
+  it("the strip's keyboard control releases and captures again", async () => {
+    openTab();
+    act(() => last().opts.onState("up"));
+    act(() => last().stage.focus());
+    await userEvent.click(screen.getByRole("button", { name: "Release keyboard" }));
+    expect(last().calls).toContain("release");
+    expect(document.activeElement).not.toBe(last().stage);
+    await userEvent.click(screen.getByRole("button", { name: "Capture keyboard" }));
+    expect(document.activeElement).toBe(last().stage);
+  });
+
+  // G7: the OS-level grab follows the display's focus, and lets go on every way out.
+  it("grabs the keyboard only while the display has focus and captures it", async () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    act(() => last().stage.focus());
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(true);
+    act(() => last().stage.blur());
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(false);
+    // Capture off: focus takes nothing.
+    act(() => useRemoteTabs.setState({ capture: { [id]: false } }));
+    cmd.guacGrabKeyboard.mockClear();
+    act(() => last().stage.focus());
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).not.toHaveBeenCalled();
+    // Captured again, then the pointer leaves the window (on X11 that is how a grab learns the window was left).
+    act(() => useRemoteTabs.setState({ capture: { [id]: true } }));
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(true);
+    act(() => void document.documentElement.dispatchEvent(new MouseEvent("mouseleave")));
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(false);
+    act(() => void document.documentElement.dispatchEvent(new MouseEvent("mouseenter")));
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(true);
+    // The tab leaves the screen.
+    resizeTo(0, 0);
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(false);
+  });
+
+  it("lets go of the grab when the tab closes", async () => {
+    openTab();
+    act(() => last().opts.onState("up"));
+    act(() => last().stage.focus());
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(true);
+    cleanup();
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(false);
+  });
+
+  it("the toolbar sends Ctrl+Alt+Del and disconnects", async () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    const bar = screen.getByRole("toolbar", { name: "Office RDP session" });
+    await userEvent.click(within(bar).getByRole("button", { name: "Send Ctrl+Alt+Del" }));
+    expect(last().calls).toContain(`keys ${[0xffe3, 0xffe9, 0xffff].join("+")}`);
+    await userEvent.click(within(bar).getByRole("button", { name: "Disconnect" }));
+    expect(last().calls).toContain("disconnect");
+    expect(session(id)?.state).toBe("closed");
+  });
+
+  it("shows where it is connected and the desktop's size", () => {
+    openTab();
+    act(() => last().opts.onState("up"));
+    expect(screen.getByText("Connected via desktops.example")).toBeInTheDocument();
+    act(() => last().opts.onDisplaySize?.(1920, 1080));
+    expect(screen.getByText("1920 × 1080, scaled to fit")).toBeInTheDocument();
   });
 
   // I3: the clipboard follows the switch as it is now, as the core's filter does.
@@ -269,17 +389,22 @@ describe("a remote desktop tab", () => {
     Object.defineProperty(navigator, "clipboard", { value: { readText }, configurable: true });
     openTab();
     act(() => last().opts.onState("up"));
-    expect(last().opts.clipboard()).toBe(false);
+    expect(last().opts.clipboard()).toBe("Off");
     last().stage.dispatchEvent(new Event("pointerdown"));
     expect(readText).not.toHaveBeenCalled();
-    act(() => useRemote.setState({ servers: [{ ...SERVER, share_clipboard: true }] }));
-    expect(last().opts.clipboard()).toBe(true);
+    act(() => useRemote.setState({ servers: [{ ...SERVER, clipboard: "Both" }] }));
+    expect(last().opts.clipboard()).toBe("Both");
     last().stage.dispatchEvent(new Event("pointerdown"));
     await act(async () => {});
     expect(readText).toHaveBeenCalledTimes(1);
     expect(last().calls).toContain("clip copied here");
-    act(() => useRemote.setState({ servers: [{ ...SERVER, share_clipboard: false }] }));
+    act(() => useRemote.setState({ servers: [{ ...SERVER, clipboard: "Off" }] }));
     last().stage.dispatchEvent(new Event("pointerdown"));
+    expect(readText).toHaveBeenCalledTimes(1);
+    // G7: remote to this computer only never reads this device's clipboard.
+    act(() => useRemote.setState({ servers: [{ ...SERVER, clipboard: "ToThisComputer" }] }));
+    last().stage.dispatchEvent(new Event("pointerdown"));
+    await act(async () => {});
     expect(readText).toHaveBeenCalledTimes(1);
   });
 
@@ -430,5 +555,304 @@ describe("a remote desktop tab", () => {
     act(() => last().opts.onState("up"));
     expect(document.activeElement).toBe(input);
     input.remove();
+  });
+});
+
+describe("full screen", () => {
+  it("shows only the desktop, captures the keyboard, and exits from its bar", async () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    act(() => useRemoteTabs.setState({ capture: { [id]: false } }));
+    await userEvent.click(screen.getByRole("button", { name: "Full screen" }));
+    expect(setFullscreen).toHaveBeenLastCalledWith(true);
+    expect(useRemoteTabs.getState().fullscreen).toBe(id);
+    expect(useRemoteTabs.getState().capture[id]).toBe(true);
+    expect(document.querySelector(".rd")).toHaveAttribute("data-full");
+    // The bar names the session and offers the keyboard control; the strip is gone.
+    const bar = screen.getByRole("toolbar", { name: "Office RDP session" });
+    expect(within(bar).getByText("Office RDP")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: /keyboard/ })).toBeInTheDocument();
+    expect(screen.queryByText(/^Connected via/)).toBeNull();
+    // Never a reconnect.
+    expect(engines).toHaveLength(1);
+    await userEvent.click(within(bar).getByRole("button", { name: "Exit full screen" }));
+    expect(setFullscreen).toHaveBeenLastCalledWith(false);
+    expect(useRemoteTabs.getState().fullscreen).toBeNull();
+  });
+
+  it("F11 from the tab's controls toggles it; from the display it goes to the desktop", async () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    const grip = screen.getByRole("button", { name: "Move toolbar" });
+    grip.focus();
+    await userEvent.keyboard("{F11}");
+    expect(useRemoteTabs.getState().fullscreen).toBe(id);
+    act(() => last().stage.focus());
+    await userEvent.keyboard("{F11}");
+    expect(useRemoteTabs.getState().fullscreen).toBe(id);
+  });
+
+  it("ends when the session ends, the tab is hidden, or the tab goes", () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    act(() => useRemoteTabs.setState({ fullscreen: id }));
+    act(() => last().opts.onEnd({ kind: "Ended", message: "Logged off." }));
+    expect(useRemoteTabs.getState().fullscreen).toBeNull();
+    expect(setFullscreen).toHaveBeenLastCalledWith(false);
+
+    act(() => useSessions.getState().reconnect(id));
+    act(() => last().opts.onState("up"));
+    act(() => useRemoteTabs.setState({ fullscreen: id }));
+    resizeTo(0, 0);
+    expect(useRemoteTabs.getState().fullscreen).toBeNull();
+
+    resizeTo(1000, 600);
+    act(() => useRemoteTabs.setState({ fullscreen: id }));
+    cleanup();
+    expect(useRemoteTabs.getState().fullscreen).toBeNull();
+  });
+});
+
+describe("the clipboard panel", () => {
+  const open = async () => {
+    act(() => last().opts.onState("up"));
+    await userEvent.click(screen.getByRole("button", { name: "Clipboard" }));
+    return screen.findByRole("dialog", { name: "Clipboard" });
+  };
+
+  it("both ways: shows what the desktop copied, copies it here, and sends text", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    useRemote.setState({ servers: [{ ...SERVER, clipboard: "Both" }] });
+    openTab();
+    act(() => last().opts.onClipboardText?.("build/release.zip"));
+    const panel = await open();
+    expect(within(panel).getByText("synced both ways")).toBeInTheDocument();
+    const box = within(panel).getByLabelText("Remote clipboard");
+    expect(box).toHaveValue("build/release.zip");
+    await userEvent.click(within(panel).getByRole("button", { name: "Copy to this computer" }));
+    expect(writeText).toHaveBeenCalledWith("build/release.zip");
+    await userEvent.clear(box);
+    await userEvent.type(box, "hello");
+    await userEvent.click(within(panel).getByRole("button", { name: "Send text" }));
+    expect(last().calls).toContain("clip hello");
+  });
+
+  it.each([
+    ["ToThisComputer", "from the remote to this computer", true, false],
+    ["ToRemote", "from this computer to the remote", false, true],
+    ["Off", "not shared", false, false],
+  ] as const)("%s: says so and offers only that way", async (mode, words, here, there) => {
+    useRemote.setState({ servers: [{ ...SERVER, clipboard: mode }] });
+    openTab();
+    act(() => last().opts.onClipboardText?.("text"));
+    const panel = await open();
+    expect(within(panel).getByText(words)).toBeInTheDocument();
+    const copy = within(panel).getByRole("button", { name: "Copy to this computer" });
+    const send = within(panel).getByRole("button", { name: "Send text" });
+    expect(copy).toHaveProperty("disabled", !here);
+    expect(send).toHaveProperty("disabled", !there);
+  });
+});
+
+// G7 review fix round.
+describe("the keyboard, end to end", () => {
+  const esc = (type: "keydown" | "keyup", target: Element) =>
+    target.dispatchEvent(
+      new KeyboardEvent(type, { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }),
+    );
+  const pause = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+
+  it("after Esc Esc, focus back on the desktop and one Esc: it reaches the remote down and up once", async () => {
+    realEngine.on = true;
+    realEngine.sent.length = 0;
+    // jsdom has no 2D canvas: a context that does nothing, for the real display.
+    const ctx = () =>
+      new Proxy(
+        {},
+        {
+          get: (_, k) =>
+            k === "getImageData" || k === "createImageData"
+              ? () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 })
+              : k === "canvas"
+                ? document.createElement("canvas")
+                : () => {},
+          set: () => true,
+        },
+      );
+    const canvas = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockImplementation(ctx as unknown as HTMLCanvasElement["getContext"]); // why: a stand-in context for jsdom
+    try {
+      openTab();
+      await pause(20);
+      act(() => last().opts.onState("up"));
+      const stage = last().stage;
+      act(() => stage.focus());
+      act(() => void esc("keydown", stage));
+      act(() => void esc("keyup", stage));
+      act(() => void esc("keydown", stage));
+      // The release gave focus to the keyboard control, so the chord's keyup lands there.
+      const toggle = screen.getByRole("button", { name: "Capture keyboard" });
+      expect(document.activeElement).toBe(toggle);
+      act(() => void esc("keyup", toggle));
+      await pause(20);
+      realEngine.sent.length = 0;
+      act(() => stage.focus());
+      act(() => void esc("keydown", stage));
+      await pause(20);
+      act(() => void esc("keyup", stage));
+      // Past the point the keyboard would start repeating a key held down (500 ms).
+      await pause(700);
+      const n = (state: 0 | 1) =>
+        (realEngine.sent.join("").match(new RegExp(`3\\.key,5\\.65307,1\\.${state};`, "g")) ?? []).length;
+      expect([n(1), n(0)]).toEqual([1, 1]);
+    } finally {
+      realEngine.on = false;
+      cleanup();
+      canvas.mockRestore();
+    }
+  });
+
+  it("the hint promises the system's shortcuts only when the window holds the grab", async () => {
+    cmd.guacGrabKeyboard.mockResolvedValue(false);
+    openTab();
+    act(() => last().opts.onState("up"));
+    act(() => last().stage.focus());
+    await act(async () => {});
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Keys typed in the desktop go to the remote. Press Esc Esc to give them back to Hopkeel.",
+    );
+    cmd.guacGrabKeyboard.mockResolvedValue(true);
+    act(() => last().stage.blur());
+    act(() => last().stage.focus());
+    await act(async () => {});
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Keys go to the remote desktop, the Windows key and Alt+Tab included. Press Esc Esc to use Hopkeel's shortcuts.",
+    );
+  });
+
+  it("renews a wanted grab every 2 s, and stops when it is let go", async () => {
+    vi.useFakeTimers();
+    try {
+      openTab();
+      act(() => last().opts.onState("up"));
+      act(() => last().stage.focus());
+      await act(async () => {});
+      cmd.guacGrabKeyboard.mockClear();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(4100)));
+      expect(cmd.guacGrabKeyboard.mock.calls).toEqual([[true], [true]]);
+      act(() => last().stage.blur());
+      await act(async () => {});
+      cmd.guacGrabKeyboard.mockClear();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(6000)));
+      expect(cmd.guacGrabKeyboard).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("full screen, more", () => {
+  it("in split view only the pane put in full screen covers the window", async () => {
+    const a = openTab();
+    act(() => last().opts.onState("up"));
+    openTab();
+    act(() => last().opts.onState("up"));
+    const views = [...document.querySelectorAll(".rd")];
+    expect(views).toHaveLength(2);
+    act(() => enterFullscreen(a));
+    expect(views.map((v) => v.hasAttribute("data-full"))).toEqual([true, false]);
+    expect(engines).toHaveLength(2);
+  });
+
+  it("Esc Esc in full screen gives focus to the bar's keyboard control, which shows the bar", () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    act(() => enterFullscreen(id));
+    act(() => last().stage.focus());
+    act(() => last().opts.onRelease());
+    const bar = screen.getByRole("toolbar", { name: "Office RDP session" });
+    expect(document.activeElement).toBe(within(bar).getByRole("button", { name: "Capture keyboard" }));
+    expect(bar.matches(":focus-within")).toBe(true);
+    expect(useRemoteTabs.getState().fullscreen).toBe(id);
+  });
+
+  // A let-go with nothing held once left the call queue stuck, and every later grab was dropped.
+  it("a let-go with nothing to let go of never blocks the next grab", async () => {
+    act(() => grabKeyboard(false));
+    act(() => grabKeyboard(false));
+    await act(async () => {});
+    act(() => grabKeyboard(true));
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(true);
+    act(() => grabKeyboard(false));
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(false);
+  });
+
+  // G7 review R3-3: a wish that lands while the queue winds down, at every point of that gap, is still sent.
+  it("a wish made while the call queue winds down is still sent", async () => {
+    const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    for (let n = 0; n < 8; n++) {
+      cmd.guacGrabKeyboard.mockImplementationOnce(async () => {
+        let p = Promise.resolve();
+        for (let i = 0; i < n; i++) p = p.then(() => {});
+        void p.then(() => grabKeyboard(false));
+        return true;
+      });
+      act(() => grabKeyboard(true));
+      await settle();
+      expect(cmd.guacGrabKeyboard, `the let-go after ${n} microtasks`).toHaveBeenLastCalledWith(false);
+    }
+  });
+
+  // G7 review R2-1: the full-screen resize arrived before the listener; the exit is still noticed.
+  it("notices the window leaving full screen when it was full screen before the listener attached", async () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    win.full = true;
+    act(() => enterFullscreen(id));
+    await act(async () => {});
+    await act(async () => {});
+    win.full = false;
+    await act(async () => win.resized?.());
+    expect(useRemoteTabs.getState().fullscreen).toBeNull();
+  });
+
+  // G7 review R2-2: each renewal's answer sets the hint, so a grab the system dropped stops the promise, and one taken
+  // again brings it back.
+  it("the hint follows each renewal's answer", async () => {
+    vi.useFakeTimers();
+    try {
+      openTab();
+      act(() => last().opts.onState("up"));
+      act(() => last().stage.focus());
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+      expect(screen.getByRole("status")).toHaveTextContent("the Windows key and Alt+Tab included");
+      cmd.guacGrabKeyboard.mockResolvedValue(false);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2100)));
+      expect(screen.getByRole("status")).toHaveTextContent("Keys typed in the desktop go to the remote.");
+      cmd.guacGrabKeyboard.mockResolvedValue(true);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
+      expect(screen.getByRole("status")).toHaveTextContent("the Windows key and Alt+Tab included");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the window leaving OS full screen by itself ends ours", async () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    act(() => enterFullscreen(id));
+    await act(async () => {});
+    // The resize on the way in, before the window is full screen, doesn't count.
+    await act(async () => win.resized?.());
+    expect(useRemoteTabs.getState().fullscreen).toBe(id);
+    win.full = true;
+    await act(async () => win.resized?.());
+    win.full = false;
+    await act(async () => win.resized?.());
+    expect(useRemoteTabs.getState().fullscreen).toBeNull();
   });
 });

@@ -23,6 +23,7 @@ use tokio_tungstenite::WebSocketStream;
 use zeroize::Zeroizing;
 
 use super::protocol::{self, Instruction, Parser};
+use super::servers::Clipboard;
 use super::{Server, Session};
 use crate::{CoreError, Result};
 
@@ -67,13 +68,13 @@ const CLIENT_OPCODES: &[&str] = &[
 const CLIPBOARD_STREAMS: usize = 64;
 
 /// Controls a running tunnel from outside: closes it (even while it waits for a slow app) and
-/// says whether clipboard text may pass (M3b-R7: off unless the server's toggle is on).
+/// says which way clipboard text may pass (M3b-R7: neither, unless the server's setting says so).
 #[derive(Clone)]
 pub struct Control(Arc<ControlInner>);
 
 struct ControlInner {
     closed: tokio::sync::watch::Sender<bool>,
-    share_clipboard: std::sync::atomic::AtomicBool,
+    clipboard: std::sync::atomic::AtomicU8,
     #[cfg(feature = "test-perf")]
     stamps: Option<mpsc::UnboundedSender<perf::Stamp>>,
 }
@@ -82,18 +83,18 @@ impl std::fmt::Debug for Control {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Control")
             .field("closed", &self.is_closed())
-            .field("share_clipboard", &self.shares_clipboard())
+            .field("clipboard", &self.clipboard())
             .finish()
     }
 }
 
 impl Control {
-    /// Open, sharing the clipboard or not.
+    /// Open, passing clipboard text the ways `clipboard` allows.
     #[must_use]
-    pub fn new(share_clipboard: bool) -> Self {
+    pub fn new(clipboard: Clipboard) -> Self {
         Control(Arc::new(ControlInner {
             closed: tokio::sync::watch::channel(false).0,
-            share_clipboard: share_clipboard.into(),
+            clipboard: clip_code(clipboard).into(),
             #[cfg(feature = "test-perf")]
             stamps: None,
         }))
@@ -106,7 +107,7 @@ impl Control {
     pub fn timed(stamps: mpsc::UnboundedSender<perf::Stamp>) -> Self {
         Control(Arc::new(ControlInner {
             closed: tokio::sync::watch::channel(false).0,
-            share_clipboard: false.into(),
+            clipboard: clip_code(Clipboard::Off).into(),
             stamps: Some(stamps),
         }))
     }
@@ -129,19 +130,32 @@ impl Control {
         let _ = rx.wait_for(|c| *c).await;
     }
 
-    /// Turns clipboard sharing on or off, for what follows.
-    pub fn set_share_clipboard(&self, on: bool) {
+    /// Changes which way clipboard text may pass, for streams opened after this.
+    pub fn set_clipboard(&self, clipboard: Clipboard) {
         self.0
-            .share_clipboard
-            .store(on, std::sync::atomic::Ordering::SeqCst);
+            .clipboard
+            .store(clip_code(clipboard), std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Whether clipboard text may pass now.
+    /// Which way clipboard text may pass now.
     #[must_use]
-    pub fn shares_clipboard(&self) -> bool {
-        self.0
-            .share_clipboard
-            .load(std::sync::atomic::Ordering::SeqCst)
+    pub fn clipboard(&self) -> Clipboard {
+        match self.0.clipboard.load(std::sync::atomic::Ordering::SeqCst) {
+            1 => Clipboard::ToThisComputer,
+            2 => Clipboard::ToRemote,
+            3 => Clipboard::Both,
+            _ => Clipboard::Off,
+        }
+    }
+}
+
+/// [`Clipboard`] as stored in [`Control`]'s atomic.
+fn clip_code(c: Clipboard) -> u8 {
+    match c {
+        Clipboard::Off => 0,
+        Clipboard::ToThisComputer => 1,
+        Clipboard::ToRemote => 2,
+        Clipboard::Both => 3,
     }
 }
 
@@ -421,7 +435,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Tunnel<S> {
     /// Relays until the tunnel ends: instructions from the server go to `to_app` in batches,
     /// text from `from_app` goes to the server (check it with [`check_from_app`] first).
     /// Closing `from_app`, or `control`, closes the tunnel, even while it waits for a slow app.
-    /// Clipboard streams pass, both ways, only while `control` shares the clipboard. Returns
+    /// A clipboard stream passes only in a direction `control` allows when it opens. Returns
     /// how it ended.
     pub async fn run(
         self,
@@ -516,7 +530,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
                         ));
                     };
                     for i in instructions {
-                        let share = self.control.shares_clipboard();
+                        let share = self.control.clipboard().to_this_computer();
                         let had = batch.len();
                         let step = match self.clip.passes(Side::Server, &i, share) {
                             Ok(true) => relay_one(i, &mut batch),
@@ -579,7 +593,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Relay<S> {
         let Ok(all) = protocol::parse_all(&text) else {
             return Ok(());
         };
-        let share = self.control.shares_clipboard();
+        let share = self.control.clipboard().to_remote();
         let mut kept = String::with_capacity(text.len());
         for i in &all {
             match self.clip.passes(Side::App, i, share) {
@@ -784,8 +798,10 @@ enum Side {
 
 /// Holds clipboard streams back while sharing is off (M3b-R7, review M2): a `clipboard`
 /// instruction opens a stream that its `blob`s and `end` follow. Each side numbers its own
-/// streams. Only text is ever shared. A stream passes or drops whole, by the toggle when it
-/// opened (final review M1, N1): a toggle mid-stream never leaves a blob without its stream.
+/// streams. Only text is ever shared. A stream passes only if its direction was allowed when it
+/// opened (final review M1, N1): a toggle mid-stream never leaves a blob without its stream. A
+/// change that forbids its direction closes it (G7 review M2): the rest of it, `end` included,
+/// is dropped, so the receiver never applies text that was meant to stop.
 #[derive(Default)]
 struct ClipFilter {
     /// Open clipboard streams by number: whether they pass (text, and sharing on when opened).
@@ -794,7 +810,8 @@ struct ClipFilter {
 }
 
 impl ClipFilter {
-    /// Whether `i` from `side` passes, with sharing `share` now (which only a new stream reads).
+    /// Whether `i` from `side` passes, with `share` saying whether that side's direction is
+    /// allowed now: a new stream opens by it, and an open one closes once it is false.
     ///
     /// Errors: an ending, when a side opens more clipboard streams than any client would.
     fn passes(
@@ -823,8 +840,12 @@ impl ClipFilter {
                 let stream = i.arg(0).unwrap_or_default();
                 match streams.get(stream).copied() {
                     Some(pass) => {
+                        let pass = pass && share;
                         if op == "end" {
                             streams.remove(stream);
+                        } else if !pass {
+                            // Closed for good: allowed again later, it stays dropped.
+                            streams.insert(stream.to_string(), false);
                         }
                         Ok(pass)
                     }
@@ -939,7 +960,7 @@ mod tests {
         mpsc::Receiver<String>,
         tokio::task::JoinHandle<TunnelEnd>,
     ) {
-        let (in_tx, out_rx, task, _) = start_with(t, Control::new(false));
+        let (in_tx, out_rx, task, _) = start_with(t, Control::new(Clipboard::Off));
         (in_tx, out_rx, task)
     }
 
@@ -1004,7 +1025,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_held_back_tunnel_closes_on_its_control() {
         let (t, server) = pair(64 * 1024).await;
-        let (_input, _out, task, control) = start_with(t, Control::new(false));
+        let (_input, _out, task, control) = start_with(t, Control::new(Clipboard::Off));
         let _writer = flood(server).await;
         assert!(!task.is_finished());
         control.close();
@@ -1015,7 +1036,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_closed_control_ends_an_idle_tunnel_with_a_disconnect() {
         let (t, mut server) = pair(1 << 20).await;
-        let (_input, _out, task, control) = start_with(t, Control::new(false));
+        let (_input, _out, task, control) = start_with(t, Control::new(Clipboard::Off));
         control.close();
         assert_eq!(non_ping(&mut server).await, "10.disconnect;");
         assert_eq!(task.await.unwrap(), TunnelEnd::Closed);
@@ -1025,7 +1046,7 @@ mod tests {
     async fn clipboard_text_stays_put_both_ways_until_sharing_is_on() {
         // Review M2: the core enforces the per-server toggle, off by default.
         let (t, mut server) = pair(1 << 20).await;
-        let (input, mut out, _task, control) = start_with(t, Control::new(false));
+        let (input, mut out, _task, control) = start_with(t, Control::new(Clipboard::Off));
         let img = "3.img,1.0,2.14,1.0,9.image/png,1.0,1.0;4.blob,1.0,4.QUFB;3.end,1.0;";
         server
             .send(Message::text(format!(
@@ -1045,7 +1066,7 @@ mod tests {
         assert_eq!(non_ping(&mut server).await, "3.key,2.65,1.1;");
 
         // On: text passes both ways; other clipboard types never do.
-        control.set_share_clipboard(true);
+        control.set_clipboard(Clipboard::Both);
         let clip = "9.clipboard,1.2,10.text/plain;4.blob,1.2,4.QUFB;3.end,1.2;";
         let image = "9.clipboard,1.3,9.image/png;4.blob,1.3,4.QUFB;3.end,1.3;";
         server
@@ -1057,21 +1078,99 @@ mod tests {
         assert_eq!(non_ping(&mut server).await, clip);
     }
 
-    /// Final review M1 (N1): a stream passes or drops as a whole, decided when it opens; a
-    /// toggle mid-stream applies to the next stream, so no blob is left without its stream and
-    /// no stream without its end.
+    /// G7: each mode lets text through only its own way, whatever the app or the server sends.
+    #[tokio::test]
+    async fn each_clipboard_mode_passes_text_only_its_own_way() {
+        let clip = "9.clipboard,1.4,10.text/plain;4.blob,1.4,4.QUFB;3.end,1.4;";
+        for mode in [
+            Clipboard::Off,
+            Clipboard::ToThisComputer,
+            Clipboard::ToRemote,
+            Clipboard::Both,
+        ] {
+            let (t, mut server) = pair(1 << 20).await;
+            let (input, mut out, _task, _control) = start_with(t, Control::new(mode));
+            // Remote to this computer.
+            server
+                .send(Message::text(format!("{clip}4.sync,1.1;")))
+                .await
+                .unwrap();
+            let here = if mode.to_this_computer() { clip } else { "" };
+            assert_eq!(
+                out.recv().await.unwrap(),
+                format!("{here}4.sync,1.1;"),
+                "{mode:?}"
+            );
+            // This computer to the remote.
+            input.send(format!("{clip}3.key,2.65,1.1;")).await.unwrap();
+            let there = if mode.to_remote() { clip } else { "" };
+            assert_eq!(
+                non_ping(&mut server).await,
+                format!("{there}3.key,2.65,1.1;"),
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// G7: a mode changed on an open tunnel applies to its next streams, each way on its own.
+    #[tokio::test]
+    async fn a_changed_mode_reaches_an_open_tunnel() {
+        let clip = "9.clipboard,1.4,10.text/plain;4.blob,1.4,4.QUFB;3.end,1.4;";
+        let (t, mut server) = pair(1 << 20).await;
+        let (input, mut out, _task, control) = start_with(t, Control::new(Clipboard::Both));
+        control.set_clipboard(Clipboard::ToRemote);
+        assert_eq!(control.clipboard(), Clipboard::ToRemote);
+        server
+            .send(Message::text(format!("{clip}4.sync,1.1;")))
+            .await
+            .unwrap();
+        assert_eq!(out.recv().await.unwrap(), "4.sync,1.1;");
+        input.send(format!("{clip}3.key,2.65,1.1;")).await.unwrap();
+        assert_eq!(
+            non_ping(&mut server).await,
+            format!("{clip}3.key,2.65,1.1;")
+        );
+    }
+
+    /// G7 review M2: text the app started sending under Both never finishes once the mode stops
+    /// letting it reach the remote; guacd applies clipboard text on `end`, which never arrives.
+    #[tokio::test]
+    async fn a_mode_change_closes_a_clipboard_stream_already_open() {
+        let (t, mut server) = pair(1 << 20).await;
+        let (input, _out, _task, control) = start_with(t, Control::new(Clipboard::Both));
+        input
+            .send("9.clipboard,1.7,10.text/plain;3.key,2.65,1.1;".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            non_ping(&mut server).await,
+            "9.clipboard,1.7,10.text/plain;3.key,2.65,1.1;"
+        );
+        control.set_clipboard(Clipboard::ToThisComputer);
+        input
+            .send("4.blob,1.7,4.QUFB;3.end,1.7;3.key,2.65,1.0;".into())
+            .await
+            .unwrap();
+        assert_eq!(non_ping(&mut server).await, "3.key,2.65,1.0;");
+    }
+
+    /// Final review M1 (N1): a stream opened while its direction is forbidden drops whole, so no
+    /// blob is left without its stream. G7 review M2: one opened while allowed closes when its
+    /// direction is forbidden: the rest, `end` included, drops, and stays dropped.
     #[test]
-    fn a_clipboard_stream_passes_or_drops_whole_by_the_toggle_at_its_start() {
+    fn a_clipboard_stream_opens_by_the_mode_and_closes_when_its_way_is_forbidden() {
         let p = |s: &str| protocol::parse_all(s).unwrap().remove(0);
         let mut f = ClipFilter::default();
         for side in [Side::Server, Side::App] {
-            // Opened while on: the rest passes after the toggle goes off.
+            // Opened while on, then forbidden: the rest never passes, even once allowed again.
             assert_eq!(
                 f.passes(side, &p("9.clipboard,1.1,10.text/plain;"), true),
                 Ok(true)
             );
-            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), false), Ok(true));
-            assert_eq!(f.passes(side, &p("3.end,1.1;"), false), Ok(true));
+            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), true), Ok(true));
+            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), false), Ok(false));
+            assert_eq!(f.passes(side, &p("4.blob,1.1,4.QUFB;"), true), Ok(false));
+            assert_eq!(f.passes(side, &p("3.end,1.1;"), true), Ok(false));
             // Opened while off: the rest stays put after the toggle goes on.
             assert_eq!(
                 f.passes(side, &p("9.clipboard,1.2,10.text/plain;"), false),
@@ -1093,7 +1192,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_close_ends_a_tunnel_stuck_sending_to_a_server_that_reads_nothing() {
         let (t, _server) = pair(1024).await;
-        let (input, _out, task, control) = start_with(t, Control::new(false));
+        let (input, _out, task, control) = start_with(t, Control::new(Clipboard::Off));
         input
             .send("3.key,5.65307,1.1;".repeat(8 * 1024))
             .await
