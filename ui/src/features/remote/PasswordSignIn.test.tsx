@@ -22,7 +22,7 @@ beforeEach(() => {
         url: "https://desktops.example/",
         stay_signed_in: false,
         can_stay_signed_in: true,
-        share_clipboard: false,
+        clipboard: "Off",
         state: { kind: "SignedOut" },
       },
     ],

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GuacTunnelEvent } from "../../bindings";
+import type { GuacClipboard, GuacTunnelEvent } from "../../bindings";
+import { DOUBLE_ESC_MS } from "./capture";
 import { createRemote, KEYS, type Remote, type RemoteOpts } from "./remoteClient";
 import type { TunnelIpc } from "./tunnel";
 
@@ -41,11 +42,12 @@ function harness(over: Partial<RemoteOpts> = {}) {
   const opts: RemoteOpts = {
     ipc,
     size: () => ({ width: 800, height: 600, dpi: 96 }),
-    clipboard: () => false,
+    clipboard: () => "Off",
     visible: () => true,
     onState: (s) => states.push(s),
     onEnd: (e) => ends.push(e),
     onRelease: released,
+    captures: () => true,
     ...over,
   };
   const r = createRemote(opts);
@@ -158,16 +160,24 @@ describe("a remote desktop client", () => {
     expect(keys).toEqual(["3.key,5.65474,1.1;"]);
   });
 
-  it("releases the keyboard when Escape is held for a second, and not on a tap", () => {
+  it("releases the keyboard on Esc pressed twice, and not on one Esc or two far apart", () => {
     vi.useFakeTimers();
     const h = harness();
     remote = h.r;
-    keydown(h.r.stage, "Escape", "Escape");
-    h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
-    vi.advanceTimersByTime(1500);
+    const tap = () => {
+      keydown(h.r.stage, "Escape", "Escape");
+      h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
+    };
+    tap();
+    vi.advanceTimersByTime(DOUBLE_ESC_MS + 100);
+    tap();
     expect(h.released).not.toHaveBeenCalled();
-    keydown(h.r.stage, "Escape", "Escape");
-    vi.advanceTimersByTime(1000);
+    vi.advanceTimersByTime(100);
+    tap();
+    expect(h.released).toHaveBeenCalledTimes(1);
+    // The chord starts over: a third press is a first Esc again.
+    vi.advanceTimersByTime(100);
+    tap();
     expect(h.released).toHaveBeenCalledTimes(1);
   });
 
@@ -185,7 +195,7 @@ describe("a remote desktop client", () => {
     expect(off.sent.join("")).not.toContain("clipboard");
     off.r.disconnect();
 
-    const on = harness({ clipboard: () => true });
+    const on = harness({ clipboard: () => "Both" });
     remote = on.r;
     on.r.connect();
     await flush();
@@ -297,22 +307,41 @@ describe("a remote desktop client", () => {
   it("follows the clipboard switch live", async () => {
     const write = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
-    let share = true;
+    let share: GuacClipboard = "Both";
     const h = harness({ clipboard: () => share });
     remote = h.r;
     h.r.connect();
     await flush();
-    share = false;
+    share = "Off";
     h.data("9.clipboard,1.0,10.text/plain;4.blob,1.0,8.aGVsbG8=;3.end,1.0;");
     h.r.pushClipboard("secret");
     await flush();
     await flush();
     expect(write).not.toHaveBeenCalled();
     expect(h.sent.join("")).not.toContain("clipboard");
-    share = true;
+    share = "Both";
     h.data("9.clipboard,1.1,10.text/plain;4.blob,1.1,8.aGVsbG8=;3.end,1.1;");
     await flush();
     expect(write).toHaveBeenCalledWith("hello");
+  });
+
+  // G7: each direction on its own.
+  it.each([
+    ["ToThisComputer", true, false],
+    ["ToRemote", false, true],
+  ] as const)("with %s, passes text only that way", async (mode, here, there) => {
+    const write = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    const h = harness({ clipboard: () => mode });
+    remote = h.r;
+    h.r.connect();
+    await flush();
+    h.data("9.clipboard,1.0,10.text/plain;4.blob,1.0,8.aGVsbG8=;3.end,1.0;");
+    h.r.pushClipboard("from here");
+    await flush();
+    await flush();
+    expect(write).toHaveBeenCalledTimes(here ? 1 : 0);
+    expect(h.sent.join("").includes(btoa("from here"))).toBe(there);
   });
 
   // M10: a tab in the background never overwrites this device's clipboard.
@@ -320,7 +349,7 @@ describe("a remote desktop client", () => {
     const write = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
     let shown = false;
-    const h = harness({ clipboard: () => true, visible: () => shown });
+    const h = harness({ clipboard: () => "Both", visible: () => shown });
     remote = h.r;
     h.r.connect();
     await flush();
@@ -334,25 +363,95 @@ describe("a remote desktop client", () => {
   });
 
   // M2: Escape is held back: a tap sends one Escape on release; a hold releases the keyboard and sends nothing.
-  it("holds Escape back: a tap sends it once on release, a hold sends nothing and releases", async () => {
+  it("sends one Esc to the desktop as typed; the chord's second Esc never reaches it", async () => {
     vi.useFakeTimers();
     const h = harness();
     remote = h.r;
     h.r.connect();
     await vi.advanceTimersByTimeAsync(0);
-    const esc = () => (h.sent.join("").match(/3\.key,5\.65307,1\.[01];/g) ?? []).length;
+    const esc = (state: 0 | 1) =>
+      (h.sent.join("").match(new RegExp(`3\\.key,5\\.65307,1\\.${state};`, "g")) ?? []).length;
     keydown(h.r.stage, "Escape", "Escape");
-    await vi.advanceTimersByTimeAsync(100);
-    expect(esc()).toBe(0);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(esc(1)).toBe(1); // straight away, not on release
     h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(esc()).toBe(2); // down and up, once
+    await vi.advanceTimersByTimeAsync(20);
+    expect(esc(0)).toBe(1);
     keydown(h.r.stage, "Escape", "Escape");
-    for (let i = 0; i < 10; i++) keydown(h.r.stage, "Escape", "Escape", { repeat: true });
-    await vi.advanceTimersByTimeAsync(1200);
     h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(20);
     expect(h.released).toHaveBeenCalledTimes(1);
-    expect(esc()).toBe(2); // nothing more
+    expect([esc(1), esc(0)]).toEqual([1, 1]); // nothing more
+  });
+
+  // G7 review M5: Esc Esc is the chord only while capturing, and only bare.
+  it("Esc Esc releases nothing with capture off or a modifier held; both reach the desktop", async () => {
+    vi.useFakeTimers();
+    let capturing = false;
+    const h = harness({ captures: () => capturing });
+    remote = h.r;
+    h.r.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const esc = (init: KeyboardEventInit = {}) => {
+      keydown(h.r.stage, "Escape", "Escape", init);
+      h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true, ...init }));
+    };
+    esc();
+    esc();
+    capturing = true;
+    vi.advanceTimersByTime(DOUBLE_ESC_MS + 100);
+    esc({ ctrlKey: true });
+    esc({ ctrlKey: true });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(h.released).not.toHaveBeenCalled();
+    expect((h.sent.join("").match(/3\.key,5\.65307,1\.0;/g) ?? []).length).toBe(4);
+  });
+
+  // G7 review I1: the chord's keyup lands on whatever took focus; the next Esc must not be swallowed.
+  it("an Esc after a chord whose keyup went elsewhere reaches the desktop down and up", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    remote = h.r;
+    h.r.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    keydown(h.r.stage, "Escape", "Escape");
+    h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
+    keydown(h.r.stage, "Escape", "Escape");
+    expect(h.released).toHaveBeenCalledTimes(1);
+    // No keyup on the stage: it went to the button the release focused. Later, one Esc without a blur between.
+    await vi.advanceTimersByTimeAsync(DOUBLE_ESC_MS + 100);
+    h.sent.length = 0;
+    keydown(h.r.stage, "Escape", "Escape");
+    h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", code: "Escape", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(1000);
+    const sent = h.sent.join("");
+    expect((sent.match(/3\.key,5\.65307,1\.1;/g) ?? []).length).toBe(1);
+    expect((sent.match(/3\.key,5\.65307,1\.0;/g) ?? []).length).toBe(1);
+  });
+
+  // G7: the Windows/Command key reaches the desktop as Super, alone and with another key.
+  it("sends the Windows key as Super", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    remote = h.r;
+    h.r.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const up = (key: string, code: string, init: KeyboardEventInit = {}) =>
+      h.r.stage.dispatchEvent(new KeyboardEvent("keyup", { key, code, bubbles: true, cancelable: true, ...init }));
+    // A tap.
+    keydown(h.r.stage, "Meta", "MetaLeft", { keyCode: 91, metaKey: true });
+    up("Meta", "MetaLeft", { keyCode: 91 });
+    await vi.advanceTimersByTimeAsync(20);
+    // Super+E.
+    keydown(h.r.stage, "Meta", "MetaLeft", { keyCode: 91, metaKey: true });
+    keydown(h.r.stage, "e", "KeyE", { keyCode: 69, metaKey: true });
+    up("e", "KeyE", { keyCode: 69, metaKey: true });
+    up("Meta", "MetaLeft", { keyCode: 91 });
+    await vi.advanceTimersByTimeAsync(20);
+    const sent = h.sent.join("");
+    expect(sent).toContain(`3.key,5.${0xffeb},1.1;`);
+    expect(sent).toContain(`3.key,5.${0xffeb},1.0;`);
+    expect(sent).not.toContain(`5.${0xffe7}`);
+    expect(sent).toContain("3.key,3.101,1.1;"); // the E, with Super down
   });
 });

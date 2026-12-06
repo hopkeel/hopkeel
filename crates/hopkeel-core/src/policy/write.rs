@@ -6,7 +6,7 @@ use super::refs::parse;
 use super::rotation::{
     list_of, mark_of, read_list, read_mark, switches_to, RotationList, RotationMark, ROTATE_DIR,
 };
-use super::{Tree, ACCESS_FILE, MEMBERS_DIR, RULES_FILE};
+use super::{Tree, ACCESS_FILE, MEMBERS_DIR, META_FILE, RULES_FILE};
 use crate::vault::paths::*;
 use crate::Result;
 
@@ -38,9 +38,15 @@ pub fn may_write(
     retired: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<bool> {
     // A test build's folder access files: nobody writes them, admins included (one such write
-    // would turn the vault read-only for everyone, review M7).
+    // would turn the vault read-only for everyone, review M7). An admin may delete them, which
+    // makes the vault standard, once its format names major 2 (SEC-09: a build that refuses the
+    // deletion stops at the bump and opens the vault read-only).
     if path == ACCESS_FILE || path == RULES_FILE {
-        return Ok(false);
+        let admin = p.member(signer.id).is_some_and(|m| m.role == Role::Admin);
+        return Ok(admin
+            && after.read(path)?.is_none()
+            && before.read(path)?.is_some()
+            && format_major_at(before)?.is_some_and(|m| m >= STANDARD_FROM_MAJOR));
     }
     match p.member(signer.id).map(|m| m.role) {
         Some(Role::Admin) => return Ok(true),
@@ -77,6 +83,20 @@ pub fn may_write(
         }
         _ => false,
     })
+}
+
+/// The first vault format whose verifier accepts an admin deleting the folder access files.
+const STANDARD_FROM_MAJOR: u64 = 2;
+
+/// The major `format_version` the tree's `vault.toml` names; None when it is missing or unreadable.
+fn format_major_at(t: &dyn Tree) -> Result<Option<u64>> {
+    #[derive(serde::Deserialize)]
+    struct Meta {
+        format_version: String,
+    }
+    Ok(t.read(META_FILE)?
+        .and_then(|b| parse::<Meta>(&b))
+        .and_then(|m| m.format_version.split('.').next()?.parse().ok()))
 }
 
 /// A member's own Credentials to rotate list (the revoke of one of their devices writes it in the
@@ -481,16 +501,57 @@ mod tests {
     }
 
     /// Review M7: nobody writes a test build's folder access files, admins included: one such
-    /// write would turn the vault read-only for everyone.
+    /// write would turn the vault read-only for everyone. Creating, editing and deleting are all
+    /// refused while the format is major 1.
     #[test]
     fn nobody_writes_the_old_folder_access_files() {
-        let w = World::new();
+        let mut w = World::new();
         for path in [ACCESS_FILE, RULES_FILE] {
             for who in [&w.admin, &w.prod] {
-                assert!(!may(&w, who, path, Some(b"x".to_vec())), "{path}");
+                assert!(!may(&w, who, path, Some(b"x".to_vec())), "create {path}");
                 assert!(!may(&w, who, path, None), "{path}");
             }
         }
+        w.tree.insert(ACCESS_FILE.into(), b"[[grant]]\n".to_vec());
+        w.tree
+            .insert(RULES_FILE.into(), b"admin_only_secrets = true\n".to_vec());
+        w.tree
+            .insert(META_FILE.into(), b"format_version = \"1.0\"\n".to_vec());
+        for path in [ACCESS_FILE, RULES_FILE] {
+            assert!(
+                !may(&w, &w.admin, path, None),
+                "delete before the bump {path}"
+            );
+        }
+    }
+
+    /// Making a vault standard (owner, 2026-12-05): once the format names major 2, an admin may
+    /// delete the folder access files; nobody else may, and nobody creates or edits them.
+    #[test]
+    fn an_admin_deletes_the_old_folder_access_files_after_the_bump() {
+        let mut w = World::new();
+        w.tree
+            .insert(META_FILE.into(), b"format_version = \"2.0\"\n".to_vec());
+        for path in [ACCESS_FILE, RULES_FILE] {
+            assert!(
+                !may(&w, &w.admin, path, Some(b"x".to_vec())),
+                "create {path}"
+            );
+        }
+        w.tree.insert(ACCESS_FILE.into(), b"[[grant]]\n".to_vec());
+        w.tree
+            .insert(RULES_FILE.into(), b"admin_only_secrets = true\n".to_vec());
+        for path in [ACCESS_FILE, RULES_FILE] {
+            assert!(may(&w, &w.admin, path, None), "admin delete {path}");
+            assert!(!may(&w, &w.prod, path, None), "member delete {path}");
+            let edited = Some(touched(&w, path));
+            assert!(!may(&w, &w.admin, path, edited.clone()), "edit {path}");
+            assert!(!may(&w, &w.prod, path, edited), "edit {path}");
+        }
+        // A vault.toml that doesn't parse is not past the bump.
+        w.tree
+            .insert(META_FILE.into(), b"format_version = [".to_vec());
+        assert!(!may(&w, &w.admin, RULES_FILE, None));
     }
 
     #[test]

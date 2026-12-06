@@ -45,6 +45,21 @@ const GLYPHS = {
   ),
   maximize: <path d="M9 2.5h4.5V7M7 13.5H2.5V9M13.5 2.5 9 7M2.5 13.5 7 9" />,
   restore: <path d="M7 2.5V7H2.5M9 13.5V9h4.5M7 7 2.5 2.5M9 9l4.5 4.5" />,
+  // A remote desktop session's toolbar (M3b G7): its keys menu, clipboard panel and full screen.
+  keyboard: (
+    <>
+      <rect x="1.5" y="4" width="13" height="8.5" rx="1.5" />
+      <path d="M4 6.8h.1M6.7 6.8h.1M9.3 6.8h.1M12 6.8h.1M5 9.8h6" />
+    </>
+  ),
+  clipboard: (
+    <>
+      <rect x="3.5" y="3" width="9" height="11" rx="1.5" />
+      <path d="M6 3V2h4v1M6 7h4M6 9.5h4" />
+    </>
+  ),
+  fullscreen: <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />,
+  fullscreenExit: <path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5" />,
   list: <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />,
   grid: (
     <>

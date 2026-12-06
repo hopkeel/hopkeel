@@ -36,9 +36,61 @@ pub struct ServerEntry {
     /// Off by default: the sign-in window's data is wiped when it closes.
     #[serde(default)]
     pub stay_signed_in: bool,
-    /// Share text on the clipboard with the remote desktop. Off by default (M3b-R7).
-    #[serde(default)]
-    pub share_clipboard: bool,
+    /// Which way clipboard text passes between this computer and the remote desktop. Off by
+    /// default (M3b-R7). A list written before the directions existed has `share_clipboard =
+    /// true | false`, read as [`Clipboard::Both`] or [`Clipboard::Off`].
+    #[serde(
+        default,
+        alias = "share_clipboard",
+        deserialize_with = "clipboard_or_bool"
+    )]
+    pub clipboard: Clipboard,
+}
+
+/// Which way clipboard text passes between this computer and a remote desktop (M3b-R7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Clipboard {
+    /// Nothing either way.
+    #[default]
+    Off,
+    /// From the remote desktop to this computer only.
+    ToThisComputer,
+    /// From this computer to the remote desktop only.
+    ToRemote,
+    /// Both ways.
+    Both,
+}
+
+impl Clipboard {
+    /// Whether text copied on the remote desktop may reach this computer.
+    #[must_use]
+    pub fn to_this_computer(self) -> bool {
+        matches!(self, Clipboard::ToThisComputer | Clipboard::Both)
+    }
+
+    /// Whether text copied on this computer may reach the remote desktop.
+    #[must_use]
+    pub fn to_remote(self) -> bool {
+        matches!(self, Clipboard::ToRemote | Clipboard::Both)
+    }
+}
+
+/// A [`Clipboard`], or the old on/off switch it replaced.
+fn clipboard_or_bool<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Clipboard, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Old(bool),
+        New(Clipboard),
+    }
+    Ok(match Either::deserialize(d)? {
+        Either::Old(true) => Clipboard::Both,
+        Either::Old(false) => Clipboard::Off,
+        Either::New(c) => c,
+    })
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -96,7 +148,7 @@ impl Servers {
             name: name.to_string(),
             url,
             stay_signed_in: false,
-            share_clipboard: false,
+            clipboard: Clipboard::Off,
         };
         let _held = file_lock();
         let mut f = self.load()?;
@@ -223,7 +275,7 @@ mod tests {
             .unwrap();
         assert_eq!(a.name, "Work desktops");
         assert_eq!(a.url, "https://desktops.example.com/");
-        assert!(!a.stay_signed_in && !a.share_clipboard);
+        assert!(!a.stay_signed_in && a.clipboard == Clipboard::Off);
         let b = s.add("Lab", "https://LAB.example.com:8443/guac/").unwrap();
         assert_eq!(b.url, "https://lab.example.com:8443/guac/");
         assert_eq!(s.list().unwrap(), vec![a.clone(), b]);
@@ -259,11 +311,11 @@ mod tests {
         let a = s.add("A", "https://a.example/").unwrap();
         s.update(a.id, |e| {
             e.stay_signed_in = true;
-            e.share_clipboard = true;
+            e.clipboard = Clipboard::ToRemote;
         })
         .unwrap();
         let got = s.get(a.id).unwrap();
-        assert!(got.stay_signed_in && got.share_clipboard);
+        assert!(got.stay_signed_in && got.clipboard == Clipboard::ToRemote);
         s.remove(a.id).unwrap();
         s.remove(a.id).unwrap();
         assert!(matches!(s.get(a.id), Err(CoreError::NotFound(_))));
@@ -342,5 +394,44 @@ mod tests {
             std::fs::read_to_string(d.path().join(FILE)).unwrap(),
             "server = 3"
         );
+    }
+
+    #[test]
+    fn the_old_clipboard_switch_reads_as_both_ways_or_off() {
+        let (d, s) = list();
+        let a = EntityId::new();
+        let b = EntityId::new();
+        let c = EntityId::new();
+        std::fs::write(
+            d.path().join(FILE),
+            format!(
+                "[[server]]\nid = \"{a}\"\nname = \"On\"\nurl = \"https://a.example/\"\nshare_clipboard = true\n\n\
+                 [[server]]\nid = \"{b}\"\nname = \"Off\"\nurl = \"https://b.example/\"\nshare_clipboard = false\n\n\
+                 [[server]]\nid = \"{c}\"\nname = \"Unset\"\nurl = \"https://c.example/\"\n"
+            ),
+        )
+        .unwrap();
+        let modes: Vec<_> = s.list().unwrap().iter().map(|e| e.clipboard).collect();
+        assert_eq!(modes, [Clipboard::Both, Clipboard::Off, Clipboard::Off]);
+        // Saved again, it is written in the new form and reads back the same.
+        s.update(b, |e| e.clipboard = Clipboard::ToThisComputer)
+            .unwrap();
+        let text = std::fs::read_to_string(d.path().join(FILE)).unwrap();
+        assert!(!text.contains("share_clipboard"), "{text}");
+        assert!(text.contains("clipboard = \"to_this_computer\""), "{text}");
+        let modes: Vec<_> = s.list().unwrap().iter().map(|e| e.clipboard).collect();
+        assert_eq!(
+            modes,
+            [Clipboard::Both, Clipboard::ToThisComputer, Clipboard::Off]
+        );
+    }
+
+    #[test]
+    fn each_mode_says_which_ways_text_passes() {
+        let ways = |c: Clipboard| (c.to_this_computer(), c.to_remote());
+        assert_eq!(ways(Clipboard::Off), (false, false));
+        assert_eq!(ways(Clipboard::ToThisComputer), (true, false));
+        assert_eq!(ways(Clipboard::ToRemote), (false, true));
+        assert_eq!(ways(Clipboard::Both), (true, true));
     }
 }

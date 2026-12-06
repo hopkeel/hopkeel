@@ -1018,6 +1018,7 @@ pub async fn passphrase_age_days(state: State<'_, Arc<AppState>>) -> Result<u32>
 pub async fn lock(app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> Result<()> {
     state.inner().lock_app().await?;
     crate::commands::guac::close_signin_windows(&app);
+    crate::commands::grab::release(&app);
     Ok(())
 }
 

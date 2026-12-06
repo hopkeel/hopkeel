@@ -199,7 +199,8 @@ pub struct VaultSummaryDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "type")]
 pub enum ReadOnlyReason {
-    /// Made by a test build with folder access (`FOLDER_ACCESS_VAULT`): never converted.
+    /// Made by a test build with folder access (`FOLDER_ACCESS_VAULT`), until an admin makes it
+    /// standard (`Vault::make_standard`, run outside the app for now).
     FolderAccess { message: String },
     /// This device was recovered: its new key isn't in the vault until an admin re-adds it.
     Recovered { message: String },
@@ -2726,7 +2727,7 @@ pub(crate) mod tests {
     }
 
     /// A team vault a test build gave folder access opens read-only, with the reason the
-    /// webview shows (owner, 2026-11-23): never converted.
+    /// webview shows (owner, 2026-11-23), until an admin makes it standard.
     #[tokio::test(flavor = "multi_thread")]
     async fn old_role_vault_opens_read_only_with_the_reason() {
         let (_r, url) = bare();

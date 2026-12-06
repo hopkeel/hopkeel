@@ -168,6 +168,11 @@ fn oid(c: &ChangeId) -> Oid {
 
 impl W {
     fn new() -> W {
+        W::with_root(&[])
+    }
+
+    /// [`W::new`] with `extra` files in the M2 history as well (what an old build left).
+    fn with_root(extra: Changes<'_>) -> W {
         let d = TempDir::new().unwrap();
         let store = GitStore::init(d.path()).unwrap();
         let repo = Repository::open(d.path()).unwrap();
@@ -184,15 +189,13 @@ impl W {
             trust: TrustState::new(EntityId::new()),
         };
         // M2 history: plain commits, no manifest.
-        let root = w.raw(
-            &[],
-            &[
-                (WEB, Some(host("web", "web.example.com", None))),
-                (APP, Some(host("app", "app.example.com", None))),
-                (NOTE, Some(b"note = 1\n".to_vec())),
-            ],
-            "vault: create",
-        );
+        let mut files: Vec<(&str, Option<Vec<u8>>)> = vec![
+            (WEB, Some(host("web", "web.example.com", None))),
+            (APP, Some(host("app", "app.example.com", None))),
+            (NOTE, Some(b"note = 1\n".to_vec())),
+        ];
+        files.extend(extra.iter().cloned());
+        let root = w.raw(&[], &files, "vault: create");
         let anchor = w.anchor(&w.admin, &root);
         let team = w.change(
             &w.admin,
@@ -2623,4 +2626,85 @@ fn a_team_clone_takes_no_endorse_from_history() {
     let mut t = w.trust.clone();
     let _ = hopkeel_core::sync::checkout_trusted(&mut w.store, &mut t, false).unwrap();
     assert_eq!(t.trusted_head.as_ref(), Some(&e));
+}
+
+// ---- Making a folder-access vault standard (owner, 2026-12-05), judged by `advance` ----
+
+const META: &str = ".hopkeel/vault.toml";
+const OLD_RULES: &str = ".hopkeel/rules.toml";
+const OLD_ACCESS: &str = ".hopkeel/access.toml";
+
+fn meta(major: &str) -> Vec<u8> {
+    format!("name = \"team\"\nformat_version = \"{major}\"\n").into_bytes()
+}
+
+/// A vault an old build gave folder access: at 1.0, the admin-only rule on and a grants file.
+fn old_build() -> W {
+    let grant = format!(
+        "[[grant]]\nperson = \"{}\"\narea = \"prod/\"\nlevel = \"viewer\"\n",
+        EntityId::new()
+    );
+    W::with_root(&[
+        (META, Some(meta("1.0"))),
+        (OLD_RULES, Some(b"admin_only_secrets = true\n".to_vec())),
+        (OLD_ACCESS, Some(grant.into_bytes())),
+    ])
+}
+
+fn refused(w: &W, c: &ChangeId) {
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, c);
+    assert!(reason_of(&a, c).is_some(), "{a:?}");
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+}
+
+/// SEC-09 through `advance`: the old files go only in an admin's change whose parent is already
+/// at major 2. The bump alone verifies, then the deletion on top of it; a member's deletion, an
+/// admin's at 1.0, an admin rewriting one, and the bump and the deletion in one change are all
+/// refused. An older build's verifier refuses the deletion as this one does at 1.0, so it takes
+/// the bump, finds a newer major at its trusted head, and stops there, read-only.
+#[test]
+fn the_old_folder_access_files_go_only_after_the_bump() {
+    let w = old_build();
+    let gone: Changes<'_> = &[(OLD_RULES, None), (OLD_ACCESS, None)];
+
+    refused(&w, &w.change(&w.admin, &w.team, gone));
+    let both = [
+        (META, Some(meta("2.0"))),
+        (OLD_RULES, None),
+        (OLD_ACCESS, None),
+    ];
+    refused(&w, &w.change(&w.admin, &w.team, &both));
+
+    let bump = w.change(&w.admin, &w.team, &[(META, Some(meta("2.0")))]);
+    let mut t = w.trust.clone();
+    assert_eq!(w.adv(&mut t, &bump).new_head, Some(bump.clone()));
+    let at_bump = |c: &ChangeId| {
+        let mut t = w.trust.clone();
+        let a = w.adv(&mut t, c);
+        assert!(reason_of(&a, c).is_some(), "{a:?}");
+        assert_eq!(t.trusted_head.as_ref(), Some(&bump));
+    };
+    at_bump(&w.change(&w.prod, &bump, &[(OLD_RULES, None)]));
+    at_bump(&w.change(&w.prod, &bump, &[(OLD_ACCESS, None)]));
+    let rewrite = b"admin_only_secrets = false\n".to_vec();
+    at_bump(&w.change(&w.admin, &bump, &[(OLD_RULES, Some(rewrite))]));
+
+    let convert = w.change(&w.admin, &bump, gone);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &convert);
+    assert!(a.unverified.is_empty(), "{a:?}");
+    assert_eq!(a.verified, vec![bump.clone(), convert.clone()]);
+    assert_eq!(t.trusted_head, Some(convert.clone()));
+
+    // An older build, simulated by this one a major up: an admin's bump to 3.0 alone verifies,
+    // and the change after it that relies on a rule this build lacks (here, writing an old file
+    // back) is refused, so the walk stops at the bump; that head is read-only as a newer format
+    // (reseal.rs `a_build_one_major_behind_is_read_only_at_the_bump`).
+    let next = w.change(&w.admin, &convert, &[(META, Some(meta("3.0")))]);
+    let relies = b"admin_only_secrets = true\n".to_vec();
+    let after = w.change(&w.admin, &next, &[(OLD_RULES, Some(relies))]);
+    let a = w.adv(&mut t, &after);
+    assert_eq!(t.trusted_head, Some(next), "{a:?}");
+    assert!(reason_of(&a, &after).is_some(), "{a:?}");
 }

@@ -19,7 +19,8 @@ export const RD_SERVERS: GuacServer[] = [
     url: "https://desktops.example.com/guacamole/",
     stay_signed_in: false,
     can_stay_signed_in: true,
-    share_clipboard: false,
+    // G7: the clipboard panel's scene shares both ways.
+    clipboard: SCENE.startsWith("rd-clip") ? "Both" : "Off",
     state: signedOut
       ? { kind: "SignedOut" }
       : signingIn
@@ -32,7 +33,7 @@ export const RD_SERVERS: GuacServer[] = [
     url: "https://lab.example.net/",
     stay_signed_in: false,
     can_stay_signed_in: true,
-    share_clipboard: true,
+    clipboard: "Both",
     state: { kind: "SignedOut" },
   },
 ];
@@ -104,6 +105,9 @@ function desktop(w: number, h: number, dpr: number): string {
   s += fill(0, h - u(44), w, u(44), [22, 26, 31]);
   for (let i = 0; i < 6; i++)
     s += fill(u(16) + i * u(40), h - u(34), u(24), u(24), i === 1 ? [90, 160, 230] : [70, 78, 88]);
+  // The clipboard panel's scene: the desktop copied a path.
+  if (BASE === "rd-clip")
+    s += ins("clipboard", 0, "text/plain") + ins("blob", 0, btoa("build\\artifacts\\release-2611.zip")) + ins("end", 0);
   return s + ins("sync", 1);
 }
 

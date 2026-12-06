@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hopkeel_core::guac::servers::{ServerEntry, Servers};
+use hopkeel_core::guac::servers::{Clipboard, ServerEntry, Servers};
 use hopkeel_core::guac::sessions::{Attempt, Finished, SignInState};
 use hopkeel_core::guac::signin::{Finish, Nav, ReturnWatch};
 use hopkeel_core::guac::tunnel::{self, TunnelEnd, TunnelParams};
@@ -52,10 +52,10 @@ pub struct Guac {
     /// One client per server address, reused by sign-in, connection lists and tunnels.
     clients: Mutex<HashMap<String, Arc<Server>>>,
     tunnels: Mutex<HashMap<String, Live>>,
-    /// Each server's clipboard toggle, once changed on this run. Read and written only with
+    /// Each server's clipboard setting, once changed on this run. Read and written only with
     /// `tunnels` held, so a tunnel starts with the toggle as it is when it is added, however
     /// long it took to connect (final review M1, N4). A server not in it has its file value.
-    share: Mutex<HashMap<EntityId, bool>>,
+    share: Mutex<HashMap<EntityId, Clipboard>>,
     /// Tests trust the fixture CA; the app trusts what the OS trusts (M3b-R3).
     #[cfg(test)]
     pub(crate) test_ca: Option<String>,
@@ -114,11 +114,44 @@ pub struct GuacServer {
     pub name: String,
     pub url: String,
     pub stay_signed_in: bool,
-    pub share_clipboard: bool,
+    pub clipboard: GuacClipboard,
     /// Whether "Stay signed in" can be offered on this device: not on macOS before 14, which
     /// can't keep a sign-in's cookies apart from the app's (every sign-in is private there).
     pub can_stay_signed_in: bool,
     pub state: GuacSignInState,
+}
+
+/// Which way clipboard text passes between this computer and a server's desktops (M3b-R7, G7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum GuacClipboard {
+    Off,
+    /// Remote desktop to this computer only.
+    ToThisComputer,
+    /// This computer to the remote desktop only.
+    ToRemote,
+    Both,
+}
+
+impl From<Clipboard> for GuacClipboard {
+    fn from(c: Clipboard) -> Self {
+        match c {
+            Clipboard::Off => Self::Off,
+            Clipboard::ToThisComputer => Self::ToThisComputer,
+            Clipboard::ToRemote => Self::ToRemote,
+            Clipboard::Both => Self::Both,
+        }
+    }
+}
+
+impl From<GuacClipboard> for Clipboard {
+    fn from(c: GuacClipboard) -> Self {
+        match c {
+            GuacClipboard::Off => Self::Off,
+            GuacClipboard::ToThisComputer => Self::ToThisComputer,
+            GuacClipboard::ToRemote => Self::ToRemote,
+            GuacClipboard::Both => Self::Both,
+        }
+    }
 }
 
 /// A server's sign-in changed (sent to the main window only).
@@ -586,7 +619,7 @@ impl AppState {
                 name: s.name,
                 url: s.url,
                 stay_signed_in: s.stay_signed_in,
-                share_clipboard: s.share_clipboard,
+                clipboard: s.clipboard.into(),
                 can_stay_signed_in: can_stay_signed_in(),
             })
             .collect())
@@ -597,7 +630,7 @@ impl AppState {
         &self,
         id: EntityId,
         stay_signed_in: Option<bool>,
-        share_clipboard: Option<bool>,
+        clipboard: Option<Clipboard>,
     ) -> Result<Vec<[u8; 16]>> {
         if stay_signed_in == Some(true) && !can_stay_signed_in() {
             return Err(AppError::invalid(
@@ -607,21 +640,21 @@ impl AppState {
         let file = self.guac_servers_file();
         // A clipboard change writes the file, the flag and the open tunnels in one hold of
         // `tunnels`, so two quick toggles can't leave the file and the flag disagreeing.
-        let tunnels = share_clipboard.map(|_| guard(&self.guac.tunnels));
+        let tunnels = clipboard.map(|_| guard(&self.guac.tunnels));
         file.update(id, |e| {
             if let Some(v) = stay_signed_in {
                 e.stay_signed_in = v;
             }
-            if let Some(v) = share_clipboard {
-                e.share_clipboard = v;
+            if let Some(v) = clipboard {
+                e.clipboard = v;
             }
         })?;
-        if let (Some(on), Some(tunnels)) = (share_clipboard, tunnels) {
+        if let (Some(mode), Some(tunnels)) = (clipboard, tunnels) {
             // Open sessions follow the toggle at once (each new clipboard stream reads it), and
             // so does a tunnel still connecting, which reads `share` when it is added.
-            guard(&self.guac.share).insert(id, on);
+            guard(&self.guac.share).insert(id, mode);
             for t in tunnels.values().filter(|t| t.server == id) {
-                t.control.set_share_clipboard(on);
+                t.control.set_clipboard(mode);
             }
         }
         if stay_signed_in == Some(false) {
@@ -686,12 +719,12 @@ impl AppState {
     }
 
     /// Adds the tunnel server `id` opened with `session`; returns its id and control.
-    /// `file_share` is the server's clipboard toggle as read before the tunnel connected.
+    /// `file_share` is the server's clipboard setting as read before the tunnel connected.
     fn guac_add_tunnel(
         &self,
         id: EntityId,
         session: &Arc<Session>,
-        file_share: bool,
+        file_share: Clipboard,
         input: mpsc::Sender<String>,
         credit: Arc<Credit>,
     ) -> Result<(String, tunnel::Control)> {
@@ -1067,7 +1100,7 @@ pub(crate) async fn open(
     let (out_tx, out_rx) = mpsc::channel::<String>(tunnel::QUEUE);
     let credit = Arc::new(Credit::new());
     let (session_id, control) =
-        state.guac_add_tunnel(id, &session, entry.share_clipboard, in_tx, credit.clone())?;
+        state.guac_add_tunnel(id, &session, entry.clipboard, in_tx, credit.clone())?;
     let forward = forward(out_rx, credit, control.clone(), on_data);
     let state = state.clone();
     let sid = session_id.clone();
@@ -1133,7 +1166,7 @@ pub async fn guac_add_server(
             name: e.name,
             url: e.url,
             stay_signed_in: e.stay_signed_in,
-            share_clipboard: e.share_clipboard,
+            clipboard: e.clipboard.into(),
             can_stay_signed_in: can_stay_signed_in(),
             state: GuacSignInState::SignedOut,
         })
@@ -1172,11 +1205,11 @@ pub async fn guac_set_server_options(
     state: State<'_, Arc<AppState>>,
     server_id: String,
     stay_signed_in: Option<bool>,
-    share_clipboard: Option<bool>,
+    clipboard: Option<GuacClipboard>,
 ) -> Result<()> {
     let id = parse_id(&server_id)?;
     let stores = crate::state::blocking(state.inner(), move |s| {
-        s.guac_set_options(id, stay_signed_in, share_clipboard)
+        s.guac_set_options(id, stay_signed_in, clipboard.map(Into::into))
     })
     .await?;
     forget_stores(&app, stores);
@@ -1401,7 +1434,7 @@ mod tests {
             name: "Work desktops".into(),
             url: "https://desktops.example/".into(),
             stay_signed_in: stay,
-            share_clipboard: false,
+            clipboard: Clipboard::Off,
         }
     }
 
@@ -1527,6 +1560,7 @@ mod tests {
             "allow-guac-cancel-sign-in",
             "allow-guac-close",
             "allow-guac-connections",
+            "allow-guac-grab-keyboard",
             "allow-guac-open",
             "allow-guac-remove-server",
             "allow-guac-send",
@@ -1852,7 +1886,7 @@ mod tests {
         let kept = s.paths.guac_signin.join(e.id.to_string()).join("idp");
         std::fs::create_dir_all(&kept).unwrap();
         assert!(s
-            .guac_set_options(e.id, None, Some(true))
+            .guac_set_options(e.id, None, Some(Clipboard::Both))
             .unwrap()
             .is_empty());
         assert!(kept.exists(), "only turning it off wipes");
@@ -1860,7 +1894,7 @@ mod tests {
         assert!(!kept.exists());
         assert_eq!(stores, vec![data_store_id(e.id, "idp")]);
         let listed = &s.guac_list().unwrap()[0];
-        assert!(!listed.stay_signed_in && listed.share_clipboard);
+        assert!(!listed.stay_signed_in && listed.clipboard == GuacClipboard::Both);
         assert_eq!(listed.state, GuacSignInState::SignedOut);
     }
 
@@ -1888,7 +1922,7 @@ mod tests {
         }
     }
 
-    fn live(server: EntityId, share: bool) -> (Live, tunnel::Control, mpsc::Receiver<String>) {
+    fn live(server: EntityId, share: Clipboard) -> (Live, tunnel::Control, mpsc::Receiver<String>) {
         let (input, rx) = mpsc::channel(1);
         let control = tunnel::Control::new(share);
         (
@@ -1910,7 +1944,7 @@ mod tests {
         let (a, b) = (EntityId::new(), EntityId::new());
         let mut controls = vec![];
         for (name, server) in [("one", a), ("two", a), ("three", b), ("four", b)] {
-            let (l, c, _rx) = live(server, false);
+            let (l, c, _rx) = live(server, Clipboard::Off);
             guard(&s.guac.tunnels).insert(name.into(), l);
             controls.push(c);
         }
@@ -1930,14 +1964,21 @@ mod tests {
             .guac_servers_file()
             .add("A", "https://a.example/")
             .unwrap();
-        let (l, mine, _rx) = live(e.id, false);
-        let (l2, other, _rx2) = live(EntityId::new(), false);
+        let (l, mine, _rx) = live(e.id, Clipboard::Off);
+        let (l2, other, _rx2) = live(EntityId::new(), Clipboard::Off);
         guard(&s.guac.tunnels).insert("mine".into(), l);
         guard(&s.guac.tunnels).insert("other".into(), l2);
-        let _ = s.guac_set_options(e.id, None, Some(true)).unwrap();
-        assert!(mine.shares_clipboard() && !other.shares_clipboard());
-        let _ = s.guac_set_options(e.id, None, Some(false)).unwrap();
-        assert!(!mine.shares_clipboard());
+        let _ = s
+            .guac_set_options(e.id, None, Some(Clipboard::ToThisComputer))
+            .unwrap();
+        assert_eq!(
+            (mine.clipboard(), other.clipboard()),
+            (Clipboard::ToThisComputer, Clipboard::Off)
+        );
+        let _ = s
+            .guac_set_options(e.id, None, Some(Clipboard::Off))
+            .unwrap();
+        assert_eq!(mine.clipboard(), Clipboard::Off);
     }
 
     /// A signed-in state with one server; returns it, the server's entry and its session.
@@ -1958,7 +1999,7 @@ mod tests {
         s: &AppState,
         e: &ServerEntry,
         session: &Arc<Session>,
-        file_share: bool,
+        file_share: Clipboard,
     ) -> Result<tunnel::Control> {
         let (input, _rx) = mpsc::channel(1);
         s.guac_add_tunnel(e.id, session, file_share, input, Arc::new(Credit::new()))
@@ -1970,13 +2011,25 @@ mod tests {
         // Final review M1 (N4): the entry was read before the tunnel connected; the user
         // changed the toggle meanwhile. The tunnel starts with the toggle as it is now.
         let (_d, s, e, session) = signed_in();
-        let _ = s.guac_set_options(e.id, None, Some(true)).unwrap();
-        assert!(add(&s, &e, &session, false).unwrap().shares_clipboard());
-        let _ = s.guac_set_options(e.id, None, Some(false)).unwrap();
-        assert!(!add(&s, &e, &session, true).unwrap().shares_clipboard());
+        let off = Clipboard::Off;
+        let _ = s
+            .guac_set_options(e.id, None, Some(Clipboard::ToRemote))
+            .unwrap();
+        assert_eq!(
+            add(&s, &e, &session, off).unwrap().clipboard(),
+            Clipboard::ToRemote
+        );
+        let _ = s.guac_set_options(e.id, None, Some(off)).unwrap();
+        assert_eq!(
+            add(&s, &e, &session, Clipboard::Both).unwrap().clipboard(),
+            off
+        );
         // Never changed on this run: the file's value.
         let (_d, s, e, session) = signed_in();
-        assert!(add(&s, &e, &session, true).unwrap().shares_clipboard());
+        assert_eq!(
+            add(&s, &e, &session, Clipboard::Both).unwrap().clipboard(),
+            Clipboard::Both
+        );
     }
 
     #[test]
@@ -1984,7 +2037,7 @@ mod tests {
         // Signed out (or the app locked) while the tunnel connected: it must not land after.
         let (_d, s, e, session) = signed_in();
         let _ = s.guac_sign_out_local(e.id);
-        let err = add(&s, &e, &session, false).unwrap_err();
+        let err = add(&s, &e, &session, Clipboard::Off).unwrap_err();
         assert_eq!(err.kind, "SignInNeeded");
         assert!(guard(&s.guac.tunnels).is_empty());
     }
@@ -1993,7 +2046,7 @@ mod tests {
     async fn locking_signs_every_server_out_and_closes_every_tunnel() {
         // Final review M5 (lead's ruling): as SSH sessions end on lock.
         let (_d, s, e, session) = signed_in();
-        let control = add(&s, &e, &session, false).unwrap();
+        let control = add(&s, &e, &session, Clipboard::Off).unwrap();
         let out = s.guac_lock();
         assert_eq!(out.len(), 1);
         assert!(
@@ -2016,7 +2069,7 @@ mod tests {
         let (tx, rx) = mpsc::channel::<String>(4);
         let credit = Arc::new(Credit::new());
         credit.sent(32 * 1024 * 1024);
-        let control = tunnel::Control::new(false);
+        let control = tunnel::Control::new(Clipboard::Off);
         tx.send("4.sync,1.1;".into()).await.unwrap();
         let task = tokio::spawn(forward(rx, credit, control.clone(), Arc::new(|_| true)));
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2029,7 +2082,7 @@ mod tests {
 
         // A batch the tab can't take: the tunnel is closed.
         let (tx, rx) = mpsc::channel::<String>(4);
-        let control = tunnel::Control::new(false);
+        let control = tunnel::Control::new(Clipboard::Off);
         tx.send("4.sync,1.1;".into()).await.unwrap();
         forward(
             rx,

@@ -35,7 +35,7 @@ it("a team section's creates go there; a vanished or read-only vault blocks", ()
   useHosts.setState({ vault: { id: "p", name: "Personal" }, vaults: [team()], navVault: "t1" });
   expect(createVaultId()).toBe("t1");
   useHosts.setState({ vaults: [team({ read_only: true })] });
-  expect(createBlock()).toBe("This vault is read-only for you");
+  expect(createBlock()).toBe("This vault is read-only on this device.");
   // The section's vault is gone: never fall back to personal silently.
   useHosts.setState({ vaults: [] });
   expect(createVaultId()).toBeNull();

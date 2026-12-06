@@ -64,7 +64,8 @@ pub struct Policy {
     /// Made by a test build with folder access: `.hopkeel/access.toml` holds a grant, or
     /// `.hopkeel/rules.toml` turns on the admin-only rule, or either does not parse (fail closed).
     /// Such a team vault opens read-only ([`crate::vault::FOLDER_ACCESS_VAULT`]); it is never
-    /// widened, since members would then be unable to open values never sealed to them.
+    /// widened silently, since members would then be unable to open values never sealed to them.
+    /// An admin's [`crate::vault::Vault::make_standard`] re-seals every value, then drops the files.
     pub folder_access: bool,
 }
 
@@ -138,13 +139,20 @@ impl Policy {
                 p.members.push(m);
             }
         }
+        p.folder_access = Policy::folder_access_in(tree)?;
+        Ok(p)
+    }
+
+    /// [`Policy::folder_access`] as `tree`'s two old files say, without loading the members.
+    pub(crate) fn folder_access_in(tree: &dyn Tree) -> Result<bool> {
+        let mut on = false;
         if let Some(bytes) = tree.read(ACCESS_FILE)? {
-            p.folder_access |= parse::<OldAccess>(&bytes).map_or(true, |a| !a.grant.is_empty());
+            on |= parse::<OldAccess>(&bytes).map_or(true, |a| !a.grant.is_empty());
         }
         if let Some(bytes) = tree.read(RULES_FILE)? {
-            p.folder_access |= parse::<OldRules>(&bytes).map_or(true, |r| r.admin_only_secrets);
+            on |= parse::<OldRules>(&bytes).map_or(true, |r| r.admin_only_secrets);
         }
-        Ok(p)
+        Ok(on)
     }
 
     pub fn member(&self, person: EntityId) -> Option<&Member> {

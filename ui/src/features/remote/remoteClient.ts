@@ -1,5 +1,7 @@
 // One remote desktop session's client: the library's display, keyboard, mouse, touch, clipboard and sound, wired to
 // the tunnel over the app's channel. React-free: `useRemoteSession` owns its life and mounts `stage` in the tab.
+import type { GuacClipboard } from "../../bindings";
+import { DOUBLE_ESC_MS } from "./capture";
 import { Guacamole } from "./guacamole";
 import { createTunnel, type DisplaySize, type TunnelEnd, type TunnelIpc } from "./tunnel";
 
@@ -12,7 +14,6 @@ const K = {
   tab: 0xff09,
   print: 0xff61,
 } as const;
-const ESCAPE = 0xff1b;
 /** The Send keys menu's combinations, pressed in order and released in reverse. */
 export const KEYS = {
   ctrlAltDel: [K.ctrl, K.alt, K.del],
@@ -22,22 +23,34 @@ export const KEYS = {
 } as const satisfies Record<string, readonly number[]>;
 export type KeyCombo = keyof typeof KEYS;
 
-/** How long Escape is held to hand the keyboard back to the app. */
-export const RELEASE_MS = 1000;
+/** The Windows/Command key as the library reads it (Meta) and as the desktop expects it (Super), left and right. */
+const META_TO_SUPER: Readonly<Record<number, number>> = { 0xffe7: 0xffeb, 0xffe8: 0xffec };
+const toSuper = (keysym: number) => META_TO_SUPER[keysym] ?? keysym;
+
+/** Whether text copied on the remote desktop may reach this computer. */
+export const toThisComputer = (c: GuacClipboard) => c === "ToThisComputer" || c === "Both";
+/** Whether text copied on this computer may reach the remote desktop. */
+export const toRemote = (c: GuacClipboard) => c === "ToRemote" || c === "Both";
 
 export type RemoteOpts = {
   ipc: TunnelIpc;
   /** The display to open with: the tab's size in device pixels. */
   size: () => DisplaySize;
-  /** The server's "Share the clipboard with remote sessions", as it is now (off: no clipboard either way). */
-  clipboard: () => boolean;
+  /** The server's "Share the clipboard" setting as it is now: which way text may pass. */
+  clipboard: () => GuacClipboard;
   /** Whether the tab is on screen: a tab in the background never writes this device's clipboard. */
   visible: () => boolean;
   /** The first frame is drawn. */
   onState: (s: "up") => void;
   onEnd: (e: TunnelEnd) => void;
-  /** Escape was held: the tab should give the keyboard back to the app. */
+  /** Esc was pressed twice: the tab should give the keyboard back to the app. */
   onRelease: () => void;
+  /** Whether the tab captures the keyboard now: only then is Esc Esc the release chord. */
+  captures: () => boolean;
+  /** Text the desktop copied, while it may come to this computer (the clipboard panel shows it). */
+  onClipboardText?: (text: string) => void;
+  /** The desktop's own size changed (its pixels). */
+  onDisplaySize?: (width: number, height: number) => void;
 };
 
 export type Remote = {
@@ -55,7 +68,7 @@ export type Remote = {
   sendKeys: (combo: readonly number[]) => void;
   /** Releases every key the desktop thinks is down (focus left the display). */
   releaseKeys: () => void;
-  /** Text from this device's clipboard to the desktop's (only with the clipboard shared). */
+  /** Text from this device's clipboard to the desktop's (only while text may go to the remote). */
   pushClipboard: (text: string) => void;
   setMuted: (muted: boolean) => void;
   /** Wraps a sound stream so it is dropped while muted (exposed for tests). */
@@ -73,15 +86,13 @@ export function createRemote(o: RemoteOpts): Remote {
   let muted = false;
   /** The box the display last fitted (CSS pixels): a new remote size re-fits it. */
   let box = { w: 0, h: 0 };
-  let held: ReturnType<typeof setTimeout> | undefined;
-  /** Escape is down and not yet a hold. */
-  let escDown = false;
+  /** When the last Esc that reached the desktop was pressed (ms); 0 after a release. */
+  let lastEsc = 0;
+  /** The second Esc of the chord is down: its keyup stays here too. */
+  let swallowUp = false;
   let up = false;
 
-  tunnel.onend = (e) => {
-    clearTimeout(held);
-    o.onEnd(e);
-  };
+  tunnel.onend = (e) => o.onEnd(e);
   client.onstatechange = (s) => {
     if (s === Guacamole.Client.State.CONNECTED && !up) {
       up = true;
@@ -96,49 +107,54 @@ export function createRemote(o: RemoteOpts): Remote {
     "keydown",
     (e) => {
       if (e.defaultPrevented) return void e.stopImmediatePropagation();
-      if (e.key !== "Escape") return;
-      // Escape is held back from the desktop: a tap is sent on release; a hold gives the keyboard back to the app
-      // and sends nothing (not the key repeats a held key would make).
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (e.repeat || escDown) return;
-      escDown = true;
-      held = setTimeout(() => {
-        escDown = false;
+      if (e.key !== "Escape" || e.repeat) return;
+      // Any Esc that isn't the chord's second press is a plain key: its keyup goes to the desktop (G7 review I1: a
+      // flag left from a chord whose keyup landed elsewhere would hold the next Esc down on the remote).
+      swallowUp = false;
+      // Ctrl+Esc and the like are the desktop's own keys, and with capture off Esc is just a key (G7 review M5).
+      const plain = !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && o.captures();
+      if (!plain) return void (lastEsc = 0);
+      // Esc reaches the desktop as typed. A second press inside the window is the release chord: it stays here, and
+      // the desktop has seen exactly one Esc.
+      const now = Date.now();
+      if (lastEsc && now - lastEsc < DOUBLE_ESC_MS) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        lastEsc = 0;
+        swallowUp = true;
         o.onRelease();
-      }, RELEASE_MS);
+        return;
+      }
+      lastEsc = now;
     },
     true,
   );
   stage.addEventListener(
     "keyup",
     (e) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || !swallowUp) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (!escDown) return;
-      escDown = false;
-      clearTimeout(held);
-      sendKeys([ESCAPE]);
+      swallowUp = false;
     },
     true,
   );
   const keyboard = new Guacamole.Keyboard(stage);
   keyboard.onkeydown = (keysym) => {
-    client.sendKeyEvent(1, keysym);
+    client.sendKeyEvent(1, toSuper(keysym));
     // false: the desktop took it, so the webview does nothing else with it (Tab never leaves the display).
     return false;
   };
-  keyboard.onkeyup = (keysym) => client.sendKeyEvent(0, keysym);
+  keyboard.onkeyup = (keysym) => client.sendKeyEvent(0, toSuper(keysym));
   stage.addEventListener("blur", () => {
-    clearTimeout(held);
-    escDown = false;
+    lastEsc = 0;
+    // The chord's keyup lands wherever focus went: nothing is left to swallow here.
+    swallowUp = false;
     keyboard.reset();
   });
 
   // The server asks for connection details (`required`), which the beta can't send (M3b-R7): end in plain words.
   client.onrequired = (parameters) => {
-    clearTimeout(held);
     tunnel.release();
     client.disconnect();
     const login = parameters.includes("username") || parameters.includes("password");
@@ -174,14 +190,16 @@ export function createRemote(o: RemoteOpts): Remote {
   };
 
   client.onclipboard = (stream, mimetype) => {
-    // Text only (M3b-R7), with the switch on now; the value is never logged or kept.
-    if (!o.clipboard() || !mimetype.startsWith("text/")) return;
+    // Text only (M3b-R7), while text may come to this computer; the value is never logged or kept.
+    if (!toThisComputer(o.clipboard()) || !mimetype.startsWith("text/")) return;
     const reader = new Guacamole.StringReader(stream);
     let text = "";
     reader.ontext = (t) => void (text += t);
-    // Written only while the tab is on screen and the switch is still on.
+    // Written only while the tab is on screen and the setting still allows it.
     reader.onend = () => {
-      if (o.clipboard() && o.visible()) void navigator.clipboard?.writeText(text).catch(() => {});
+      if (!toThisComputer(o.clipboard())) return;
+      o.onClipboardText?.(text);
+      if (o.visible()) void navigator.clipboard?.writeText(text).catch(() => {});
     };
   };
 
@@ -191,7 +209,10 @@ export function createRemote(o: RemoteOpts): Remote {
     if (!dw || !dh || box.w <= 0 || box.h <= 0) return;
     display.scale(Math.min(box.w / dw, box.h / dh));
   };
-  display.onresize = fitBox;
+  display.onresize = (w, h) => {
+    fitBox();
+    o.onDisplaySize?.(w, h);
+  };
 
   const sendKeys = (combo: readonly number[]) => {
     for (const k of combo) client.sendKeyEvent(1, k);
@@ -202,7 +223,6 @@ export function createRemote(o: RemoteOpts): Remote {
     stage,
     connect: () => client.connect(""),
     disconnect: () => {
-      clearTimeout(held);
       // The tab lets go first: no end is reported for it.
       tunnel.release();
       client.disconnect();
@@ -219,7 +239,7 @@ export function createRemote(o: RemoteOpts): Remote {
     sendKeys,
     releaseKeys: () => keyboard.reset(),
     pushClipboard: (text) => {
-      if (!o.clipboard() || !text) return;
+      if (!toRemote(o.clipboard()) || !text) return;
       const writer = new Guacamole.StringWriter(client.createClipboardStream("text/plain"));
       writer.sendText(text);
       writer.sendEnd();
