@@ -96,6 +96,8 @@ export function TabMenu({
           align="start"
           sideOffset={2}
           collisionPadding={4}
+          // A long menu (a host with jump hosts) under a low left-bar row slides up inside the window, never off it.
+          collisionAvoidance={{ side: "shift" }}
         >
           <Menu.Popup
             ref={popup}
