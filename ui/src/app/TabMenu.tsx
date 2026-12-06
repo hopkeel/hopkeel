@@ -9,12 +9,12 @@ import { CLOSE_KEY, IS_MAC } from "./platform";
 import { MenuIcon, MenuNote, focusLeft } from "./ItemMenu";
 import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
 import { TabEditItems } from "./TabEditItems";
+import { MENU_ICON } from "./menuIcons";
 
 /** Where tab `id`'s menu opens: at the tab, or at the "+N" button while the tab sits in it (out of the strip). */
-function tabBox(id: string): DOMRect {
+function tabAt(id: string): Element | undefined {
   const wrap = document.getElementById(`tab-${id}`)?.parentElement;
-  const at = wrap?.hasAttribute("data-over") ? document.querySelector(".tov-more") : wrap;
-  return at?.getBoundingClientRect() ?? new DOMRect();
+  return (wrap?.hasAttribute("data-over") ? document.querySelector(".tov-more") : wrap) ?? undefined;
 }
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
@@ -50,7 +50,21 @@ export function TabMenu({
   const id = menu?.id;
   // A new anchor for each tab: Base UI reads a function anchor only as the menu mounts, so a menu reopened on another
   // tab before it unmounted (a right-click there with this one open) stayed at the first tab.
-  const anchor = useMemo(() => (id === undefined ? null : { getBoundingClientRect: () => tabBox(id) }), [id]);
+  // Read live, and with the element as its context, so the menu follows its tab as the strip lays out again (review M1).
+  const anchor = useMemo(
+    () =>
+      id === undefined
+        ? null
+        : {
+            getBoundingClientRect: () => tabAt(id)?.getBoundingClientRect() ?? new DOMRect(),
+            get contextElement() {
+              return tabAt(id);
+            },
+          },
+    [id],
+  );
+  // Its tab closed under it (a shortcut, another menu's Close other tabs): the menu goes with it.
+  const gone = id !== undefined && !order.includes(id);
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
   const split = usePanes((s) => id !== undefined && s.trees[id]?.kind === "split");
@@ -80,7 +94,7 @@ export function TabMenu({
   const remote = useSessions((s) => id !== undefined && !!s.sessions[id]?.target.remote);
   return (
     <Menu.Root
-      open={open}
+      open={open && !gone}
       onOpenChange={onOpenChange}
       // Opened from the keyboard (no trigger to press): start on the first item, as a trigger's menu does.
       onOpenChangeComplete={(o) => {
@@ -96,8 +110,6 @@ export function TabMenu({
           align="start"
           sideOffset={2}
           collisionPadding={4}
-          // A long menu (a host with jump hosts) under a low left-bar row slides up inside the window, never off it.
-          collisionAvoidance={{ side: "shift" }}
         >
           <Menu.Popup
             ref={popup}
@@ -123,7 +135,7 @@ export function TabMenu({
             {id !== undefined && (
               <>
                 <Menu.Item className="tab-mi" onClick={() => useSessions.getState().setPinned(id, !isPinned)}>
-                  <MenuIcon name="pin" />
+                  <MenuIcon name={MENU_ICON.pin} />
                   {isPinned ? "Unpin tab" : "Pin tab"}
                 </Menu.Item>
                 {!remote && (
@@ -137,12 +149,12 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
-                      <MenuIcon name="list" />
+                      <MenuIcon name={MENU_ICON.log} />
                       Connection log
                     </Menu.Item>
                     {saving ? (
                       <Menu.Item className="tab-mi" onClick={() => savePane && void stopSaving(savePane)}>
-                        <MenuIcon name="stop" />
+                        <MenuIcon name={MENU_ICON.stop} />
                         Stop saving output
                       </Menu.Item>
                     ) : (
@@ -151,7 +163,7 @@ export function TabMenu({
                         {...save.props}
                         onClick={() => savePane && void saveOutput(savePane)}
                       >
-                        <MenuIcon name="download" />
+                        <MenuIcon name={MENU_ICON.download} />
                         Save output…
                         {save.note}
                       </Menu.Item>
@@ -167,7 +179,7 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
-                      <MenuIcon name="panelSplit" />
+                      <MenuIcon name={MENU_ICON.splitRight} />
                       Split right
                       {splitRight.note}
                     </Menu.Item>
@@ -179,14 +191,14 @@ export function TabMenu({
                         setActive(id);
                       }}
                     >
-                      <MenuIcon name="panelDown" />
+                      <MenuIcon name={MENU_ICON.splitDown} />
                       Split down
                       {splitDown.note}
                     </Menu.Item>
                   </>
                 )}
                 <Menu.Item className="tab-mi" aria-keyshortcuts="Control+Space" onClick={() => togglePick(id)}>
-                  <MenuIcon name="grid" />
+                  <MenuIcon name={MENU_ICON.pick} />
                   {picked ? "Unpick from split view" : "Pick for split view"}
                   <kbd aria-hidden="true">{PICK_KEY}</kbd>
                 </Menu.Item>
@@ -197,6 +209,7 @@ export function TabMenu({
                       {...broadcast.props}
                       onClick={() => usePanes.setState({ picking: id })}
                     >
+                      <MenuIcon name={MENU_ICON.broadcast} />
                       Broadcast…
                       {broadcast.note}
                     </Menu.Item>
@@ -210,7 +223,7 @@ export function TabMenu({
                         toPane.current = focusedOf(id);
                       }}
                     >
-                      <MenuIcon name="close" />
+                      <MenuIcon name={MENU_ICON.close} />
                       Close pane
                       {closePaneWhy.note}
                     </Menu.Item>
@@ -223,16 +236,16 @@ export function TabMenu({
                   aria-keyshortcuts={IS_MAC ? "Meta+W" : "Control+W"}
                   onClick={() => onClose(id)}
                 >
-                  <MenuIcon name="close" />
+                  <MenuIcon name={MENU_ICON.close} />
                   Close tab<kbd aria-hidden="true">{CLOSE_KEY}</kbd>
                   {closeTab.note}
                 </Menu.Item>
                 <Menu.Item className="tab-mi" onClick={() => closeAll(order.filter((x) => x !== id))}>
-                  <MenuIcon name="close" />
+                  <MenuIcon name={MENU_ICON.close} />
                   Close other tabs
                 </Menu.Item>
                 <Menu.Item className="tab-mi" onClick={() => closeAll(order.slice(order.indexOf(id) + 1))}>
-                  <MenuIcon name="close" />
+                  <MenuIcon name={MENU_ICON.close} />
                   Close tabs to the right
                 </Menu.Item>
               </>

@@ -269,6 +269,14 @@ it("a host reached through two jump hosts: Edit host… for it, then Edit <jump 
   expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
 });
 
+it("a tab menu whose tab closes under it closes too (review M1)", async () => {
+  render(<Shell />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /legacy/ }));
+  await screen.findByRole("menu", { name: "Tab actions" });
+  act(() => useUi.getState().closeTab(old));
+  await vi.waitFor(() => expect(screen.queryByRole("menu", { name: "Tab actions" })).toBeNull());
+});
+
 it("right-clicking an inactive tab while another tab's menu is open opens the menu at that tab, acting on it", async () => {
   setActive(db);
   render(<Shell />);

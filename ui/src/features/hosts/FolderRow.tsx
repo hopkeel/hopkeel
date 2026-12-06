@@ -2,6 +2,7 @@ import { useState, type DragEvent, type FocusEvent, type KeyboardEvent, type Mou
 import { Icon } from "../../app/icons";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { CUT_DESC, clipKey } from "./clipboard";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** A subfolder of the folder open in the list: how many hosts sit anywhere below it, and whether any sit deeper
  * than the subfolder itself. */
@@ -73,7 +74,7 @@ export function FolderRow({ view, folder, folders, tabIndex, rowRef, onNavigate,
   const open = () => folders.open(folder.name);
   // Acting on the row (from its ⋯ too) makes it the list's tab stop, so a dialog that closes can hand focus back to it.
   const items: MenuItem[] = [
-    { id: "open", label: "Open", kbd: "Enter", keys: "Enter", onClick: open },
+    { id: "open", label: "Open", icon: MENU_ICON.open, kbd: "Enter", keys: "Enter", onClick: open },
     ...folders.items(folder.name),
   ].map((it) => ({ ...it, onClick: () => (onCurrent(), it.onClick()) }));
   const actions = <ItemMenu m={menu} items={items} label={`Actions for folder ${folder.name}`} stopClick />;

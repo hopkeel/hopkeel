@@ -3,6 +3,7 @@ import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { keyOf } from "../../app/shortcuts";
 import { requestEditor } from "../../state/ui";
 import { openJoin } from "../vaults/join/JoinVault";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** Hosts › + New… (M3Invite 3a): a host in the folder open here, or a team vault to add or join. */
 export function NewMenu({
@@ -28,6 +29,7 @@ export function NewMenu({
         {
           id: "host",
           label: "New host",
+          icon: MENU_ICON.add,
           kbd: keyOf("New host"),
           disabled: block ?? undefined,
           onClick: () => requestEditor({ kind: "host", id: null, folder, vaultId }),
@@ -35,10 +37,11 @@ export function NewMenu({
         {
           id: "add",
           label: "Add team vault…",
+          icon: MENU_ICON.add,
           sep: true,
           onClick: () => requestEditor({ kind: "vault", mode: "clone" }),
         },
-        { id: "join", label: "Join team vault…", onClick: () => openJoin() },
+        { id: "join", label: "Join team vault…", icon: MENU_ICON.join, onClick: () => openJoin() },
       ]}
     />
   );

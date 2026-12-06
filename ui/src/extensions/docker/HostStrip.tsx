@@ -5,6 +5,7 @@ import type { DockerCtx } from "./ui";
 import { place } from "../session";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { sessionEditItems } from "../../app/editTargets";
+import { MENU_ICON } from "../../app/menuIcons";
 
 const Stat = ({ k, children }: { k: string; children: ReactNode }) => (
   <div className="dk-stat">
@@ -85,12 +86,12 @@ export function HostStrip({
         popupClass="dk-menu"
         itemClass="dk-mi"
         items={[
-          { id: "refresh", label: "Refresh now", onClick: onRefresh },
-          // The host it runs on, read as the menu opens (owner, 2026-12-05); none on a local tab.
+          { id: "refresh", label: "Refresh now", icon: MENU_ICON.refresh, onClick: onRefresh },
+          // The host it runs on and its jump hosts, read as the menu opens (owner, 2026-12-05); none on a local tab.
           ...(menu.openFor !== null && !d.local
             ? sessionEditItems(d.hostId)
-                .filter((x) => x.id === "edit-host")
-                .map((x) => ({ ...x, sep: true }))
+                .filter((x) => x.id === "edit-host" || x.id.startsWith("edit-hop-"))
+                .map((x, i) => (i === 0 ? { ...x, sep: true } : x))
             : []),
         ]}
       />

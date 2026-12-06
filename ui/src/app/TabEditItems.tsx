@@ -19,7 +19,7 @@ export function TabEditItems({ sessionId, tabId }: { sessionId: string | undefin
       <Menu.Separator className="tab-menu-sep" />
       {items.map((it) => (
         <Menu.Item key={it.id} className="tab-mi" onClick={it.onClick}>
-          <MenuIcon name="edit" />
+          <MenuIcon name={it.icon} />
           {it.label}
         </Menu.Item>
       ))}

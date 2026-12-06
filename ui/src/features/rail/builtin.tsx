@@ -200,7 +200,7 @@ registerRailCard({
       h && (
         <p className="route-path">
           {[...h.chain_labels, h.label].map((label, i) => (
-            <Fragment key={`${i}-${label}`}>
+            <Fragment key={i < h.chain_labels.length ? (h.chain_ids[i] ?? label) : h.id}>
               {i > 0 && " → "}
               <span className="route-stop">
                 {label}

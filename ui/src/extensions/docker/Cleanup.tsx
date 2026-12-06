@@ -7,6 +7,7 @@ import { ICON, type DockerCtx } from "./ui";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { remoteText } from "../../app/remoteText";
 import { place } from "../session";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** Each prune row value, its menu label, what its items are called, and its size from `system df`. */
 const KINDS: readonly {
@@ -158,6 +159,8 @@ export function Cleanup({ df, d }: { df: Df; d: DockerCtx }) {
         items={KINDS.map((k) => ({
           id: k.kind,
           label: k.label,
+          // Each prunes: removed for good.
+          icon: MENU_ICON.delete,
           extra: <span className="dk-msize">{fmtSize(k.size(df))}</span>,
           danger: k.kind === "system",
           sep: k.kind === "system",

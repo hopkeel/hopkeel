@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { MenuItem } from "../../app/ItemMenu";
 import { clipItems, type HostClipboard } from "./clipboard";
 import { useFolderNameCheck } from "./useFolderNameCheck";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** What the folder tree's menu can do; the Hosts tab owns the dialogs and the editor. */
 export type FolderActions = {
@@ -22,12 +23,13 @@ export function treeItems(path: string[], act: FolderActions, clip?: HostClipboa
   const folder = path.length > 0;
   const sel = { hosts: [], folders: [path] };
   return [
-    { id: "new", label: "New folder…", onClick: () => act.onNewFolder(path, vault) },
+    { id: "new", label: "New folder…", icon: MENU_ICON.newFolder, onClick: () => act.onNewFolder(path, vault) },
     ...(folder
       ? [
           {
             id: "rename",
             label: "Rename",
+            icon: MENU_ICON.rename,
             kbd: "F2",
             keys: "F2",
             onClick: () => act.onRename(path, vault),
@@ -44,10 +46,16 @@ export function treeItems(path: string[], act: FolderActions, clip?: HostClipboa
       : []),
     ...(folder
       ? [
-          { id: "settings", label: "Folder settings…", onClick: () => act.onSettings(path, vault) },
+          {
+            id: "settings",
+            label: "Folder settings…",
+            icon: MENU_ICON.settings,
+            onClick: () => act.onSettings(path, vault),
+          },
           {
             id: "delete",
             label: "Delete…",
+            icon: MENU_ICON.delete,
             kbd: "Del",
             keys: "Delete",
             danger: true,

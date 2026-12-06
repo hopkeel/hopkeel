@@ -3,6 +3,7 @@ import { setSetting, useSettings } from "../state/tabs";
 import { useUi } from "../state/ui";
 import { ItemMenu, useItemMenu, type MenuItem } from "./ItemMenu";
 import { reopenClosed, useClosedTabs } from "./sessionMarks";
+import { MENU_ICON } from "./menuIcons";
 
 /** Moves the session tabs to the other side (the strip menu, the palette and Settings all come here). */
 export const flipTabMode = () => setSetting({ tabMode: useSettings.getState().tabMode === "top" ? "left" : "top" });
@@ -21,10 +22,15 @@ export function useStripMenu(onNew?: () => void) {
   const mode = useSettings((s) => s.tabMode);
   const closed = useClosedTabs((s) => s.tabs.length > 0);
   const items: MenuItem[] = [
-    { id: "move", label: mode === "top" ? "Move tabs to the left" : "Move tabs to the top", onClick: flipTabMode },
-    ...(onNew ? [{ id: "new", label: "New tab", sep: true, onClick: onNew }] : []),
-    ...(closed ? [{ id: "reopen", label: "Reopen closed tab", onClick: reopenClosed }] : []),
-    { id: "settings", label: "Tab settings…", sep: true, onClick: openTabSettings },
+    {
+      id: "move",
+      label: mode === "top" ? "Move tabs to the left" : "Move tabs to the top",
+      icon: MENU_ICON.none,
+      onClick: flipTabMode,
+    },
+    ...(onNew ? [{ id: "new", label: "New tab", icon: MENU_ICON.add, sep: true, onClick: onNew }] : []),
+    ...(closed ? [{ id: "reopen", label: "Reopen closed tab", icon: MENU_ICON.reopen, onClick: reopenClosed }] : []),
+    { id: "settings", label: "Tab settings…", icon: MENU_ICON.settings, sep: true, onClick: openTabSettings },
   ];
   return {
     /** Only the empty area: tabs, rows and buttons keep their own menus (or none). */

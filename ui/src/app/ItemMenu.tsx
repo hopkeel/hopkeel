@@ -28,36 +28,9 @@ export type MenuItem = {
   readonly sep?: boolean;
   /** Shown after the label (Docker's Clean up sizes); the label alone names the item. */
   readonly extra?: ReactNode;
-  /** Its leading icon, when the label's verb doesn't pick the right one (`menuIcon`); null for none. */
-  readonly icon?: IconName | null;
+  /** Its leading icon, from `MENU_ICON` (one place, so an action shows one glyph in every menu); null for none. */
+  readonly icon: IconName | null;
 };
-
-/** A menu item's leading icon by its label's verb (owner, 2026-12-05), so every menu gets one without each list
- * naming it; first match wins. A verb with no fitting glyph gets none, and its label still lines up. */
-const VERB_ICONS: readonly [RegExp, IconName][] = [
-  [/^(Edit|Rename)\b/, "edit"],
-  [/settings…?$/i, "settings"],
-  [/^(Delete|Remove|Discard|Revoke)\b/, "trash"],
-  [/^Copy\b/, "copy"],
-  [/^Close\b/, "close"],
-  [/^(Connect|Reconnect|Start|Resume|Unpause|Run)\b/, "play"],
-  [/^Stop\b/, "stop"],
-  [/^Pause\b/, "pause"],
-  [/^(Retry|Refresh|Reopen)\b/, "refresh"],
-  [/^Sync\b/, "sync"],
-  [/^Split right\b/, "panelSplit"],
-  [/^Split down\b/, "panelDown"],
-  [/^New folder\b/, "folderAdd"],
-  [/^(New|Add)\b/, "add"],
-  [/^(Show in|Browse files)\b/, "reveal"],
-  [/^Upload\b/, "upload"],
-  [/^(Download|Save output)\b/, "download"],
-  [/^Find\b/, "search"],
-  [/^(View|Review)\b/, "eye"],
-  [/^Hide\b/, "eyeOff"],
-  [/^(Pin|Unpin)\b/, "pin"],
-];
-export const menuIcon = (label: string): IconName | null => VERB_ICONS.find(([re]) => re.test(label))?.[1] ?? null;
 
 /** A menu item's leading icon, in the 14 px slot every item keeps on its left (CSS); nothing for none. */
 export const MenuIcon = ({ name }: { name: IconName | null }) =>
@@ -300,9 +273,9 @@ export function ItemMenu({
                     aria-keyshortcuts={it.keys}
                     onClick={it.onClick}
                   >
-                    <MenuIcon name={it.icon === undefined ? menuIcon(it.label) : it.icon} />
+                    <MenuIcon name={it.icon} />
                     {it.label}
-                    {it.extra}
+                    {it.extra && <span className="mi-extra">{it.extra}</span>}
                     {it.kbd && <kbd aria-hidden="true">{it.kbd}</kbd>}
                     {it.disabled && <MenuNote id={`${uid}-${it.id}`}>{it.disabled}</MenuNote>}
                   </Menu.Item>

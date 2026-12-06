@@ -17,6 +17,7 @@ import { parentOf, setFiles, useListing, useSftpSession, useTabFiles } from "./u
 import { useFocused } from "../panes/panes";
 import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import "./files.css";
+import { MENU_ICON } from "../../app/menuIcons";
 
 export const NO_DROP_HINT = "Drop isn't available on this platform yet — use Upload";
 /** "deploy@prod-db" for a saved host; a quick connect's tab title already reads that way. */
@@ -57,13 +58,14 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
   const blankItems: MenuItem[] = [
     ...(id && path
       ? [
-          { id: "upload", label: "Upload…", onClick: ops.pickUpload },
-          { id: "mkdir", label: "New folder…", onClick: () => setDialog({ kind: "mkdir" }) },
+          { id: "upload", label: "Upload…", icon: MENU_ICON.upload, onClick: ops.pickUpload },
+          { id: "mkdir", label: "New folder…", icon: MENU_ICON.newFolder, onClick: () => setDialog({ kind: "mkdir" }) },
         ]
       : []),
     {
       id: "hidden",
       label: hidden ? "Hide hidden files" : "Show hidden files",
+      icon: hidden ? MENU_ICON.hide : MENU_ICON.show,
       onClick: () => setFiles(tabId, { hidden: !hidden }),
     },
   ];

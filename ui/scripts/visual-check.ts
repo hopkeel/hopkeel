@@ -73,6 +73,7 @@ const SCENES: [string, number, number, string?][] = [
   ["images-local", 1400, 820],
   ["images-rm", 1400, 820],
   ["images-prune", 1400, 820],
+  ["images-cleanup", 1400, 820],
   ["images-empty", 1400, 820],
   ...["ok", "warn", "crit"].flatMap((l): [string, number, number][] => [
     [`disk-${l}-1`, 1400, 820],
