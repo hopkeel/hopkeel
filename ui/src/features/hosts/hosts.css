@@ -70,8 +70,12 @@
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  font: inherit;
   padding: 6px 8px;
+}
+/* Fields take the page's font, except a `.mono` field (an address, a key, an invite), which keeps the mono one. */
+:is(.hosts-tab, .keychain, .dlg, .flyover)
+  :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):not(.mono) {
+  font: inherit;
 }
 :is(.hosts-tab, .keychain, .dlg, .flyover)
   :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):disabled {
