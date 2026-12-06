@@ -506,6 +506,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   |---|---|---|
   | Close / dismiss | × | icon |
   | New / add | + | icon (icon + text if primary: `+ New host`) |
+  | New folder | folder with + | icon; never the bare +, which beside a New… menu would read as that menu |
   | Refresh / reload | circular arrow | icon |
   | Run / run again / connect | play triangle or circular arrow | icon + text when primary |
   | Stop / cancel a running task | filled square | icon for one task on its row; text when it stops many at once or is destructive (rule 2), and inside dialogs |

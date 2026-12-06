@@ -95,7 +95,7 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
           Upload
         </button>
         <IconButton
-          icon="add"
+          icon="folderAdd"
           label="New folder"
           disabled={!id || !path}
           onClick={() => setDialog({ kind: "mkdir" })}
