@@ -1,1 +1,3 @@
+# Every text file is checked out with LF on every system (the format check reads it byte for byte).
+* text=auto eol=lf
 ui/src/bindings.ts text eol=lf

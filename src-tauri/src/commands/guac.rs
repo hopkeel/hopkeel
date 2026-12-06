@@ -1431,7 +1431,9 @@ pub async fn guac_close(state: State<'_, Arc<AppState>>, session_id: String) -> 
     Ok(())
 }
 
+// Linux only: it reaches into WebKitGTK, and `Builder::any_thread` has no macOS form.
 #[cfg(test)]
+#[cfg(target_os = "linux")]
 #[path = "guac_it.rs"]
 mod guac_it;
 
