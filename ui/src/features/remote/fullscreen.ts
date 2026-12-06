@@ -32,8 +32,12 @@ export function onWindowFullscreenEnd(ended: () => void): () => void {
         });
       })
       .then((un) => {
-        if (gone) un();
-        else stop = un;
+        if (gone) return un();
+        stop = un;
+        // Already full screen before the listener was there (G7 review R2-1): its resize came first.
+        void w.isFullscreen().then((now) => {
+          if (now) seen = true;
+        });
       })
       .catch(() => {});
   } catch {
@@ -70,8 +74,9 @@ let busy: Promise<void> | null = null;
 let renew: ReturnType<typeof setInterval> | null = null;
 
 function flush() {
-  if (busy) return;
-  const step = async (): Promise<void> => {
+  // Nothing to send returns here: a step with nothing to await would clear `busy` before it was set, and stick.
+  if (busy || sent === wanted) return;
+  busy = (async () => {
     while (sent !== wanted) {
       const want = wanted;
       sent = want;
@@ -80,9 +85,9 @@ function flush() {
       // Only the answer to the latest wish says what the window holds.
       if (want === wanted) useRemoteTabs.setState({ osGrab: want && held });
     }
+  })().finally(() => {
     busy = null;
-  };
-  busy = step();
+  });
 }
 
 /** Asks Rust to grab (or let go of) the keyboard. Calls go one at a time and only the latest wish is sent, so a quick

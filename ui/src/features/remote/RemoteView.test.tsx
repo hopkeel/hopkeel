@@ -5,7 +5,7 @@ import type { GuacServer } from "../../bindings";
 import { useSessions, type RemoteTarget } from "../../state/sessions";
 import type * as RemoteClient from "./remoteClient";
 import type { Remote, RemoteOpts } from "./remoteClient";
-import { enterFullscreen } from "./fullscreen";
+import { enterFullscreen, grabKeyboard } from "./fullscreen";
 
 const cmd = vi.hoisted(() => ({
   guacSignIn: vi.fn(),
@@ -776,6 +776,53 @@ describe("full screen, more", () => {
     expect(document.activeElement).toBe(within(bar).getByRole("button", { name: "Capture keyboard" }));
     expect(bar.matches(":focus-within")).toBe(true);
     expect(useRemoteTabs.getState().fullscreen).toBe(id);
+  });
+
+  // A let-go with nothing held once left the call queue stuck, and every later grab was dropped.
+  it("a let-go with nothing to let go of never blocks the next grab", async () => {
+    act(() => grabKeyboard(false));
+    act(() => grabKeyboard(false));
+    await act(async () => {});
+    act(() => grabKeyboard(true));
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(true);
+    act(() => grabKeyboard(false));
+    await act(async () => {});
+    expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(false);
+  });
+
+  // G7 review R2-1: the full-screen resize arrived before the listener; the exit is still noticed.
+  it("notices the window leaving full screen when it was full screen before the listener attached", async () => {
+    const id = openTab();
+    act(() => last().opts.onState("up"));
+    win.full = true;
+    act(() => enterFullscreen(id));
+    await act(async () => {});
+    await act(async () => {});
+    win.full = false;
+    await act(async () => win.resized?.());
+    expect(useRemoteTabs.getState().fullscreen).toBeNull();
+  });
+
+  // G7 review R2-2: each renewal's answer sets the hint, so a grab the system dropped stops the promise, and one taken
+  // again brings it back.
+  it("the hint follows each renewal's answer", async () => {
+    vi.useFakeTimers();
+    try {
+      openTab();
+      act(() => last().opts.onState("up"));
+      act(() => last().stage.focus());
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10)));
+      expect(screen.getByRole("status")).toHaveTextContent("the Windows key and Alt+Tab included");
+      cmd.guacGrabKeyboard.mockResolvedValue(false);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2100)));
+      expect(screen.getByRole("status")).toHaveTextContent("Keys typed in the desktop go to the remote.");
+      cmd.guacGrabKeyboard.mockResolvedValue(true);
+      await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
+      expect(screen.getByRole("status")).toHaveTextContent("the Windows key and Alt+Tab included");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the window leaving OS full screen by itself ends ours", async () => {

@@ -126,6 +126,8 @@ mod imp {
         tauri::async_runtime::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                // A renewal landing between this lapse and the release is undone by it; the next
+                // renewal (2 s) grabs again. Only after a stall of over 5 s (G7 review R2-3).
                 if lease(|l| l.lapsed(Instant::now())) {
                     release(&app);
                 }
@@ -134,7 +136,10 @@ mod imp {
     }
 
     pub fn watch_webview(app: &AppHandle) {
-        let Some(window) = app.get_webview_window("main") else {
+        let window = app.get_webview_window("main");
+        // The main window comes from the config; without it the crash release is gone (R2-4).
+        debug_assert!(window.is_some(), "no main window to watch");
+        let Some(window) = window else {
             return;
         };
         let handle = app.clone();
@@ -152,6 +157,12 @@ mod imp {
                     }
                 });
         });
+    }
+
+    /// Whether a grab (or a renewal) may be taken: a window in the background never takes the
+    /// keyboard from the app the user is in. Whether a grab is already held never matters.
+    pub(super) const fn may_grab(active: bool) -> bool {
+        active
     }
 
     /// GTK work, on the main thread only.
@@ -174,14 +185,12 @@ mod imp {
             }
             return false;
         }
-        // A renewal of a grab still held: nothing to do.
-        if GRABBED.load(Ordering::SeqCst) {
-            return true;
-        }
-        // A window in the background never takes the keyboard from the app the user is in.
-        if !gtk_window.is_active() {
+        if !may_grab(gtk_window.is_active()) {
             return false;
         }
+        // Every renewal grabs again (G7 review R2-2): GDK treats a grab on the same window as a
+        // refresh, and one the system dropped by itself (unmapped, Wayland's restore keys) comes
+        // back, so the answer, and the hint built on it, stay true.
         let status = seat.grab(
             &gdk_window,
             gtk::gdk::SeatCapabilities::KEYBOARD,
@@ -218,6 +227,16 @@ mod imp {
             l.renew(t0 + s(10));
             l.end();
             assert!(!l.lapsed(t0 + s(30)));
+        }
+
+        /// G7 review R2-2: a held grab is taken again on each renewal, so the decision never
+        /// depends on what this app thinks it holds, only on the window being active.
+        #[test]
+        fn a_renewal_grabs_again_while_the_window_is_active() {
+            GRABBED.store(true, Ordering::SeqCst);
+            assert!(may_grab(true));
+            assert!(!may_grab(false));
+            GRABBED.store(false, Ordering::SeqCst);
         }
 
         #[test]
