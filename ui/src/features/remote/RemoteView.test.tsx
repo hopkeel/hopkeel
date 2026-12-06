@@ -791,6 +791,22 @@ describe("full screen, more", () => {
     expect(cmd.guacGrabKeyboard).toHaveBeenLastCalledWith(false);
   });
 
+  // G7 review R3-3: a wish that lands while the queue winds down, at every point of that gap, is still sent.
+  it("a wish made while the call queue winds down is still sent", async () => {
+    const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+    for (let n = 0; n < 8; n++) {
+      cmd.guacGrabKeyboard.mockImplementationOnce(async () => {
+        let p = Promise.resolve();
+        for (let i = 0; i < n; i++) p = p.then(() => {});
+        void p.then(() => grabKeyboard(false));
+        return true;
+      });
+      act(() => grabKeyboard(true));
+      await settle();
+      expect(cmd.guacGrabKeyboard, `the let-go after ${n} microtasks`).toHaveBeenLastCalledWith(false);
+    }
+  });
+
   // G7 review R2-1: the full-screen resize arrived before the listener; the exit is still noticed.
   it("notices the window leaving full screen when it was full screen before the listener attached", async () => {
     const id = openTab();

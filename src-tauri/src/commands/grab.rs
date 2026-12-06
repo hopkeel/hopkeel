@@ -185,7 +185,13 @@ mod imp {
             }
             return false;
         }
+        let was = GRABBED.load(Ordering::SeqCst);
         if !may_grab(gtk_window.is_active()) {
+            // A renewal of a held grab on a window gone to the background lets go of it.
+            if after_grab(was, false).1 {
+                GRABBED.store(false, Ordering::SeqCst);
+                seat.ungrab();
+            }
             return false;
         }
         // Every renewal grabs again (G7 review R2-2): GDK treats a grab on the same window as a
@@ -200,8 +206,19 @@ mod imp {
             None,
         );
         let ok = status == gtk::gdk::GrabStatus::Success;
-        GRABBED.store(ok, Ordering::SeqCst);
-        ok
+        let (held, ungrab) = after_grab(was, ok);
+        if ungrab {
+            seat.ungrab();
+        }
+        GRABBED.store(held, Ordering::SeqCst);
+        held
+    }
+
+    /// After a grab or renewal answered `ok`: whether this app holds the grab now, and whether to
+    /// let go of the one it held (G7 review R3-1): a failed renewal must not forget a grab still
+    /// in place, or no later release would undo it.
+    pub(super) const fn after_grab(was: bool, ok: bool) -> (bool, bool) {
+        (ok, was && !ok)
     }
 
     #[cfg(test)]
@@ -229,14 +246,15 @@ mod imp {
             assert!(!l.lapsed(t0 + s(30)));
         }
 
-        /// G7 review R2-2: a held grab is taken again on each renewal, so the decision never
-        /// depends on what this app thinks it holds, only on the window being active.
+        /// G7 review R3-1: a failed renewal lets go of the grab it held, and nothing else.
         #[test]
-        fn a_renewal_grabs_again_while_the_window_is_active() {
-            GRABBED.store(true, Ordering::SeqCst);
-            assert!(may_grab(true));
-            assert!(!may_grab(false));
-            GRABBED.store(false, Ordering::SeqCst);
+        fn a_failed_renewal_lets_go_of_the_grab_it_held() {
+            // (held now, ungrab) for (held before, this grab succeeded)
+            assert_eq!(after_grab(true, false), (false, true));
+            assert_eq!(after_grab(true, true), (true, false));
+            assert_eq!(after_grab(false, true), (true, false));
+            assert_eq!(after_grab(false, false), (false, false));
+            assert!(may_grab(true) && !may_grab(false));
         }
 
         #[test]

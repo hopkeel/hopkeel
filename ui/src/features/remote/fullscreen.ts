@@ -87,6 +87,8 @@ function flush() {
     }
   })().finally(() => {
     busy = null;
+    // A wish made after the loop's last check and before now found the queue busy (G7 review R3-3).
+    if (sent !== wanted) flush();
   });
 }
 
