@@ -100,22 +100,45 @@ fn ignore_not_found(r: std::result::Result<(), git2::Error>) -> Result<()> {
     }
 }
 
+/// Vault files are bytes, never text: no line-ending or keyword conversion on checkout, reset or
+/// staging, whatever the user's git config says (Git for Windows sets `core.autocrlf=true`
+/// system-wide). Repo attributes outrank every config level and any in-tree `.gitattributes`.
+const NO_CONVERSION: &str = "* -text -ident\n";
+
+fn without_conversion(repo: Repository) -> GitStore {
+    // Best effort: a repo whose `.git` can't be written can't be checked out or committed to
+    // either, and a read-only vault must still open for reading.
+    let file = repo.path().join("info").join("attributes");
+    // Unreadable (not UTF-8, no permission): left alone rather than overwritten.
+    let now = match std::fs::read_to_string(&file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    };
+    if let Some(now) = now.filter(|t| !t.lines().any(|l| l.trim() == NO_CONVERSION.trim())) {
+        let sep = if now.is_empty() || now.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        let _ = std::fs::create_dir_all(repo.path().join("info"))
+            .and_then(|()| std::fs::write(&file, format!("{now}{sep}{NO_CONVERSION}")));
+    }
+    GitStore { repo }
+}
+
 impl GitStore {
     pub fn init(root: &Path) -> Result<GitStore> {
-        Ok(GitStore {
-            repo: Repository::init(root)?,
-        })
+        Ok(without_conversion(Repository::init(root)?))
     }
 
     pub fn open(root: &Path) -> Result<GitStore> {
-        Ok(GitStore {
-            // NO_SEARCH: a vault nested in another repo must not commit into the parent.
-            repo: Repository::open_ext(
-                root,
-                git2::RepositoryOpenFlags::NO_SEARCH,
-                [] as [&Path; 0],
-            )?,
-        })
+        // NO_SEARCH: a vault nested in another repo must not commit into the parent.
+        Ok(without_conversion(Repository::open_ext(
+            root,
+            git2::RepositoryOpenFlags::NO_SEARCH,
+            [] as [&Path; 0],
+        )?))
     }
 
     fn object_size(&self, id: Oid) -> Result<usize> {
@@ -960,8 +983,9 @@ mod tests {
         assert!(d.path().join("evil").symlink_metadata().is_err());
     }
 
-    /// Git for Windows ships `core.autocrlf=true` system-wide; a checkout must still write the
-    /// committed bytes, or the next commit (which stores raw file bytes) changes every file.
+    /// Git for Windows ships `core.autocrlf=true` system-wide; checkout, reset and staging must
+    /// still keep the committed bytes, or the next commit (which stores raw file bytes) changes
+    /// every file, and a staged entry that differs from HEAD blocks the next safe checkout.
     #[test]
     fn checkout_writes_the_committed_bytes_whatever_the_line_ending_config() {
         let d = TempDir::new().unwrap();
@@ -976,6 +1000,31 @@ mod tests {
         let t = mk(&s, files(&s, &[("a", "line\nnext\n")]), &[], 10);
         s.fast_forward(&t).unwrap();
         assert_eq!(fs::read(d.path().join("a")).unwrap(), b"line\nnext\n");
+        // The reset path too, and a staged file keeps its exact bytes in the index.
+        let u = mk(&s, files(&s, &[("a", "other\nlines\n")]), &[&t], 20);
+        s.reset_to(&u).unwrap();
+        assert_eq!(fs::read(d.path().join("a")).unwrap(), b"other\nlines\n");
+        fs::write(d.path().join("b"), b"crlf\r\nhere\r\n").unwrap();
+        let mut idx = s.repo.index().unwrap();
+        idx.add_path(Path::new("b")).unwrap();
+        let staged = idx.get_path(Path::new("b"), 0).unwrap().id;
+        assert_eq!(staged, s.repo.blob(b"crlf\r\nhere\r\n").unwrap());
+    }
+
+    /// The no-conversion line is added once, after what the repo's attributes already say.
+    #[test]
+    fn open_adds_the_no_conversion_line_once_keeping_existing_attributes() {
+        let d = TempDir::new().unwrap();
+        let s = GitStore::init(d.path()).unwrap();
+        let file = s.repo.path().join("info").join("attributes");
+        fs::write(&file, "*.bin binary").unwrap();
+        drop(s);
+        GitStore::open(d.path()).unwrap();
+        GitStore::open(d.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("*.bin binary\n{NO_CONVERSION}")
+        );
     }
 
     #[test]
