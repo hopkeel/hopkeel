@@ -1226,6 +1226,9 @@ mod tests {
 
     /// I-1: when only the push was offline, the round keeps what it fetched and applied (a
     /// member's change), and no second, local pass replaces it (review I2).
+    // Unplugging renames the remote mid-round, while the fetch still holds it open: Windows
+    // refuses that rename, so the push can't be taken offline this way there.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_push_only_offline_round_still_reports_what_it_applied() {
         let (_d, a, b, vid, url) = team_pair().await;
@@ -1627,24 +1630,26 @@ mod tests {
 
     /// Sync center tiny round (N3): when the trust file can't be saved, the accept is undone in
     /// memory too, so "Nothing was accepted" stays true. (N2) Accept all takes every waiting change.
-    // The failed save comes from a read-only (0o500) trust dir: unix permissions only.
-    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unsaved_accept_is_undone_and_accept_all_takes_every_waiting_change() {
-        use std::os::unix::fs::PermissionsExt;
         let (_r, _d, s, vid, url) = setup().await;
         let _u1 = outside(&url, "db.example.com", "one.example.com");
         let _u2 = outside(&url, "one.example.com", "two.example.com");
         let _ = sync(&s, &vid).await;
-        let dir = s.paths.trust.clone();
-        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let e = s.accept_up_to_flow(emitter(), &vid, None).await;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
-        assert!(e.is_err(), "the save failed");
-        let l = s.list_changes(&vid, false).unwrap();
-        assert!(l.accepted.is_empty(), "undone: {:?}", l.accepted);
-        assert_eq!(l.waiting, 2);
+        // The failed save comes from a read-only (0o500) trust dir: unix permissions only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = s.paths.trust.clone();
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let e = s.accept_up_to_flow(emitter(), &vid, None).await;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(e.is_err(), "the save failed");
+            let l = s.list_changes(&vid, false).unwrap();
+            assert!(l.accepted.is_empty(), "undone: {:?}", l.accepted);
+        }
+        assert_eq!(s.list_changes(&vid, false).unwrap().waiting, 2);
         assert_eq!(s.accept_up_to_flow(emitter(), &vid, None).await.unwrap(), 2);
         assert_eq!(s.list_changes(&vid, false).unwrap().waiting, 0);
     }

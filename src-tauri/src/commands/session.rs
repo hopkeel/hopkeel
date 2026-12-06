@@ -3125,6 +3125,8 @@ pub(crate) mod tests {
         s.session_close(id).await.unwrap();
     }
 
+    // Opens /bin/sh, like the local session tests.
+    #[cfg(unix)]
     #[tokio::test]
     async fn route_local_session_is_invalid() {
         let (_d, s) = unlocked().await;
