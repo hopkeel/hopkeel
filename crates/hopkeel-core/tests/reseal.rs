@@ -2371,6 +2371,17 @@ fn making_a_vault_standard_fails_closed() {
     let e = v.make_standard(&|_, _| {}).unwrap_err();
     assert!(matches!(e, hopkeel_core::CoreError::Forbidden(_)), "{e:?}");
     assert_eq!(head(&v), old);
+    drop(v);
+
+    // Written by a newer build: refused, nothing written.
+    let meta = t.d.path().join(".hopkeel/vault.toml");
+    let text = std::fs::read_to_string(&meta).unwrap();
+    std::fs::write(&meta, text.replace("\"1.0\"", "\"9.0\"")).unwrap();
+    let (mut v, _) = Vault::open_clone(t.d.path(), Some(t.priya.ks.clone()), Some(&old)).unwrap();
+    let e = v.make_standard(&|_, _| {}).unwrap_err();
+    assert!(matches!(e, hopkeel_core::CoreError::ReadOnlyVault), "{e:?}");
+    assert_eq!(head(&v), old);
+    assert!(t.d.path().join(".hopkeel/rules.toml").exists());
 
     let mut t = team();
     let e = t.v.make_standard(&|_, _| {}).unwrap_err();
