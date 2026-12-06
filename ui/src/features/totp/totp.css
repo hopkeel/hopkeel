@@ -113,8 +113,9 @@
   color: var(--accent-text);
   font-size: 12.5px;
 }
-/* Outranks hosts.css's `:is(…, .dlg) :is(input:not([type="checkbox"]):not([type="radio"]), …)`. */
-:is(.dlg, .flyover) input.totp-filled-input:not([type="checkbox"]):not([type="radio"]) {
+/* (0,5,1): the doubled class puts it one above hosts.css's field rules, whose font reset
+   (`…:not(.mono)`) is (0,4,1), so it never depends on file order. */
+:is(.dlg, .flyover) input.totp-filled-input.totp-filled-input:not([type="checkbox"]):not([type="radio"]) {
   font-family: var(--font-mono);
   letter-spacing: 0.12em;
   border-color: var(--selected-line);

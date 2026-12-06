@@ -65,6 +65,7 @@
   display: flex;
   gap: 8px;
   justify-content: flex-end;
+  align-items: center;
   flex-wrap: wrap;
 }
 .dlg :is(input, select) {
@@ -75,6 +76,9 @@
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+/* The page's font, except a `.mono` field, which keeps the mono one (as hosts.css's field rule). */
+.dlg :is(input, select):not(.mono) {
   font: inherit;
 }
 .dlg label {

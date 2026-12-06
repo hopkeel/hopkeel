@@ -102,10 +102,10 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
         </p>
       )}
       <div className="dlg-actions">
+        {!report && <SavedIn id={createIn} />}
         <button className="btn" onClick={onClose}>
           {report ? "Close" : "Cancel"}
         </button>
-        {!report && <SavedIn id={createIn} />}
         {!report && (
           <button className="btn btn-primary" disabled={busy || !!block} title={block ?? undefined} onClick={run}>
             {busy ? "Importing…" : "Import"}

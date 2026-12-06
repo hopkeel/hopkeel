@@ -70,8 +70,12 @@
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  font: inherit;
   padding: 6px 8px;
+}
+/* Fields take the page's font, except a `.mono` field (an address, a key, an invite), which keeps the mono one. */
+:is(.hosts-tab, .keychain, .dlg, .flyover)
+  :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):not(.mono) {
+  font: inherit;
 }
 :is(.hosts-tab, .keychain, .dlg, .flyover)
   :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):disabled {
@@ -482,12 +486,21 @@ textarea {
 .flyover-foot {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
   padding: 12px 20px;
   border-top: 1px solid var(--line);
 }
 .flyover-foot .btn {
   white-space: nowrap;
+}
+/* Why the action is greyed (BlockedHint), or where it saves (SavedIn), in a flyover's or dialog's buttons row: takes
+   the free space before Cancel, right-aligned beside the buttons, and wraps rather than squeezing them. */
+:is(.flyover-foot, .dlg-actions) .hint {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 /* 380–60% wide: the folder editor's inheritance aside goes below its form. */
 .flyover .editor-split {
