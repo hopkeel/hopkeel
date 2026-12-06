@@ -226,3 +226,34 @@ it("an edit from a background tab's menu gives focus back to that tab when the e
   await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
   expect(useUi.getState().editorInvoker).toBe(tab);
 });
+
+it("right-clicking an inactive tab while another tab's menu is open opens the menu at that tab, acting on it", async () => {
+  setActive(db);
+  render(<Shell />);
+  // Each tab's box at its own place, so where the menu sits says which tab it is anchored to.
+  const place = (name: RegExp, left: number) => {
+    const wrap = screen.getByRole("tab", { name }).parentElement;
+    if (wrap) wrap.getBoundingClientRect = () => new DOMRect(left, 10, 80, 30);
+  };
+  place(/prod-db/, 100);
+  place(/legacy/, 400);
+  const x = (m: HTMLElement) => m.closest<HTMLElement>(".tab-menu-pos")?.style.transform;
+  // With no menu open, it opens at the inactive tab (it did before the fix too).
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /legacy/ }));
+  const cold = await screen.findByRole("menu", { name: "Tab actions" });
+  await vi.waitFor(() => expect(x(cold)).toMatch(/^translate\(400px,/));
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // With the active tab's menu open: the failing case, where it stayed at the active tab.
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
+  const first = await screen.findByRole("menu", { name: "Tab actions" });
+  await vi.waitFor(() => expect(x(first)).toMatch(/^translate\(100px,/));
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /legacy/ }));
+  const menu = await screen.findByRole("menu", { name: "Tab actions" });
+  await vi.waitFor(() => expect(x(menu)).toMatch(/^translate\(400px,/));
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Pin tab" }));
+  expect(st().sessions[old]?.pinned).toBe(true);
+  expect(st().sessions[db]?.pinned).toBeFalsy();
+  // Not activated: pinning doesn't need it.
+  expect(screen.getByRole("tab", { name: /prod-db/ })).toHaveAttribute("aria-selected", "true");
+});

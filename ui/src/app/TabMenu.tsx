@@ -1,6 +1,6 @@
 import { menuReplaced } from "./menus";
 import { Menu } from "@base-ui/react/menu";
-import { useId, useRef } from "react";
+import { useId, useMemo, useRef } from "react";
 import { ONE_PANE, closePane, focusedOf, splitPane, splitRefusal, useFocused, usePanes } from "../features/panes/panes";
 import { PICK_KEY, togglePick, useSplit } from "../features/split/split";
 import { useSessions } from "../state/sessions";
@@ -9,6 +9,13 @@ import { CLOSE_KEY, IS_MAC } from "./platform";
 import { MenuNote, focusLeft } from "./ItemMenu";
 import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
 import { TabEditItems } from "./TabEditItems";
+
+/** Where tab `id`'s menu opens: at the tab, or at the "+N" button while the tab sits in it (out of the strip). */
+function tabBox(id: string): DOMRect {
+  const wrap = document.getElementById(`tab-${id}`)?.parentElement;
+  const at = wrap?.hasAttribute("data-over") ? document.querySelector(".tov-more") : wrap;
+  return at?.getBoundingClientRect() ?? new DOMRect();
+}
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
 export type TabMenuTarget = { id: string; byKey: boolean };
@@ -41,6 +48,9 @@ export function TabMenu({
   // Set by "Close pane": focus then goes into the pane that takes over, as the pane header's × does.
   const toPane = useRef<string | null>(null);
   const id = menu?.id;
+  // A new anchor for each tab: Base UI reads a function anchor only as the menu mounts, so a menu reopened on another
+  // tab before it unmounted (a right-click there with this one open) stayed at the first tab.
+  const anchor = useMemo(() => (id === undefined ? null : { getBoundingClientRect: () => tabBox(id) }), [id]);
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
   const split = usePanes((s) => id !== undefined && s.trees[id]?.kind === "split");
@@ -81,11 +91,7 @@ export function TabMenu({
       <Menu.Portal>
         <Menu.Positioner
           className="tab-menu-pos"
-          anchor={() => {
-            const wrap = id ? document.getElementById(`tab-${id}`)?.parentElement : null;
-            // A tab in "+N" is out of the strip: the menu opens at that button instead.
-            return wrap?.hasAttribute("data-over") ? document.querySelector(".tov-more") : (wrap ?? null);
-          }}
+          anchor={anchor}
           side="bottom"
           align="start"
           sideOffset={2}
