@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { claimMenu, menuReplaced, releaseMenu, viaBackdrop } from "./menus";
-import { Icon } from "./icons";
+import { Icon, type IconName } from "./icons";
 
 /** One action in a surface's item list: its ⋯ menu and its context menu render from the same list (A-09). */
 export type MenuItem = {
@@ -28,7 +28,13 @@ export type MenuItem = {
   readonly sep?: boolean;
   /** Shown after the label (Docker's Clean up sizes); the label alone names the item. */
   readonly extra?: ReactNode;
+  /** Its leading icon, from `MENU_ICON` (one place, so an action shows one glyph in every menu); null for none. */
+  readonly icon: IconName | null;
 };
+
+/** A menu item's leading icon, in the 14 px slot every item keeps on its left (CSS); nothing for none. */
+export const MenuIcon = ({ name }: { name: IconName | null }) =>
+  name ? <Icon name={name} className="mi-icon" /> : null;
 
 /** Where the open menu is anchored: the pointer (a right-click) or the focused element (Shift+F10, the Menu key). */
 type At = { x: number; y: number; el: HTMLElement | null; byKey: boolean };
@@ -267,8 +273,9 @@ export function ItemMenu({
                     aria-keyshortcuts={it.keys}
                     onClick={it.onClick}
                   >
+                    <MenuIcon name={it.icon} />
                     {it.label}
-                    {it.extra}
+                    {it.extra && <span className="mi-extra">{it.extra}</span>}
                     {it.kbd && <kbd aria-hidden="true">{it.kbd}</kbd>}
                     {it.disabled && <MenuNote id={`${uid}-${it.id}`}>{it.disabled}</MenuNote>}
                   </Menu.Item>

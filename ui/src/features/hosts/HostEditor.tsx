@@ -205,10 +205,10 @@ export function HostEditor({
               Copy link
             </button>
           )}
+          <BlockedHint reason={block} />
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <BlockedHint reason={block} />
           <button type="submit" form={formId} className="btn btn-primary" disabled={!!block} title={block ?? undefined}>
             Save
           </button>

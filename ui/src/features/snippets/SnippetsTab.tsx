@@ -6,6 +6,7 @@ import { SnippetEditor } from "./SnippetEditor";
 import { Icon } from "../../app/icons";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { Confirm } from "../hosts/common";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** Snippets tool tab: list on the left, editor on the right (same layout as the Keychain). */
 export function SnippetsTab() {
@@ -42,10 +43,11 @@ export function SnippetsTab() {
   // A snippet row's context menu: what its click and its editor offer (A-09).
   const menu = useItemMenu();
   const items = (id: string): MenuItem[] => [
-    { id: "edit", label: "Edit…", onClick: () => pick(id) },
+    { id: "edit", label: "Edit…", icon: MENU_ICON.edit, onClick: () => pick(id) },
     {
       id: "delete",
       label: "Delete…",
+      icon: MENU_ICON.delete,
       danger: true,
       sep: true,
       onClick: () => go({ id, del: true }),

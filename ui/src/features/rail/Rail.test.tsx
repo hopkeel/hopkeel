@@ -93,7 +93,7 @@ it("shows username-only and identity variants with header summaries", () => {
   set({ username: "dev", identity: "Dev", auth: "agent", chain_labels: ["bastion"] });
   render(<Rail tabId="hosts" hostId="h1" />);
   expect(screen.getByText("Dev · SSH agent")).toBeInTheDocument();
-  expect(screen.getByText("bastion → db")).toBeInTheDocument();
+  expect(document.querySelector(".route-path")?.textContent).toBe("bastion → db");
   expect(toggleOf("Route")).toHaveTextContent("2 hops");
 });
 
@@ -447,6 +447,48 @@ it("a card header's right-click and Shift+F10 open its ⋯ menu's items (A-09)",
   await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   await screen.findByRole("menu");
   expect(names()).toEqual(dots);
+});
+
+it("the host's details edit in place: Host card its host, Login card its identity, Route card each hop; none read-only", async () => {
+  useHosts.setState({
+    hosts: [
+      { ...base, identity: "ops", identity_id: "i1", chain_labels: ["bastion"], chain_ids: ["b1"] },
+      { ...base, id: "b1", label: "bastion", folder: [] },
+    ],
+    identities: [{ id: "i1", label: "ops", username: "ops", auth_type: "agent", vault_id: "v" }],
+    vaults: [{ id: "v", role: "owner", read_only: false } as never], // why: only id, role and read_only are read
+  });
+  useUi.setState({ editor: null, editorDirty: null, discardAsk: null });
+  render(<Rail tabId="hosts" hostId="h1" />);
+  const card = (title: string) => toggleOf(title).closest("section") as HTMLElement;
+  await userEvent.click(within(card("Host")).getByRole("button", { name: "Edit db…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+  act(() => useUi.setState({ editor: null }));
+  await userEvent.click(within(card("Login")).getByRole("button", { name: "Edit identity ops…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
+  act(() => useUi.setState({ editor: null }));
+  // No session yet: the saved route, a pencil per stop.
+  expect(card("Route").querySelector(".route-path")?.textContent).toBe("bastion → db");
+  await userEvent.click(within(card("Route")).getByRole("button", { name: "Edit bastion…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "b1", folder: [] });
+  act(() => useUi.setState({ editor: null }));
+  // With a session: each hop row of the live route.
+  const s = useSessions.getState().open({ hostId: "h1" }, "db");
+  act(() => {
+    for (const [hop_index, label] of ["bastion", "db"].entries())
+      useSessions.getState().applyEvent(s, { type: "Progress", data: { hop_index, label, state: { type: "Up" } } });
+  });
+  const { unmount } = render(<Rail tabId={s} hostId="h1" session={useSessions.getState().sessions[s]} />);
+  const live = screen.getAllByRole("complementary", { name: "Rail" })[1] as HTMLElement;
+  const route = within(live)
+    .getByRole("button", { name: /^Route/ })
+    .closest("section") as HTMLElement;
+  expect(within(route).getByRole("button", { name: "Edit bastion…" })).toBeInTheDocument();
+  expect(within(route).getByRole("button", { name: "Edit db…" })).toBeInTheDocument();
+  unmount();
+  // A read-only vault: no pencils anywhere.
+  act(() => useHosts.setState({ vaults: [{ id: "v", role: "owner", read_only: true } as never] })); // why: as above
+  expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
 });
 
 it("a card's menu edits its host; the Login card's edits the identity", async () => {

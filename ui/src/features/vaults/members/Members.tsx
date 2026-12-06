@@ -13,6 +13,7 @@ import { CredentialsToRotate } from "./CredentialsToRotate";
 import { ReencryptCard } from "./ReencryptCard";
 import { RemovePerson } from "./RemovePerson";
 import "./members.css";
+import { MENU_ICON } from "../../../app/menuIcons";
 
 /** Bumped after a member change (a flyover saved, someone removed): the page reloads its list. */
 export const useMembersRev = create<{ rev: number }>(() => ({ rev: 0 }));
@@ -56,25 +57,36 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
     );
   const items = (p: MemberRowDto): MenuItem[] => [
     p.role === "admin"
-      ? { id: "role", label: "Make member", onClick: () => setRole(p, "member") }
-      : { id: "role", label: "Make admin", onClick: () => setRole(p, "admin") },
+      ? { id: "role", label: "Make member", icon: MENU_ICON.none, onClick: () => setRole(p, "member") }
+      : { id: "role", label: "Make admin", icon: MENU_ICON.none, onClick: () => setRole(p, "admin") },
     ...(p.you
       ? []
       : [
           {
             id: "replace",
             label: "Replace devices from key file…",
+            icon: MENU_ICON.none,
             onClick: () => requestEditor({ kind: "replace", vaultId: vault.id, person: p.id, name: p.name }),
           },
         ]),
     {
       id: "copy",
       label: "Copy device fingerprints",
+      icon: MENU_ICON.copy,
       onClick: () => void copyText(p.fingerprints.join("\n")).catch(() => {}),
     },
     ...(p.you
       ? []
-      : [{ id: "rm", label: "Remove from vault…", danger: true, sep: true, onClick: () => setRemoving(p) }]),
+      : [
+          {
+            id: "rm",
+            label: "Remove from vault…",
+            icon: MENU_ICON.delete,
+            danger: true,
+            sep: true,
+            onClick: () => setRemoving(p),
+          },
+        ]),
   ];
 
   return (

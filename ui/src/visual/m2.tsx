@@ -6,7 +6,7 @@ import { applyTransfer } from "../features/files/useSftp";
 import { splitPane } from "../features/panes/panes";
 import { unregisterRailCard } from "../features/rail/cards";
 import { setHidden } from "../features/rail/prefs";
-import { addView, togglePane } from "../features/sidepane/useSidePane";
+import { addView, setMax, togglePane } from "../features/sidepane/useSidePane";
 import { setWhere } from "../extensions/prefs";
 import { useRuns, type HostRun } from "../features/snippets/runs";
 import { cancelReconnect } from "../state/reconnect";
@@ -58,6 +58,40 @@ function tool(id: "tool:keychain" | "tool:run" | "tool:settings", then: () => vo
 }
 /** A frame later, then ready: lets the last state change paint. */
 const settled = (ready: () => void) => requestAnimationFrame(() => requestAnimationFrame(ready));
+
+// ── New view: a `.mono` field in a dialog ──
+function newView(): Scene {
+  return {
+    focus: null,
+    after: (ready) =>
+      when<HTMLButtonElement>(
+        "button",
+        (b) => {
+          b.click();
+          when<HTMLInputElement>(".dlg input.mono", (input) => {
+            // The dialog field rule once reset `.mono` to the page font; fail the scene (THROWN) if it comes back.
+            const font = getComputedStyle(input).fontFamily;
+            if (!font.startsWith('"JetBrains Mono"')) throw new Error(`.dlg input.mono has font ${font}`);
+            settled(ready);
+          });
+        },
+        text("New view"),
+      ),
+  };
+}
+
+/** Hosts › Import: "In <vault>" in the dialog's buttons row. */
+function importDialog(): Scene {
+  return {
+    focus: null,
+    after: (ready) =>
+      when<HTMLButtonElement>(
+        "button",
+        (b) => (b.click(), when(".dlg .saved-in", () => settled(ready))),
+        (b) => (b.textContent ?? "").trim() === "Import",
+      ),
+  };
+}
 
 // ── Flyover ────────────────────────────────────────────────────────────────────────────────────────────────────
 function flyover(scene: string): Scene {
@@ -732,6 +766,8 @@ function images(scene: string): Scene {
   const ctx = { tabId: id, hostId: local ? null : "h-prod-db", backendId: null, route: null };
   togglePane(ctx);
   addView(ctx, "docker.containers");
+  // The host strip (with Clean up) shows only in the maximized view.
+  if (scene === "images-cleanup") setMax(id, "docker.containers");
   /** `when` on the Images tab: Images is clicked again whenever it is not pressed, so a remount of the Docker region
    * (which resets it to Containers) can't leave the scene waiting for a list that never shows. */
   const onImages = <T extends Element>(sel: string, then: (el: T) => void, pick: (el: T) => boolean = () => true) => {
@@ -758,6 +794,9 @@ function images(scene: string): Scene {
               text("Remove…"),
             );
           }
+          // The host strip's Clean up menu: each kind's size in a right-hand column.
+          if (scene === "images-cleanup")
+            return when<HTMLButtonElement>(".dk-cleanup", (b) => (b.click(), when(".dk-menu", () => settled(ready))));
           if (scene === "images-prune")
             return when<HTMLButtonElement>(
               ".dk-listbar .sp-btn",
@@ -943,6 +982,8 @@ export function m2Scene(scene: string): Scene | null {
   if (scene === "settings-keys") return settingsKeys();
   if (scene === "palette" || scene === "palette-mid") return palette(scene);
   if (scene.startsWith("flyover-")) return flyover(scene);
+  if (scene === "view-new") return newView();
+  if (scene === "import-dialog") return importDialog();
   if (/^connect-(lost|retry|gaveup)(-split|-stacked)?$/.test(scene)) return connect(scene);
   if (scene.startsWith("xfer")) return transfers(scene);
   if (scene === "status-keys") return keySteps();

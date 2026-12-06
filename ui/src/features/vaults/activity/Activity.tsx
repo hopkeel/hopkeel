@@ -13,6 +13,7 @@ import { ChangeDiff } from "../changes/ChangeDiff";
 import { TAG, when } from "../changes/actions";
 import "../changes/changes.css";
 import "./activity.css";
+import { MENU_ICON } from "../../../app/menuIcons";
 
 const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 
@@ -21,12 +22,22 @@ const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
 function menuOf(vaultId: string, g: ActivityGroupDto, view: () => void, said: (s: string) => void): MenuItem[] {
   const folder = g.folder;
   return [
-    { id: "view", label: "View diff", onClick: view },
+    { id: "view", label: "View diff", icon: MENU_ICON.view, onClick: view },
     ...refItems(g.edits, vaultId),
-    ...(folder ? [{ id: "hosts", label: "Show hosts in Hosts", onClick: () => showInHosts(vaultId, folder) }] : []),
+    ...(folder
+      ? [
+          {
+            id: "hosts",
+            label: "Show hosts in Hosts",
+            icon: MENU_ICON.reveal,
+            onClick: () => showInHosts(vaultId, folder),
+          },
+        ]
+      : []),
     {
       id: "copy",
       label: "Copy change id",
+      icon: MENU_ICON.copy,
       onClick: () =>
         void copyText(g.id).then(
           () => said(`${g.short}'s change id is copied.`),

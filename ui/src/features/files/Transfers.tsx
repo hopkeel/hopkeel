@@ -16,8 +16,16 @@ import {
 import { remoteText } from "../../app/remoteText";
 import { Icon, IconButton, type IconName } from "../../app/icons";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 
 type Action = Parameters<typeof transferAction>[1];
+/** Pause, Resume (or Retry), Cancel (stop: it deletes the partial file) and Dismiss (close). */
+const TRANSFER_ICON = {
+  Pause: MENU_ICON.pause,
+  Resume: MENU_ICON.resume,
+  Cancel: MENU_ICON.stop,
+  Dismiss: MENU_ICON.close,
+} as const;
 type State = Row["state"]["type"];
 const ACTIONS: Record<State, Action[]> = {
   Queued: ["Cancel"],
@@ -95,6 +103,7 @@ function TransferRow({ r }: { r: Row }) {
   const items: MenuItem[] = ACTIONS[r.state.type].map((a, i) => ({
     id: a,
     label: verb(a),
+    icon: TRANSFER_ICON[a],
     onClick: () => void transferAction(r, a),
     danger: a === "Cancel",
     sep: a === "Cancel" && i > 0,

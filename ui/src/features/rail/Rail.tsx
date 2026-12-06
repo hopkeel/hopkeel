@@ -13,6 +13,8 @@ import "./builtin";
 import "./rail.css";
 import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
 import { sessionEditItems } from "../../app/editTargets";
+import { HostPen, IdentityPen } from "../../app/RouteEdit";
+import { MENU_ICON } from "../../app/menuIcons";
 
 const BUILT_IN = "Built into Hopkeel";
 
@@ -25,14 +27,22 @@ type Drag = {
 
 /** A card's actions, for its ⋯ menu and its header's context menu alike. */
 const cardItems = (card: RailCard, onMove: (dir: -1 | 1) => void): MenuItem[] => [
-  { id: "up", label: "Move up", kbd: "Alt+↑", keys: "Alt+ArrowUp", onClick: () => onMove(-1) },
-  { id: "down", label: "Move down", kbd: "Alt+↓", keys: "Alt+ArrowDown", onClick: () => onMove(1) },
-  { id: "hide", label: "Hide card", onClick: () => setHidden([card.id], true) },
+  { id: "up", label: "Move up", icon: MENU_ICON.none, kbd: "Alt+↑", keys: "Alt+ArrowUp", onClick: () => onMove(-1) },
+  {
+    id: "down",
+    label: "Move down",
+    icon: MENU_ICON.none,
+    kbd: "Alt+↓",
+    keys: "Alt+ArrowDown",
+    onClick: () => onMove(1),
+  },
+  { id: "hide", label: "Hide card", icon: MENU_ICON.hide, onClick: () => setHidden([card.id], true) },
   ...(card.provider
     ? [
         {
           id: "ext",
           label: "Extension settings…",
+          icon: MENU_ICON.settings,
           onClick: () => openExtensionSettings(card.id.split(".")[0]),
         },
       ]
@@ -95,6 +105,7 @@ function CardView({
   const raf = useRef(0);
   const uid = useId();
   const menu = useItemMenu();
+  const hostId = ctx.session?.target.local ? null : (ctx.host?.id ?? null);
   // A card with only a summary to show (a direct route) is just its header.
   const empty = !hasBody(body);
   const sum = card.summaryWhenCollapsed && !collapsed && !empty ? null : card.summary?.(ctx);
@@ -186,12 +197,10 @@ function CardView({
           </button>
         </h3>
         {action && <span className="rcard-sum rcard-act">{action}</span>}
-        <CardMenu
-          m={menu}
-          card={card}
-          hostId={ctx.session?.target.local ? null : (ctx.host?.id ?? null)}
-          onMove={(dir) => move(dir, false)}
-        />
+        {/* The host's details edit in place (owner, 2026-12-05): the Host card its host, the Login card its identity. */}
+        {card.id === "core.host" && <HostPen hostId={hostId} className="rcard-edit" />}
+        {card.id === "core.login" && <IdentityPen hostId={hostId} className="rcard-edit" />}
+        <CardMenu m={menu} card={card} hostId={hostId} onMove={(dir) => move(dir, false)} />
       </div>
       {!empty && (
         <div id={`${uid}-b`} className="rcard-body" hidden={collapsed}>

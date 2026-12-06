@@ -80,6 +80,17 @@ it("a saved host's tab menu offers Edit host, Edit identity and Edit folder sett
   fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
   const menu = await screen.findByRole("menu", { name: "Tab actions" });
   expect(menuItems(menu).slice(3, 6)).toEqual(EDITS);
+  // Each item leads with its icon (owner, 2026-12-05); one without a fitting glyph keeps the empty slot.
+  const icon = (name: string) =>
+    within(menu).getByRole("menuitem", { name }).querySelector(".mi-icon")?.getAttribute("data-icon") ?? null;
+  expect(["Pin tab", "Edit host…", "Split right", "Split down", "Broadcast…", "Close tab"].map(icon)).toEqual([
+    "pin",
+    "edit",
+    "panelSplit",
+    "panelDown",
+    null,
+    "close",
+  ]);
   await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit identity…" }));
   expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
   fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
@@ -225,4 +236,74 @@ it("an edit from a background tab's menu gives focus back to that tab when the e
   fireEvent.contextMenu(tab);
   await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
   expect(useUi.getState().editorInvoker).toBe(tab);
+});
+
+it("a host reached through two jump hosts: Edit host… for it, then Edit <jump host>… for each, in route order", async () => {
+  useHosts.setState((h) => ({
+    hosts: [
+      ...h.hosts.map((x) =>
+        x.id === "h1" ? { ...x, chain_labels: ["bastion", "db-jump"], chain_ids: ["b1", "j1"] } : x,
+      ),
+      host({ id: "b1", label: "bastion" }),
+      host({ id: "j1", label: "db-jump" }),
+    ],
+  }));
+  ["bastion", "db-jump", "prod-db"].forEach((label, hop_index) =>
+    st().applyEvent(db, { type: "Progress", data: { hop_index, label, state: { type: "Up" } } }),
+  );
+  st().markUp(db, "b-1");
+  render(<Shell />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
+  const menu = await screen.findByRole("menu", { name: "Tab actions" });
+  expect(menuItems(menu).slice(3, 8)).toEqual([
+    "Edit host…",
+    "Edit bastion…",
+    "Edit db-jump…",
+    "Edit identity…",
+    "Edit folder settings…",
+  ]);
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit db-jump…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "j1", folder: [] });
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+});
+
+it("a tab menu whose tab closes under it closes too (review M1)", async () => {
+  render(<Shell />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /legacy/ }));
+  await screen.findByRole("menu", { name: "Tab actions" });
+  act(() => useUi.getState().closeTab(old));
+  await vi.waitFor(() => expect(screen.queryByRole("menu", { name: "Tab actions" })).toBeNull());
+});
+
+it("right-clicking an inactive tab while another tab's menu is open opens the menu at that tab, acting on it", async () => {
+  setActive(db);
+  render(<Shell />);
+  // Each tab's box at its own place, so where the menu sits says which tab it is anchored to.
+  const place = (name: RegExp, left: number) => {
+    const wrap = screen.getByRole("tab", { name }).parentElement;
+    if (wrap) wrap.getBoundingClientRect = () => new DOMRect(left, 10, 80, 30);
+  };
+  place(/prod-db/, 100);
+  place(/legacy/, 400);
+  const x = (m: HTMLElement) => m.closest<HTMLElement>(".tab-menu-pos")?.style.transform;
+  // With no menu open, it opens at the inactive tab (it did before the fix too).
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /legacy/ }));
+  const cold = await screen.findByRole("menu", { name: "Tab actions" });
+  await vi.waitFor(() => expect(x(cold)).toMatch(/^translate\(400px,/));
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // With the active tab's menu open: the failing case, where it stayed at the active tab.
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
+  const first = await screen.findByRole("menu", { name: "Tab actions" });
+  await vi.waitFor(() => expect(x(first)).toMatch(/^translate\(100px,/));
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /legacy/ }));
+  const menu = await screen.findByRole("menu", { name: "Tab actions" });
+  await vi.waitFor(() => expect(x(menu)).toMatch(/^translate\(400px,/));
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Pin tab" }));
+  expect(st().sessions[old]?.pinned).toBe(true);
+  expect(st().sessions[db]?.pinned).toBeFalsy();
+  // Not activated: pinning doesn't need it.
+  expect(screen.getByRole("tab", { name: /prod-db/ })).toHaveAttribute("aria-selected", "true");
 });

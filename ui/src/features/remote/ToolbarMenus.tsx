@@ -2,7 +2,9 @@
 import { Menu } from "@base-ui/react/menu";
 import type { RefObject } from "react";
 import { Icon } from "../../app/icons";
+import { MenuIcon } from "../../app/ItemMenu";
 import { useMenu } from "../../app/menus";
+import { MENU_ICON } from "../../app/menuIcons";
 import { useSessions } from "../../state/sessions";
 import { KEYS, type KeyCombo, type Remote } from "./remoteClient";
 import { captureOf, mutedOf, setCapture, setMuted, useRemoteTabs } from "./tabState";
@@ -80,6 +82,7 @@ export function MoreMenu({
             </Menu.CheckboxItem>
             <Menu.Separator className="menu-sep" />
             <Menu.Item className="menu-item" onClick={() => useSessions.getState().reconnect(sessionId)}>
+              <MenuIcon name={MENU_ICON.retry} />
               Reconnect
             </Menu.Item>
           </Menu.Popup>

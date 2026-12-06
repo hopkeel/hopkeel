@@ -4,6 +4,7 @@ import type { MenuItem } from "../../app/ItemMenu";
 import { requestEditor, setActive, useUi } from "../../state/ui";
 import { openVault } from "./store";
 import { runSyncNow } from "./sync";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** Opens Settings › Vaults (the sync settings live there). */
 export function openSyncSettings() {
@@ -17,12 +18,13 @@ export const canSync = (v: VaultSummaryDto) => v.remote !== null && v.state.type
 /** The vault heading's menu, and Settings › Vaults' ⋯ (M3SyncStatus): the same list wherever it opens (A-09). */
 export function vaultMenuItems(v: VaultSummaryDto): MenuItem[] {
   return [
-    { id: "open", label: "Open vault", onClick: () => openVault(v.id) },
+    { id: "open", label: "Open vault", icon: MENU_ICON.open, onClick: () => openVault(v.id) },
     ...(canSync(v)
       ? [
           {
             id: "sync",
             label: "Sync now",
+            icon: MENU_ICON.sync,
             onClick: () => void runSyncNow(v.id),
           },
         ]
@@ -32,6 +34,7 @@ export function vaultMenuItems(v: VaultSummaryDto): MenuItem[] {
           {
             id: "copy",
             label: "Copy remote URL",
+            icon: MENU_ICON.copy,
             onClick: () => void copyText(v.remote ?? "").catch(() => {}),
           },
         ]
@@ -40,6 +43,7 @@ export function vaultMenuItems(v: VaultSummaryDto): MenuItem[] {
     {
       id: "remove",
       label: "Remove from this computer…",
+      icon: MENU_ICON.delete,
       danger: true,
       sep: true,
       onClick: () => openVault(v.id, "settings"),
@@ -55,11 +59,13 @@ export function personalMenuItems(v: VaultSummaryDto, onRemove: () => void): Men
       {
         id: "add",
         label: "Add a remote…",
+        icon: MENU_ICON.add,
         onClick: () => requestEditor({ kind: "remote" }),
       },
       {
         id: "hosts",
         label: "Show in Hosts",
+        icon: MENU_ICON.reveal,
         sep: true,
         onClick: () => setActive("hosts"),
       },
@@ -70,6 +76,7 @@ export function personalMenuItems(v: VaultSummaryDto, onRemove: () => void): Men
           {
             id: "sync",
             label: "Sync now",
+            icon: MENU_ICON.sync,
             onClick: () => void runSyncNow(v.id),
           },
         ]
@@ -77,9 +84,10 @@ export function personalMenuItems(v: VaultSummaryDto, onRemove: () => void): Men
     {
       id: "copy",
       label: "Copy remote URL",
+      icon: MENU_ICON.copy,
       onClick: () => void copyText(v.remote ?? "").catch(() => {}),
     },
-    { id: "remove", label: "Remove remote…", sep: true, onClick: onRemove },
+    { id: "remove", label: "Remove remote…", icon: MENU_ICON.delete, sep: true, onClick: onRemove },
   ];
 }
 
@@ -91,11 +99,14 @@ export function rowMenuItems(v: VaultSummaryDto): MenuItem[] {
           {
             id: "sync",
             label: "Sync now",
+            icon: MENU_ICON.sync,
             onClick: () => void runSyncNow(v.id),
           },
         ]
       : []),
-    ...(v.role !== "owner" ? [{ id: "open", label: "Open vault", onClick: () => openVault(v.id) }] : []),
-    { id: "settings", label: "Sync settings…", onClick: openSyncSettings },
+    ...(v.role !== "owner"
+      ? [{ id: "open", label: "Open vault", icon: MENU_ICON.open, onClick: () => openVault(v.id) }]
+      : []),
+    { id: "settings", label: "Sync settings…", icon: MENU_ICON.settings, onClick: openSyncSettings },
   ];
 }

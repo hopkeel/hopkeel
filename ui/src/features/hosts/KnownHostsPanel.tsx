@@ -4,6 +4,7 @@ import { errText, useInView } from "../../state/hosts";
 import { knownHostEditItem, useEditScope } from "../../app/editTargets";
 import { Confirm } from "./common";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** Host keys saved in the vault ("Trust and save"), with a confirmed Delete. */
 export function KnownHostsPanel() {
@@ -74,6 +75,7 @@ export function KnownHostsPanel() {
                     {
                       id: "delete",
                       label: "Delete…",
+                      icon: MENU_ICON.delete,
                       danger: true,
                       sep: menu.openFor === k.id,
                       onClick: () => setDel(k),

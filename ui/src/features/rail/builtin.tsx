@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
+import { HostPen, useHopHost } from "../../app/RouteEdit";
 import { chainHops, hopStatus, isDirect, programTitleOf } from "../../app/tabInfo";
 import type { ChainProgressDto } from "../../bindings";
 import type { Session } from "../../state/sessions";
@@ -102,6 +103,17 @@ function TitleRow({ s }: { s: Session }) {
   return title ? <Row k="Title">{title}</Row> : null;
 }
 
+/** A hop's name in the Route card, with its pencil while it is a saved host this device may edit (owner, 2026-12-05). */
+function HopName({ hostId, p }: { hostId: string | null; p: ChainProgressDto }) {
+  const hop = useHopHost(hostId, p.hop_index, p.label);
+  return (
+    <span className="route-stop">
+      {p.label}
+      <HostPen hostId={hop} className="rcard-edit" />
+    </span>
+  );
+}
+
 /** The rail's own lowercase wording for a hop, as on the board ("bastion-eu up"). */
 const HOP = { Connecting: "connecting", Authenticating: "authenticating", Up: "up" } as const;
 const hopNote = (p: ChainProgressDto) => (p.state.type === "Failed" ? p.state.data : HOP[p.state.type]);
@@ -177,14 +189,28 @@ registerRailCard({
             <Row key={p.hop_index} k={p.hop_index + 1}>
               <span className="hop" data-state={hopStatus(p)}>
                 <i className="node" data-state={hopStatus(p)} aria-hidden="true" />
-                <span>{p.label}</span>{" "}
+                <HopName hostId={h?.id ?? null} p={p} />{" "}
                 <span className={p.state.type === "Failed" ? "bad" : undefined}>{hopNote(p)}</span>
               </span>
             </Row>
           ))}
         </dl>
       );
-    return h && <p className="route-path">{[...h.chain_labels, h.label].join(" → ")}</p>;
+    return (
+      h && (
+        <p className="route-path">
+          {[...h.chain_labels, h.label].map((label, i) => (
+            <Fragment key={i < h.chain_labels.length ? (h.chain_ids[i] ?? label) : h.id}>
+              {i > 0 && " → "}
+              <span className="route-stop">
+                {label}
+                <HostPen hostId={i < h.chain_labels.length ? (h.chain_ids[i] ?? null) : h.id} className="rcard-edit" />
+              </span>
+            </Fragment>
+          ))}
+        </p>
+      )
+    );
   },
 });
 

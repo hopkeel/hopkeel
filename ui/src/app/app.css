@@ -253,8 +253,16 @@
 .tab-menu-pos {
   z-index: var(--z-menu);
 }
+/* Flips above a low left-bar row when it fits there; a menu taller than either side scrolls (review M6). Its rows
+   never shrink to fit (a flex column would squash the separators). */
+.tab-menu > * {
+  flex-shrink: 0;
+}
 .tab-menu {
-  width: 230px;
+  max-height: var(--available-height);
+  overflow-y: auto;
+  box-sizing: border-box;
+  width: 244px;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -267,9 +275,9 @@
 .tab-mi {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
-  padding: 7px 8px;
+  padding: 7px 8px 7px 30px;
   border-radius: 5px;
   color: var(--text);
   cursor: pointer;
@@ -291,9 +299,45 @@
   max-width: 260px;
 }
 .tab-mi kbd {
+  margin-left: auto;
   font: 11px var(--font-mono);
   color: var(--text-dim);
 }
+/* Every menu item keeps a 14 px icon slot on its left (owner, 2026-12-05), so labels line up with or without an
+   icon, even in a menu whose items render no icon. The check items (vault menu, session options) have their own
+   check in that place. */
+.menu-item,
+.tab-mi,
+.rcard-mi {
+  position: relative;
+}
+.menu-item:not(.vm-item, .lb-check) {
+  padding-left: 33px;
+}
+.mi-icon {
+  position: absolute;
+  left: 10px;
+  top: 9px;
+  color: var(--text-dim);
+}
+.danger > .mi-icon,
+[data-highlighted] > .mi-icon {
+  color: inherit;
+}
+/* What an item shows after its label (Docker's Clean up sizes) lines up on the right, as a shortcut does. */
+.tab-mi > .mi-extra,
+.rcard-mi > .mi-extra {
+  margin-left: auto;
+}
+/* The vault menu: its action rows' labels start where the vault names do, after the check and the dot. */
+.vault-menu .menu-item:not(.vm-item) {
+  padding-left: 51px;
+}
+.tab-mi > .mi-icon {
+  left: 8px;
+  top: 8px;
+}
+
 .tab-menu-sep {
   height: 1px;
   margin: 4px 2px;
@@ -428,6 +472,7 @@
   max-width: 360px;
 }
 .tov-mi {
+  padding-left: 8px;
   justify-content: flex-start;
   gap: 7px;
   white-space: nowrap;

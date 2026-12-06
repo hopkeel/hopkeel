@@ -2,12 +2,14 @@ import type { TunnelDto } from "../../bindings";
 import { isLive, startTunnel, stopTunnel } from "./store";
 import { IconButton } from "../../app/icons";
 import type { MenuItem } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** The row's Start, Stop or Retry as a menu item: the same verb as its button (A-09). */
 export function startStopItem(r: TunnelDto): MenuItem {
   const live = isLive(r.state);
   const label = live ? "Stop" : r.state === "error" ? "Retry" : "Start";
-  return { id: "startstop", label, onClick: () => void (live ? stopTunnel(r) : startTunnel(r)) };
+  const icon = live ? MENU_ICON.stop : r.state === "error" ? MENU_ICON.retry : MENU_ICON.start;
+  return { id: "startstop", label, icon, onClick: () => void (live ? stopTunnel(r) : startTunnel(r)) };
 }
 
 /** Start, Stop or Retry for one row, as on the boards. `row`: a list row outside a dialog, where Start and Retry

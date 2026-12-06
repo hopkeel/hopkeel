@@ -73,6 +73,7 @@ const SCENES: [string, number, number, string?][] = [
   ["images-local", 1400, 820],
   ["images-rm", 1400, 820],
   ["images-prune", 1400, 820],
+  ["images-cleanup", 1400, 820],
   ["images-empty", 1400, 820],
   ...["ok", "warn", "crit"].flatMap((l): [string, number, number][] => [
     [`disk-${l}-1`, 1400, 820],
@@ -206,6 +207,14 @@ const SCENES: [string, number, number, string?][] = [
     "link-nohost",
     "share-keys",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  // Owner screenshot 2026-12-05: Join team vault empty, the flyover at 467 px in a 1198×1391 window.
+  ["join-empty", 1198, 1391],
+  // The footer hint in the narrowest (380 px) flyover.
+  ["join-empty-380", 1400, 820],
+  // New view (a dialog): its `.mono` Query field keeps the mono font (the scene throws, THROWN, if it does not), and
+  // "In Personal" sits before Cancel, centred on the buttons. Import: the same "In <vault>" in its buttons row.
+  ["view-new", 1400, 820],
+  ["import-dialog", 1400, 820],
   // Task 15u (M3Devices A, B; M3Pairing both sides; M3Recovery 1–8): Settings › Devices, its menu, Revoke… and its
   // result, Rename…, Regenerate… and the show-once key; Add device found, wrong, expired and added; Pair this device's
   // code, reverse check, done and expired; recovery's question and confirm (online, offline); the recovered team
@@ -366,6 +375,12 @@ const SCENES: [string, number, number, string?][] = [
   // Edit everywhere (owner, 2026-12-05): the tab menu's edit group on top and in the left bar; the route card with
   // its first pencil focused from the keyboard (ArrowDown from the tab).
   ...["edit-tab-menu", "edit-tab-menu-left", "edit-route"].map((s): [string, number, number] => [s, 1400, 820]),
+  // Menus and edit actions round 2 (owner, 2026-12-05): the menu of a tab that isn't active, opened while the active
+  // tab's was; the route card while connecting through a jump host (the destination's pencil on the status line); the
+  // rail's Host, Login and Route cards with their pencils in sight.
+  ["edit-tab-menu-inactive", 1400, 820],
+  ["edit-route-connecting", 1400, 820, "pointer:.tab-wrap[data-active=true] [role=tab]"],
+  ["edit-rail", 1400, 820, ".rail .rcard:first-child"],
   ["owner-sc-accept", 1400, 820, "pointer:.sc-row:nth-child(3) .sc-go"],
   ["owner-sc-many-narrow", 900, 700],
   // Owner R3 (OwnerCopyMove): A the folder menu, B the picker, C the confirm, D1 the result line, D2 Ready to send in

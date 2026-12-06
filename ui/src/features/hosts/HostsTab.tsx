@@ -480,7 +480,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
                 Import
               </button>
               <IconButton
-                icon="add"
+                icon="folderAdd"
                 label="New folder"
                 onClick={() => setDlg({ k: "newfolder", parent: path, vault: curVault })}
               />

@@ -5,6 +5,7 @@ import { osName } from "../os/osGlyph";
 import { setExtensionOn } from "../../extensions/registry";
 import type { ExtensionManifest } from "../../extensions/types";
 import { ItemMenu, useItemMenu, type ItemMenuState } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 
 export const useOn = (id: string) => useExtStore((s) => prefsOf(s, id).on);
 
@@ -47,10 +48,20 @@ export function ExtMenu({
   const on = useOn(m.id);
   const own = useItemMenu();
   const items = [
-    ...(flip ? [{ id: "flip", label: on ? "Turn off" : "Turn on", onClick: () => setExtensionOn(m.id, !on) }] : []),
+    ...(flip
+      ? [
+          {
+            id: "flip",
+            label: on ? "Turn off" : "Turn on",
+            icon: MENU_ICON.none,
+            onClick: () => setExtensionOn(m.id, !on),
+          },
+        ]
+      : []),
     {
       id: "report",
       label: "Report a problem…",
+      icon: MENU_ICON.none,
       onClick: () =>
         void copyText(problemReport(m)).then(
           () => onReport(REPORT_COPIED),

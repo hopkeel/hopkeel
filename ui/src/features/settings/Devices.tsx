@@ -11,6 +11,7 @@ import { Regenerate, UpdateRecovery } from "./Regenerate";
 import { NearbySetting } from "./NearbySetting";
 import "../vaults/members/members.css";
 import "./devices.css";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /** Revoke…'s reason on this device (P88). */
 export const THIS_DEVICE = "This is the device you're using. Revoke it from another of your devices.";
@@ -97,11 +98,17 @@ function DeviceTable({ onOpen }: Readonly<{ onOpen: (o: Open) => void }>) {
     };
   }, []);
   const items = (d: DeviceDto): MenuItem[] => [
-    { id: "rename", label: "Rename…", onClick: () => onOpen({ kind: "rename", d }) },
-    { id: "copy", label: "Copy fingerprint", onClick: () => void copyText(d.fingerprint).catch(() => {}) },
+    { id: "rename", label: "Rename…", icon: MENU_ICON.rename, onClick: () => onOpen({ kind: "rename", d }) },
+    {
+      id: "copy",
+      label: "Copy fingerprint",
+      icon: MENU_ICON.copy,
+      onClick: () => void copyText(d.fingerprint).catch(() => {}),
+    },
     {
       id: "revoke",
       label: "Revoke…",
+      icon: MENU_ICON.delete,
       danger: true,
       sep: true,
       ...(d.this ? { disabled: THIS_DEVICE } : {}),

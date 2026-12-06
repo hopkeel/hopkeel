@@ -148,6 +148,46 @@ const GLYPHS = {
   ),
   // Decoration, not an A-08 action: a folder row in a host tree (P69).
   folder: <path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1z" />,
+  // New folder: the folder with a plus, so it never reads as the New… menu's bare plus beside it.
+  folderAdd: (
+    <path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1zM8 7v4M6 9h4" />
+  ),
+  // Menu item leads only (A-08: these verbs stay text on buttons): delete, pin, split down.
+  trash: (
+    <path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 8.6a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9l.7-8.6M6.8 7v4.5M9.2 7v4.5" />
+  ),
+  pin: <path d="M6 2.5h4M6.8 2.5v4L4.5 9h7L9.2 6.5v-4M8 9v4.5" />,
+  // Menu item leads only (MENU_ICON): cut, paste, copy a link, copy or move to another vault, reopen what closed.
+  cut: (
+    <>
+      <circle cx="4.5" cy="11.5" r="2" />
+      <circle cx="11.5" cy="11.5" r="2" />
+      <path d="M6 10 12 2.5M10 10 4 2.5" />
+    </>
+  ),
+  paste: (
+    <>
+      <rect x="3" y="3" width="10" height="11" rx="1.5" />
+      <path d="M6 3V2h4v1M6 7h4M6 10h4" />
+    </>
+  ),
+  link: (
+    <path d="M7 9a2.5 2.5 0 0 0 3.5 0l2-2a2.5 2.5 0 0 0-3.5-3.5L8 4.5M9 7a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 7 12.5l1-1" />
+  ),
+  copyTo: (
+    <>
+      <rect x="2" y="4.5" width="7" height="7" rx="1.5" />
+      <path d="M10.5 8H14M12 6l2 2-2 2" />
+    </>
+  ),
+  moveTo: <path d="M2 8h8M7.5 5.5 10 8l-2.5 2.5M13 3v10" />,
+  undo: <path d="M5 3.5 2.5 6 5 8.5M2.5 6H10a3.5 3.5 0 0 1 0 7H6.5" />,
+  panelDown: (
+    <>
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+      <path d="M1.5 8h13" />
+    </>
+  ),
   // Decoration: a disclosure's chevron (points right; CSS turns it down when open).
   chevron: <path d="M6 3.5 10.5 8 6 12.5" />,
   chevronDown: <path d="M3.5 6 8 10.5 12.5 6" />,

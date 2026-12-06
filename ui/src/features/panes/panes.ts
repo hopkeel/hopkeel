@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { tabSessions, useSessions, type Target } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import type { MenuItem } from "../../app/ItemMenu";
+import { MENU_ICON } from "../../app/menuIcons";
 
 export type PaneNode =
   | { kind: "leaf"; sessionId: string }
@@ -279,7 +280,7 @@ export function paneMoves(tabId: string, sessionId: string): MenuItem[] {
   const t = treeFor(tabId);
   return MOVES.flatMap(([e, label]) => {
     const to = t ? neighbor(t, sessionId, e) : null;
-    return to ? [{ id: e, label, onClick: () => movePane(tabId, sessionId, to, e) }] : [];
+    return to ? [{ id: e, label, icon: MENU_ICON.movePane, onClick: () => movePane(tabId, sessionId, to, e) }] : [];
   });
 }
 

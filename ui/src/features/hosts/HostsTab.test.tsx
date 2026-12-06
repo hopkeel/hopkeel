@@ -490,6 +490,15 @@ it("New folder… from a folder's menu creates inside that folder, not the open 
   expect(await screen.findByRole("treeitem", { name: /^eu\b/ })).toHaveAttribute("aria-level", "3");
 });
 
+it("New folder's button shows a folder with a plus, not the New… menu's plus", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  const folder = screen.getByRole("button", { name: "New folder" });
+  expect(folder).toHaveAttribute("title", "New folder");
+  expect(folder.querySelector("svg")).toHaveAttribute("data-icon", "folderAdd");
+  expect(screen.getByRole("button", { name: "New…" }).querySelector("svg")).toHaveAttribute("data-icon", "add");
+});
+
 it("create_flows_have_no_vault_picker_and_say_in_vault", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   await screen.findByRole("row", { name: /^db-1\b/ });

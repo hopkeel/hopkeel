@@ -2,6 +2,7 @@ import type { EditRefDto } from "../bindings";
 import { teamIds, useHosts } from "../state/hosts";
 import { requestEditor, showItem, type EditorTarget } from "../state/ui";
 import type { MenuItem } from "./ItemMenu";
+import { MENU_ICON } from "./menuIcons";
 
 /**
  * "Edit <thing>…" from wherever a thing is shown (owner, 2026-12-05): a session's host, its identity and folder, a
@@ -46,20 +47,31 @@ type Back = () => HTMLElement | null | undefined;
 const item = (id: string, label: string, to: EditorTarget, back?: Back): MenuItem => ({
   id,
   label,
+  icon: MENU_ICON.edit,
   onClick: () => requestEditor(to, back?.()),
 });
 
 /**
- * A session's items (tab, pane title, terminal and rail menus): Edit host…, Edit identity… (the identity it signs in
- * with) and Edit folder settings… (the folder it sits in). None for a local shell, a quick connect or a deleted host.
+ * A session's items (tab, pane title, terminal and rail menus): Edit host…, Edit <jump host>… for each saved jump
+ * host in route order, Edit identity… (the identity it signs in with) and Edit folder settings… (the folder it sits
+ * in). None for a local shell, a quick connect or a deleted host.
  */
 export function sessionEditItems(hostId: string | null | undefined, back?: Back): MenuItem[] {
   const { hosts, identities } = useHosts.getState();
   const h = hostId ? hosts.find((x) => x.id === hostId) : undefined;
   if (!h || !writable(h.vault_id)) return [];
   const ident = h.identity_id ? identities.find((i) => i.id === h.identity_id) : undefined;
+  // Jump hosts sit in the host's own vault (`chain_ids` lists no other), so they are writable with it.
+  // Names need not be unique: two jump hosts both named "bastion" read "Edit bastion (10.0.0.5)…" (review M5).
+  const twice = (label: string) => h.chain_labels.filter((l) => l === label).length > 1;
+  const hops = h.chain_ids.flatMap((id) => {
+    const j = hosts.find((x) => x.id === id);
+    const name = j && twice(j.label) ? `${j.label} (${j.hostname})` : j?.label;
+    return j ? [item(`edit-hop-${j.id}`, `Edit ${name}…`, hostTarget(j.id), back)] : [];
+  });
   return [
     item("edit-host", "Edit host…", hostTarget(h.id), back),
+    ...hops,
     ...(ident && writable(ident.vault_id)
       ? [item("edit-identity", "Edit identity…", { kind: "identity", id: ident.id }, back)]
       : []),
@@ -118,7 +130,7 @@ export function refItems(refs: readonly EditRefDto[] | null | undefined, vaultId
   if (!refs?.length || !writable(vaultId)) return [];
   return refs.flatMap((r, i) => {
     const t = refTarget(r, vaultId);
-    return t ? [{ id: `edit-${i}`, label: t.label, onClick: t.open }] : [];
+    return t ? [{ id: `edit-${i}`, label: t.label, icon: MENU_ICON.edit, onClick: t.open }] : [];
   });
 }
 

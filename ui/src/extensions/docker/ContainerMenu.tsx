@@ -4,6 +4,7 @@ import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../
 import { Confirm } from "../../features/hosts/common";
 import type { Container } from "./parse";
 import type { DockerCtx } from "./ui";
+import { MENU_ICON } from "../../app/menuIcons";
 
 /**
  * A container's actions (Start or Stop…, Pause or Unpause, Copy container ID, Remove container…) and their confirms:
@@ -15,22 +16,31 @@ export function ContainerMenu({ c, d, m, label }: { c: Container; d: DockerCtx; 
   const act = (a: string) => d.act("container_action", [a, c.id]);
   const items: MenuItem[] = [
     c.running
-      ? { id: "stop", label: "Stop…", onClick: () => setAsk("stop") }
-      : { id: "start", label: "Start", onClick: () => act("start") },
+      ? { id: "stop", label: "Stop…", icon: MENU_ICON.stop, onClick: () => setAsk("stop") }
+      : { id: "start", label: "Start", icon: MENU_ICON.start, onClick: () => act("start") },
     c.state === "paused"
-      ? { id: "unpause", label: "Unpause", onClick: () => act("unpause") }
+      ? { id: "unpause", label: "Unpause", icon: MENU_ICON.resume, onClick: () => act("unpause") }
       : {
           id: "pause",
           label: "Pause",
+          icon: MENU_ICON.pause,
           disabled: c.running ? undefined : "The container is not running.",
           onClick: () => act("pause"),
         },
     {
       id: "copy",
       label: "Copy container ID",
+      icon: MENU_ICON.copy,
       onClick: () => void copyText(c.id).catch(() => d.say("Copy failed")),
     },
-    { id: "rm", label: "Remove container…", danger: true, sep: true, onClick: () => setAsk("rm") },
+    {
+      id: "rm",
+      label: "Remove container…",
+      icon: MENU_ICON.delete,
+      danger: true,
+      sep: true,
+      onClick: () => setAsk("rm"),
+    },
   ];
   return (
     <>
