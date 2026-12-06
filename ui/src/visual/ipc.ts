@@ -652,7 +652,7 @@ const TEAM = {
         read_only: true,
         read_only_reason: {
           type: "FolderAccess",
-          message: "This vault was made with a test build of Hopkeel that had folder access. Create it again.",
+          message: "This vault was made with a test build of Hopkeel that had folder access, so it opens read-only.",
         },
       }
     : {}),

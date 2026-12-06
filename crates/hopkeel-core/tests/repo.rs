@@ -130,7 +130,7 @@ fn failed_write_creates_no_commit() {
     let meta = d.path().join(".hopkeel/vault.toml");
     let text = fs::read_to_string(&meta)
         .unwrap()
-        .replace("\"1.0\"", "\"2.0\"");
+        .replace("\"1.0\"", "\"3.0\"");
     fs::write(&meta, text).unwrap();
     let mut ro = Vault::open(d.path(), None).unwrap();
     assert!(ro.put_host(&folder(&["prod"]), host("x")).is_err());
@@ -173,7 +173,7 @@ fn read_only_open_creates_no_repo() {
     let meta = d.path().join(".hopkeel/vault.toml");
     let text = fs::read_to_string(&meta)
         .unwrap()
-        .replace("\"1.0\"", "\"2.0\"");
+        .replace("\"1.0\"", "\"3.0\"");
     fs::write(&meta, text).unwrap();
     assert!(Vault::open(d.path(), None).unwrap().read_only());
     assert!(!d.path().join(".git").exists());

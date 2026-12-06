@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { create } from "zustand";
 import { tracked } from "./busy";
+import { readOnlyWhy } from "../features/vaults/readOnly";
 import {
   commands,
   type HostSummary,
@@ -134,7 +135,7 @@ function blockFor(id: string | null): string | null {
   const { vault, vaults } = useHosts.getState();
   const v = vaults.find((x) => x.id === id);
   if (!v && id !== vault?.id) return "This vault is no longer open";
-  return v?.read_only ? "This vault is read-only for you" : null;
+  return readOnlyWhy(v);
 }
 
 /** Why a create cannot go ahead now (null: it can). */
