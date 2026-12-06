@@ -3,7 +3,7 @@
   --dlg-w: 440px;
   --dlg-top: 56px;
   top: 50%;
-  translate: 0 -50%;
+  translate: 0 round(down, -50%, 1px); /* whole pixels: a half-pixel box blurs its text */
   padding: 22px;
   gap: 14px;
 }
