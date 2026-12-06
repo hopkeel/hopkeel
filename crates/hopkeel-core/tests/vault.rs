@@ -1705,6 +1705,8 @@ fn rename_folder_changing_only_case_goes_through_a_temporary_name_in_one_commit(
 
 /// An old vault's folders named `aux` or `old.` (written before the new-name rules): they load, and their parent
 /// can still be moved and deleted.
+// Windows drops a file name's trailing dot, so `old.` cannot be made there.
+#[cfg(unix)]
 #[test]
 fn folders_with_names_now_refused_still_load_move_and_delete() {
     let (d, mut v) = new_vault();
@@ -2604,6 +2606,8 @@ mod team_open {
         );
     }
 
+    // Windows drops a file name's trailing dot, so `logs.` cannot be made there.
+    #[cfg(unix)]
     #[test]
     fn a_non_admin_cannot_move_or_copy_a_folder_whose_name_policy_refuses_anew() {
         let (_ka, admin) = keys("admin");
