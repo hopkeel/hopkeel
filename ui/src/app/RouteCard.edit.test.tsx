@@ -175,3 +175,20 @@ it("the tab's description is the card's text only, not its pencils' names (revie
   expect(target?.querySelector("button, [tabindex]")).toBeNull();
   expect(target?.textContent).toContain("Connected through 1 jump");
 });
+
+it("the destination keeps its pencil while the route hasn't reached it: connecting, or failed at a jump host", async () => {
+  const s = useSessions.getState();
+  const part = s.open({ hostId: "db" }, "db-part");
+  s.applyEvent(part, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Connecting" } } });
+  render(<Shell />);
+  await userEvent.hover(screen.getByRole("tab", { name: /db-part/ }));
+  expect(within(card()).getByRole("button", { name: "Edit db-host…" })).toBeInTheDocument();
+  expect(within(card()).getByRole("button", { name: "Edit bastion…" })).toBeInTheDocument();
+  await userEvent.unhover(screen.getByRole("tab", { name: /db-part/ }));
+  s.applyEvent(part, {
+    type: "Progress",
+    data: { hop_index: 0, label: "bastion", state: { type: "Failed", data: "refused" } },
+  });
+  await userEvent.hover(screen.getByRole("tab", { name: /db-part/ }));
+  expect(within(card()).getByRole("button", { name: "Edit db-host…" })).toBeInTheDocument();
+});

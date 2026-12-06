@@ -50,6 +50,9 @@ export function RouteCard({
   });
   if (!s) return null;
   const route = isDirect(s, hops) ? [] : s.progress;
+  // No row for the destination yet (direct, connecting through a jump, or failed at one): its pencil sits on the
+  // status line, so the host itself is always editable from here.
+  const reached = route.some((p) => p.hop_index >= hops - 1);
   const os = s.target.local ? localOs : (s.os ?? cached);
   const leave = (e: MouseEvent | FocusEvent) => onLeave?.(e);
   return (
@@ -74,7 +77,7 @@ export function RouteCard({
       >
         <span className="route-status">
           {routeLine(s, hops)}
-          {route.length === 0 && <HostPen hostId={s.hostId} />}
+          {!reached && <HostPen hostId={s.hostId} />}
         </span>
         {os && <span className="route-os">{osName(os)}</span>}
         {program && !running && <span className="route-run">Running: {program}</span>}

@@ -50,16 +50,23 @@ const item = (id: string, label: string, to: EditorTarget, back?: Back): MenuIte
 });
 
 /**
- * A session's items (tab, pane title, terminal and rail menus): Edit host…, Edit identity… (the identity it signs in
- * with) and Edit folder settings… (the folder it sits in). None for a local shell, a quick connect or a deleted host.
+ * A session's items (tab, pane title, terminal and rail menus): Edit host…, Edit <jump host>… for each saved jump
+ * host in route order, Edit identity… (the identity it signs in with) and Edit folder settings… (the folder it sits
+ * in). None for a local shell, a quick connect or a deleted host.
  */
 export function sessionEditItems(hostId: string | null | undefined, back?: Back): MenuItem[] {
   const { hosts, identities } = useHosts.getState();
   const h = hostId ? hosts.find((x) => x.id === hostId) : undefined;
   if (!h || !writable(h.vault_id)) return [];
   const ident = h.identity_id ? identities.find((i) => i.id === h.identity_id) : undefined;
+  // Jump hosts sit in the host's own vault (`chain_ids` lists no other), so they are writable with it.
+  const hops = h.chain_ids.flatMap((id) => {
+    const j = hosts.find((x) => x.id === id);
+    return j ? [item(`edit-hop-${j.id}`, `Edit ${j.label}…`, hostTarget(j.id), back)] : [];
+  });
   return [
     item("edit-host", "Edit host…", hostTarget(h.id), back),
+    ...hops,
     ...(ident && writable(ident.vault_id)
       ? [item("edit-identity", "Edit identity…", { kind: "identity", id: ident.id }, back)]
       : []),

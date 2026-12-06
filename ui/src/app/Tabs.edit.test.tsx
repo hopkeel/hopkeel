@@ -227,6 +227,37 @@ it("an edit from a background tab's menu gives focus back to that tab when the e
   expect(useUi.getState().editorInvoker).toBe(tab);
 });
 
+it("a host reached through two jump hosts: Edit host… for it, then Edit <jump host>… for each, in route order", async () => {
+  useHosts.setState((h) => ({
+    hosts: [
+      ...h.hosts.map((x) =>
+        x.id === "h1" ? { ...x, chain_labels: ["bastion", "db-jump"], chain_ids: ["b1", "j1"] } : x,
+      ),
+      host({ id: "b1", label: "bastion" }),
+      host({ id: "j1", label: "db-jump" }),
+    ],
+  }));
+  ["bastion", "db-jump", "prod-db"].forEach((label, hop_index) =>
+    st().applyEvent(db, { type: "Progress", data: { hop_index, label, state: { type: "Up" } } }),
+  );
+  st().markUp(db, "b-1");
+  render(<Shell />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
+  const menu = await screen.findByRole("menu", { name: "Tab actions" });
+  expect(menuItems(menu).slice(3, 8)).toEqual([
+    "Edit host…",
+    "Edit bastion…",
+    "Edit db-jump…",
+    "Edit identity…",
+    "Edit folder settings…",
+  ]);
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit db-jump…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "j1", folder: [] });
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /prod-db/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Edit host…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+});
+
 it("right-clicking an inactive tab while another tab's menu is open opens the menu at that tab, acting on it", async () => {
   setActive(db);
   render(<Shell />);
