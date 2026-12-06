@@ -578,7 +578,11 @@ mod tests {
         )
         .unwrap();
         let got = flatten(&root, "postgresql");
-        assert_eq!(got.len(), 2, "the pool's members are not listed on their own");
+        assert_eq!(
+            got.len(),
+            2,
+            "the pool's members are not listed on their own"
+        );
         let office = &got[0];
         assert_eq!((office.active, office.pool), (1, false));
         assert_eq!(office.shared_views, vec!["Watch only".to_string()]);
