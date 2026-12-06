@@ -93,6 +93,8 @@ import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { openEditor, showEditor, useUi } from "../../state/ui";
 import { HostsTab } from "./HostsTab";
+import { showServerInHosts } from "./reveal";
+import { useRemote } from "../remote/store";
 
 beforeEach(() => {
   vi.mocked(commands.moveHost).mockClear();
@@ -927,4 +929,40 @@ it("host rows dropped on a folder row move into it (a team vault's take none: Na
     fireEvent.drop(listRow(/^eu, folder/));
     await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", ["prod", "eu"]));
   });
+});
+
+it("a remote server's folder gives the rail its picked connection, with Open in the foot (review 12)", async () => {
+  const c = {
+    id: "1",
+    data_source: "postgresql",
+    name: "Office RDP",
+    protocol: "rdp",
+    groups: [],
+    active: 1,
+    shared_views: [],
+    pool: null,
+  };
+  useRemote.setState({
+    servers: [
+      {
+        id: "srv",
+        name: "Work desktops",
+        url: "https://desktops.example/",
+        stay_signed_in: false,
+        can_stay_signed_in: true,
+        clipboard: "Off",
+        state: { kind: "SignedIn", username: "ben" },
+      },
+    ],
+    loaded: true,
+    conns: { srv: { status: "loaded", list: [c] } },
+  });
+  useUi.setState({ railOpen: true, editor: null });
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  act(() => showServerInHosts("srv"));
+  const aside = screen.getByRole("complementary", { name: "Rail" });
+  expect(await within(aside).findByText("1 session")).toBeInTheDocument();
+  expect(within(aside).getByText("Held by the server")).toBeInTheDocument();
+  expect(within(aside).getByRole("button", { name: "Open" })).toBeEnabled();
 });

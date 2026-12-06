@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Icon } from "../../app/icons";
 import { OsGlyph } from "../os/OsGlyph";
 import type { Sel } from "../hosts/FolderTree";
+import { requestEditor } from "../../state/ui";
 import { Beta } from "./Beta";
 import { useRemote } from "./store";
 
@@ -25,7 +26,8 @@ export function groupTree(paths: readonly (readonly string[])[]): Group[] {
 /** A tree item's key: JSON, so no server id or group name (which may hold "/" or ":") can collide with another. */
 export const remoteKey = (server: string, path: readonly string[]) => `remote:${JSON.stringify([server, ...path])}`;
 
-/** Hosts' tree, below the vaults (M3b G4): each remote desktop server as a top-level folder, its groups inside. */
+/** Hosts' tree, below the vaults (M3b G4): each remote desktop server as a top-level folder, its groups inside, then
+ * Add Guacamole server… (board GuacHosts). */
 export function RemoteTree({
   sel,
   tabStop,
@@ -101,7 +103,7 @@ export function RemoteTree({
       );
     });
 
-  return servers.map((s) => {
+  const list = servers.map((s) => {
     const c = conns[s.id];
     const gs = c?.status === "loaded" ? groupTree(c.list.map((x) => x.groups)) : [];
     const k = remoteKey(s.id, []);
@@ -127,4 +129,15 @@ export function RemoteTree({
       </li>
     );
   });
+  return (
+    <>
+      {list}
+      <li role="none">
+        <button className="link-btn tree-new" onClick={() => requestEditor({ kind: "guac-add" })}>
+          <Icon name="add" />
+          Add Guacamole server…
+        </button>
+      </li>
+    </>
+  );
 }

@@ -1,4 +1,4 @@
-import { RemoteFolder } from "../remote/RemoteFolder";
+import { openAction, RemoteFolder, useRemotePick } from "../remote/RemoteFolder";
 import { useRemote } from "../remote/store";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
@@ -30,7 +30,7 @@ import { HostTable } from "./HostTable";
 import { subFolders, type SubFolders } from "./FolderRow";
 import { treeItems, type FolderActions } from "./TreeMenu";
 import { ExportDialog } from "./ExportDialog";
-import { onShowInHosts } from "./reveal";
+import { onShowInHosts, onShowServerInHosts } from "./reveal";
 import { ImportDialog } from "./ImportDialog";
 import { LoadErrorsBanner } from "./LoadErrorsBanner";
 import { ViewEditor } from "./ViewEditor";
@@ -202,6 +202,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     [],
   );
 
+  // A remote desktop server just added (single sign-on finishing in its window): its folder.
+  useEffect(() => onShowServerInHosts((server) => setSel({ kind: "remote", server, path: [] })), []);
+
   // Activity's "Show hosts in Hosts": that vault's folder (the personal vault has no `vault` in the nav).
   useEffect(
     () =>
@@ -282,6 +285,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   }, [picked.sel]);
   // The rail's host: the one checked host, else the current row.
   const railIds = picked.sel.length ? picked.sel : picked.current ? [picked.current] : [];
+  // A remote desktop server's folder: the connection its list is on (M3b G8).
+  const remotePick = useRemotePick(sel);
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
   const path = sel.kind === "folder" ? sel.path : ROOT;
   // One vault in view: the open vault decides New folder, Folder settings and the crumbs, never the selection (a
@@ -530,7 +535,13 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           </p>
         </main>
       )}
-      <Rail tabId="hosts" hostId={railIds.length === 1 ? (railIds[0] ?? null) : null} />
+      <Rail
+        tabId="hosts"
+        hostId={sel.kind !== "remote" && railIds.length === 1 ? (railIds[0] ?? null) : null}
+        remote={remotePick}
+        forRemote={sel.kind === "remote"}
+        action={openAction(remotePick)}
+      />
       {copyMove && (
         <CopyMoveDialog
           req={copyMove}

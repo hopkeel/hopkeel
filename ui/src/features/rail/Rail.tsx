@@ -3,6 +3,7 @@ import { PanelBoundary } from "../../app/PanelBoundary";
 import { useHosts } from "../../state/hosts";
 import { useExtVersion } from "../../extensions/prefs";
 import { openExtensionSettings, setCardsOpen, useRailShown, useUi } from "../../state/ui";
+import { Icon } from "../../app/icons";
 import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { runningByHost, useTunnels } from "../tunnels/store";
@@ -214,6 +215,12 @@ type RailProps = Readonly<{
   tabId: string;
   hostId: string | null;
   session?: RailCardCtx["session"];
+  remote?: RailCardCtx["remote"];
+  /** The rail of a remote desktop server's list: only the cards made for a remote connection, here and in Cards…;
+   * no saved host's card. */
+  forRemote?: boolean;
+  /** The foot's primary action (Open for a remote connection); `why` disables it and says why. */
+  action?: Readonly<{ label: string; onClick: () => void; why: string | null }> | null;
 }>;
 
 /** The right-hand rail: collapsible, reorderable cards for one host. Open state is shared by every place it appears.
@@ -226,7 +233,7 @@ export function Rail(props: RailProps) {
   );
 }
 
-function RailCards({ tabId, hostId, session }: RailProps) {
+function RailCards({ tabId, hostId, session, remote, forRemote = false, action }: RailProps) {
   // Closed by the user: unmounted (no card polls). Hidden by the editor flyover: kept mounted and hidden, so the cards
   // keep their state and do not poll again when it closes (B-M8).
   const userOpen = useUi((s) => s.railOpen);
@@ -244,29 +251,43 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   const [dragId, setDragId] = useState<string | null>(null);
   const drag: Drag = { id: dragId, drop, setId: setDragId, setDrop };
   if (!userOpen) return null;
-  const ctx = { host, session };
-  const all = orderedCards(order);
-  const rendered =
-    host || session
-      ? all
-          .filter((c) => !isHidden(hiddenMap, c))
-          .map((card) => ({ card, body: card.render(ctx) }))
-          .filter((r) => hasBody(r.body) || r.card.summary?.(ctx))
-      : [];
+  const ctx = { host, session, remote };
+  const all = orderedCards(order).filter((c) => !!c.forRemote === forRemote);
+  const on = forRemote ? !!remote : !!(host || session);
+  const rendered = on
+    ? all
+        .filter((c) => !isHidden(hiddenMap, c))
+        .map((card) => ({ card, body: card.render(ctx) }))
+        .filter((r) => hasBody(r.body) || r.card.summary?.(ctx))
+    : [];
   const shown = rendered.map((r) => r.card.id);
   const hidden = all.filter((c) => isHidden(hiddenMap, c)).length;
   return (
     <aside aria-label="Rail" className="rail" hidden={!open}>
       <div className="rail-cards">
-        {host || session ? (
+        {on ? (
           rendered.map(({ card, body }) => (
             <CardView key={card.id} card={card} ctx={ctx} body={body} shown={shown} drag={drag} />
           ))
         ) : (
-          <p className="dim rail-hint">Select a host to see its details</p>
+          <p className="dim rail-hint">
+            {forRemote ? "Select a connection to see its details" : "Select a host to see its details"}
+          </p>
         )}
       </div>
       <footer className="rail-foot">
+        {action && (
+          <button
+            type="button"
+            className="btn btn-sm btn-primary rail-action"
+            onClick={action.onClick}
+            disabled={!!action.why}
+            title={action.why ?? undefined}
+          >
+            <Icon name="play" />
+            {action.label}
+          </button>
+        )}
         <span>{hidden ? `${hidden} hidden ${hidden === 1 ? "card" : "cards"}` : ""}</span>
         <button
           ref={cardsBtn}
@@ -278,7 +299,7 @@ function RailCards({ tabId, hostId, session }: RailProps) {
           Cards…
         </button>
       </footer>
-      {cardsOpen && <Checklist anchor={cardsBtn} />}
+      {cardsOpen && <Checklist anchor={cardsBtn} forRemote={forRemote} />}
     </aside>
   );
 }

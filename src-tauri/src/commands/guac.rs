@@ -121,6 +121,14 @@ pub struct GuacServer {
     pub state: GuacSignInState,
 }
 
+/// What adding a server gave: the server, and whether this call added it (false: it was
+/// already listed at that address, and undoing this add must leave it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct GuacAdded {
+    pub server: GuacServer,
+    pub added: bool,
+}
+
 /// Which way clipboard text passes between this computer and a server's desktops (M3b-R7, G7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum GuacClipboard {
@@ -242,6 +250,13 @@ pub struct GuacConnection {
     pub protocol: String,
     /// The connection groups above it, outermost first.
     pub groups: Vec<String>,
+    /// Sessions open on it now, anyone's, as the server counts them; null when unknown.
+    pub active: Option<u32>,
+    /// The names of its shared views the user may read. The app can't open one yet.
+    pub shared_views: Vec<String>,
+    /// A pool and how many members it has: the server opens whichever is free. `id` is the
+    /// pool's, so the app can't open it as a connection yet. Null for a connection.
+    pub pool: Option<u32>,
 }
 
 impl From<Connection> for GuacConnection {
@@ -258,6 +273,9 @@ impl From<Connection> for GuacConnection {
             name: c.name,
             protocol,
             groups: c.groups,
+            active: c.active,
+            shared_views: c.shared_views,
+            pool: c.pool,
         }
     }
 }
@@ -1148,17 +1166,21 @@ pub async fn guac_add_server(
     state: State<'_, Arc<AppState>>,
     name: String,
     url: String,
-) -> Result<GuacServer> {
+) -> Result<GuacAdded> {
     crate::state::blocking(state.inner(), move |s| {
-        let e = s.guac_servers_file().add(&name, &url)?;
-        Ok(GuacServer {
-            id: e.id.to_string(),
-            name: e.name,
-            url: e.url,
-            stay_signed_in: e.stay_signed_in,
-            clipboard: e.clipboard.into(),
-            can_stay_signed_in: can_stay_signed_in(),
-            state: GuacSignInState::SignedOut,
+        let (e, added) = s.guac_servers_file().add_new(&name, &url)?;
+        Ok(GuacAdded {
+            server: GuacServer {
+                id: e.id.to_string(),
+                // One already listed may be signed in.
+                state: s.guac.sessions.state(e.id).into(),
+                name: e.name,
+                url: e.url,
+                stay_signed_in: e.stay_signed_in,
+                clipboard: e.clipboard.into(),
+                can_stay_signed_in: can_stay_signed_in(),
+            },
+            added,
         })
     })
     .await

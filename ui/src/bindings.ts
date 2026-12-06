@@ -354,7 +354,7 @@ export const commands = {
 	/**  The device-local server list, each with its sign-in state. */
 	guacServers: (options?: InvokeOptions) => __TAURI_INVOKE<GuacServer[]>("guac_servers", undefined, options),
 	/**  Adds a server (an `https://` address with no user name or password). */
-	guacAddServer: (name: string, url: string, options?: InvokeOptions) => __TAURI_INVOKE<GuacServer>("guac_add_server", { name, url }, options),
+	guacAddServer: (name: string, url: string, options?: InvokeOptions) => __TAURI_INVOKE<GuacAdded>("guac_add_server", { name, url }, options),
 	/**
 	 *  Removes a server: signs out (here and, best effort, on the server), closes its tunnels and
 	 *  wipes its sign-in window data.
@@ -1016,6 +1016,15 @@ export type FolderSettingsForm = {
 	startup_seen?: string | null,
 };
 
+/**
+ *  What adding a server gave: the server, and whether this call added it (false: it was
+ *  already listed at that address, and undoing this add must leave it).
+ */
+export type GuacAdded = {
+	server: GuacServer,
+	added: boolean,
+};
+
 /**  One answer to a [`GuacField`]. The value is wrapped in a `SecretString` on arrival. */
 export type GuacAnswer = {
 	name: string,
@@ -1038,6 +1047,15 @@ export type GuacConnection = {
 	protocol: string,
 	/**  The connection groups above it, outermost first. */
 	groups: string[],
+	/**  Sessions open on it now, anyone's, as the server counts them; null when unknown. */
+	active: number | null,
+	/**  The names of its shared views the user may read. The app can't open one yet. */
+	shared_views: string[],
+	/**
+	 *  A pool and how many members it has: the server opens whichever is free. `id` is the
+	 *  pool's, so the app can't open it as a connection yet. Null for a connection.
+	 */
+	pool: number | null,
 };
 
 /**  A server's sign-in changed (sent to the main window only). */

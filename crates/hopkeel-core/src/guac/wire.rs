@@ -73,6 +73,13 @@ pub(super) struct TokenReply {
 pub(super) struct Group {
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub identifier: String,
+    /// `ORGANIZATIONAL` (a folder) or `BALANCING` (a pool).
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(rename = "activeConnections", default, deserialize_with = "count")]
+    pub active: Option<u32>,
     #[serde(rename = "childConnections", default)]
     pub connections: Vec<RawConnection>,
     #[serde(rename = "childConnectionGroups", default)]
@@ -81,10 +88,39 @@ pub(super) struct Group {
 
 #[derive(Deserialize)]
 pub(super) struct RawConnection {
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub identifier: String,
     #[serde(default)]
     pub protocol: String,
+    #[serde(rename = "activeConnections", default, deserialize_with = "count")]
+    pub active: Option<u32>,
+    /// Present only when the user may read one.
+    #[serde(rename = "sharingProfiles", default)]
+    pub sharing_profiles: Vec<RawSharingProfile>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct RawSharingProfile {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// A count the server shows (`activeConnections`): only displayed, so anything but a whole
+/// number from 0 up (null, negative, fractional, text) reads as unknown rather than failing
+/// the whole list.
+fn count<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<u32>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_u64().and_then(|n| u32::try_from(n).ok()))
+}
+
+/// A shared view's name, or a plain one when the server sends none.
+fn view_name(p: &RawSharingProfile) -> String {
+    match p.name.as_deref().map(str::trim) {
+        Some(n) if !n.is_empty() => n.to_string(),
+        _ => "Shared view".to_string(),
+    }
 }
 
 /// The fields an error answer asks for, typed. A field type Hopkeel can't fill is an error that
@@ -191,19 +227,49 @@ fn enrolment(f: &RawField) -> Option<Enrolment> {
     })
 }
 
-/// Every connection under `root`, depth first, with the names of the groups above it.
-/// shortcut: balancing groups are listed as folders only (not as connectable entries); add them
-/// when a server that uses them turns up.
+/// Every connection under `root`, depth first, with the names of the groups above it. A pool (a
+/// balancing group) is an entry of its own, beside its siblings, and its members are also listed
+/// in a folder of its name, so each can be opened directly. A connection or pool without an
+/// identifier can't be opened and is left out.
 pub(super) fn flatten(root: &Group, data_source: &str) -> Vec<Connection> {
     fn walk(g: &Group, path: &mut Vec<String>, ds: &str, out: &mut Vec<Connection>) {
-        out.extend(g.connections.iter().map(|c| Connection {
-            id: c.identifier.clone(),
-            data_source: ds.to_string(),
-            name: c.name.clone(),
-            protocol: Protocol::from_wire(&c.protocol),
-            groups: path.clone(),
-        }));
+        out.extend(
+            g.connections
+                .iter()
+                .filter(|c| !c.identifier.is_empty())
+                .map(|c| Connection {
+                    id: c.identifier.clone(),
+                    data_source: ds.to_string(),
+                    name: if c.name.is_empty() {
+                        c.identifier.clone()
+                    } else {
+                        c.name.clone()
+                    },
+                    protocol: Protocol::from_wire(&c.protocol),
+                    groups: path.clone(),
+                    active: c.active,
+                    shared_views: c.sharing_profiles.iter().map(view_name).collect(),
+                    pool: None,
+                }),
+        );
         for child in &g.groups {
+            if child.kind == "BALANCING" && !child.identifier.is_empty() {
+                out.push(Connection {
+                    id: child.identifier.clone(),
+                    data_source: ds.to_string(),
+                    name: child.name.clone(),
+                    protocol: child
+                        .connections
+                        .first()
+                        .map_or(Protocol::Other(String::new()), |c| {
+                            Protocol::from_wire(&c.protocol)
+                        }),
+                    groups: path.clone(),
+                    active: child.active,
+                    shared_views: vec![],
+                    pool: Some(u32::try_from(child.connections.len()).unwrap_or(u32::MAX)),
+                });
+            }
             path.push(child.name.clone());
             walk(child, path, ds, out);
             path.pop();
@@ -523,6 +589,66 @@ mod tests {
         assert!(got
             .iter()
             .all(|c| c.data_source == "postgresql" && !c.id.is_empty()));
+    }
+
+    #[test]
+    fn a_pool_is_one_item_and_shared_views_and_use_are_read() {
+        let root: Group = serde_json::from_str(
+            r#"{"name":"ROOT","identifier":"ROOT","type":"ORGANIZATIONAL",
+            "childConnectionGroups":[{"name":"Build pool","identifier":"9","type":"BALANCING",
+              "activeConnections":3,
+              "childConnections":[{"name":"b1","identifier":"5","protocol":"rdp"},
+                {"name":"b2","identifier":"6","protocol":"rdp"}]}],
+            "childConnections":[{"name":"Office RDP","identifier":"1","protocol":"rdp",
+              "activeConnections":1,"sharingProfiles":[{"name":"Watch only","identifier":"4",
+              "primaryConnectionIdentifier":"1"}]}]}"#,
+        )
+        .unwrap();
+        let got = flatten(&root, "postgresql");
+        assert_eq!(
+            got.len(),
+            4,
+            "the pool, then its members in a folder of its name"
+        );
+        let office = &got[0];
+        assert_eq!((office.active, office.pool), (Some(1), None));
+        assert_eq!(office.shared_views, vec!["Watch only".to_string()]);
+        let pool = &got[1];
+        assert_eq!(
+            (pool.name.as_str(), pool.id.as_str(), pool.active, pool.pool),
+            ("Build pool", "9", Some(3), Some(2))
+        );
+        assert_eq!(pool.protocol, Protocol::Rdp);
+        assert!(pool.groups.is_empty());
+    }
+
+    #[test]
+    fn odd_counts_and_names_read_as_unknown_not_as_a_broken_list() {
+        let root: Group = serde_json::from_str(
+            r#"{"name":"ROOT","childConnectionGroups":[
+              {"name":"Empty pool","identifier":"7","type":"BALANCING","activeConnections":null},
+              {"name":"No id pool","identifier":"","type":"BALANCING"}],
+            "childConnections":[
+              {"name":"A","identifier":"1","protocol":"rdp","activeConnections":-2,
+               "sharingProfiles":[{"identifier":"4"},{"name":null},{"name":"  "}]},
+              {"name":"B","identifier":"2","protocol":"vnc","activeConnections":1.5},
+              {"name":"C","identifier":"3","protocol":"ssh","activeConnections":"x"},
+              {"identifier":"5","protocol":"rdp"},
+              {"name":"No id","identifier":"","protocol":"rdp"}]}"#,
+        )
+        .unwrap();
+        let got = flatten(&root, "postgresql");
+        let names: Vec<_> = got.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C", "5", "Empty pool"]);
+        assert!(got.iter().all(|c| c.active.is_none()));
+        assert_eq!(got[0].shared_views, ["Shared view"; 3]);
+        let pool = &got[4];
+        assert_eq!(
+            pool.pool,
+            Some(0),
+            "a pool with no members has none to pick"
+        );
+        assert_eq!(pool.protocol, Protocol::Other(String::new()));
     }
 
     #[test]

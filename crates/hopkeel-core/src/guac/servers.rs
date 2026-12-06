@@ -131,11 +131,20 @@ impl Servers {
             .ok_or_else(not_found)
     }
 
-    /// Adds a server named `name` at `url` and returns it.
+    /// Adds a server named `name` at `url` and returns it. A server already listed at the same
+    /// address (as normalised, a trailing `/` aside) is returned as it is, not added twice.
     ///
     /// Errors: `InvalidInput` for an empty or overlong name, or an address that isn't
     /// `https://host[:port][/path]` without a user name or password.
     pub fn add(&self, name: &str, url: &str) -> Result<ServerEntry> {
+        self.add_new(name, url).map(|(e, _)| e)
+    }
+
+    /// As [`Servers::add`], and whether this call added it: false for a server already listed at
+    /// that address, which a caller undoing its own add must leave alone.
+    ///
+    /// Errors: as [`Servers::add`].
+    pub fn add_new(&self, name: &str, url: &str) -> Result<(ServerEntry, bool)> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
             return Err(CoreError::InvalidInput(
@@ -152,9 +161,13 @@ impl Servers {
         };
         let _held = file_lock();
         let mut f = self.load()?;
+        let key = |u: &str| u.trim_end_matches('/').to_string();
+        if let Some(had) = f.servers.iter().find(|s| key(&s.url) == key(&entry.url)) {
+            return Ok((had.clone(), false));
+        }
         f.servers.push(entry.clone());
         self.save(&f)?;
-        Ok(entry)
+        Ok((entry, true))
     }
 
     /// Removes a server. Removing one that isn't there is not an error.
@@ -262,6 +275,28 @@ mod tests {
     }
 
     #[test]
+    fn the_same_address_again_returns_the_server_already_listed() {
+        let (_d, s) = list();
+        let a = s.add("desk", "https://Desk.example.org/guacamole").unwrap();
+        let b = s
+            .add("other", " https://desk.example.org/guacamole/ ")
+            .unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(b.name, "desk");
+        // Only the first call added it: undoing the second must not remove it (review R2-1).
+        let (c, added) = s
+            .add_new("again", "https://desk.example.org/guacamole/")
+            .unwrap();
+        assert!(!added && c.id == a.id);
+        assert!(s.add_new("new", "https://other.example/").unwrap().1);
+        s.remove(s.list().unwrap()[1].id).unwrap();
+        assert_eq!(s.list().unwrap().len(), 1);
+        // Another path on the same host is another server.
+        s.add("lab", "https://desk.example.org/lab/").unwrap();
+        assert_eq!(s.list().unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_missing_file_is_an_empty_list() {
         let (_d, s) = list();
         assert!(s.list().unwrap().is_empty());
@@ -354,7 +389,7 @@ mod tests {
                 std::thread::spawn(move || {
                     for i in 0..15 {
                         Servers::in_dir(&dir)
-                            .add(&format!("s{t}-{i}"), "https://a.example/")
+                            .add(&format!("s{t}-{i}"), &format!("https://a.example/{t}/{i}/"))
                             .unwrap();
                     }
                 })

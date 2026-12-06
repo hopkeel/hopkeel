@@ -69,6 +69,8 @@ it("Split with host: offered for a query's best matches while a terminal tab is 
   setActive("hosts");
 });
 
+const NEW = { active: 0, shared_views: [], pool: null };
+
 it("a query finds remote desktop connections by their plain name and opens one", async () => {
   const { useRemote } = await import("../remote/store");
   const { useSessions } = await import("../../state/sessions");
@@ -89,8 +91,10 @@ it("a query finds remote desktop connections by their plain name and opens one",
       srv: {
         status: "loaded",
         list: [
-          { id: "1", data_source: "postgresql", name: "Office RDP", protocol: "rdp", groups: ["Lab"] },
-          { id: "2", data_source: "postgresql", name: "Kiosk", protocol: "vnc", groups: [] },
+          { id: "1", data_source: "postgresql", name: "Office RDP", protocol: "rdp", groups: ["Lab"], ...NEW },
+          { id: "2", data_source: "postgresql", name: "Kiosk", protocol: "vnc", groups: [], ...NEW },
+          // A pool's id is its group's: never offered as a connection.
+          { id: "9", data_source: "postgresql", name: "Office pool", protocol: "rdp", groups: [], ...NEW, pool: 2 },
         ],
       },
     },
@@ -99,6 +103,7 @@ it("a query finds remote desktop connections by their plain name and opens one",
   const hit = items.find((i) => i.id === "remote:srv:postgresql:1");
   expect(hit?.label).toBe("Remote desktop: Office RDP");
   expect(items.some((i) => i.id === "remote:srv:postgresql:2")).toBe(false);
+  expect(items.some((i) => i.id === "remote:srv:postgresql:9")).toBe(false);
   // An empty query lists none: they are found, not browsed, here.
   expect(buildItems("", [] as never).some((i) => i.id.startsWith("remote:"))).toBe(false);
   hit?.run();

@@ -18,6 +18,7 @@ import {
 import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
 import { requestEditor } from "../../state/ui";
+import { isPool } from "./words";
 
 export type Conns =
   { status: "loading" } | { status: "loaded"; list: readonly GuacConnection[] } | { status: "error"; message: string };
@@ -26,10 +27,14 @@ export type Method = GuacMethod | { kind: "Unknown"; error: string };
 
 /** Per-server values, by server id. `signInError`: the last sign-in's error in plain words (cleared by the next try). */
 type PerServer = { conns: Conns; methods: Method; signInError: string | null };
+/** A connection, a pool, or (`view`) one of a connection's shared views. */
+export type Picked = { server: string; c: GuacConnection; view: string | null };
 type Store = {
   servers: readonly GuacServer[];
   loaded: boolean;
   error: string | null;
+  /** The connection the Hosts list is on, for the details card (M3b G8). */
+  picked: Picked | null;
 } & Maps;
 type Maps = { [K in keyof PerServer]: Readonly<Record<string, PerServer[K]>> };
 
@@ -37,6 +42,7 @@ export const useRemote = create<Store>(() => ({
   servers: [],
   loaded: false,
   error: null,
+  picked: null,
   conns: {},
   methods: {},
   signInError: {},
@@ -52,6 +58,20 @@ function setIn<K extends keyof PerServer>(key: K, id: string, v: PerServer[K] | 
     else next[id] = v;
     return { [key]: next };
   });
+}
+
+/** The Hosts list moved to connection `c` of `server`, or off every connection (a group, a shared view). */
+export function pick(server: string, c: GuacConnection | null, view: string | null = null) {
+  const p = useRemote.getState().picked;
+  const same = c
+    ? p?.server === server &&
+      p.c.id === c.id &&
+      p.c.data_source === c.data_source &&
+      isPool(p.c) === isPool(c) &&
+      p.view === view
+    : p === null;
+  // Called again for the same row as the list re-renders: no change, no re-render.
+  if (!same) useRemote.setState({ picked: c ? { server, c, view } : null });
 }
 
 export const serverOf = (id: string) => useRemote.getState().servers.find((s) => s.id === id);
@@ -105,22 +125,32 @@ export async function probeMethod(id: string): Promise<void> {
   }
 }
 
-/** Adds a server; resolves null, or the reason in plain words. */
-export async function addServer(name: string, url: string): Promise<string | null> {
+/** Adds a server and asks it how it signs in (the first request to it, over verified TLS); resolves the new server
+ * (or the one already listed at that address, `existed`: Rust says so, whether or not the list here has loaded), or
+ * the reason it couldn't be added in plain words. */
+export async function addServer(
+  name: string,
+  url: string,
+): Promise<{ ok: GuacServer; existed: boolean } | { error: string }> {
   try {
-    const s = await commands.guacAddServer(name.trim(), url.trim());
-    useRemote.setState((st) => ({ servers: [...st.servers, s] }));
-    void probeMethod(s.id);
-    return null;
+    const { server: s, added } = await commands.guacAddServer(name.trim(), url.trim());
+    const existed = !added;
+    if (!useRemote.getState().servers.some((x) => x.id === s.id))
+      useRemote.setState((st) => ({ servers: [...st.servers, s] }));
+    await probeMethod(s.id);
+    return { ok: s, existed };
   } catch (e) {
-    return errText(e);
+    return { error: errText(e) };
   }
 }
 
 export async function removeServer(id: string): Promise<string | null> {
   try {
     await commands.guacRemoveServer(id);
-    useRemote.setState((st) => ({ servers: st.servers.filter((s) => s.id !== id) }));
+    useRemote.setState((st) => ({
+      servers: st.servers.filter((s) => s.id !== id),
+      picked: st.picked?.server === id ? null : st.picked,
+    }));
     setIn("conns", id, undefined);
     setIn("methods", id, undefined);
     return null;
@@ -186,6 +216,7 @@ export async function signOut(id: string): Promise<string | null> {
     await commands.guacSignOut(id);
     patchServer(id, () => ({ state: { kind: "SignedOut" } }));
     setIn("conns", id, undefined);
+    useRemote.setState((st) => (st.picked?.server === id ? { picked: null } : {}));
     return null;
   } catch (e) {
     return errText(e);
