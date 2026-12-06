@@ -98,8 +98,10 @@ and open its connections in tabs. Connections, credentials and permissions stay 
 - Sign in with a username and password, with a one-time code if the server asks for one, or with
   single sign-on (OpenID or SAML) such as Microsoft Entra ID.
 - Clipboard sharing as the server allows it: both ways, one way, or off.
-- Keyboard capture, so Hopkeel's own shortcuts step aside and every key goes to the remote desktop
-  (press Esc twice to release it), and full screen.
+- Keyboard capture: Hopkeel's own shortcuts step aside and keys go to the remote desktop (press Esc
+  twice to release it). On Linux, Hopkeel also asks the system for keys like the Windows key and
+  Alt+Tab, but some desktops, GNOME among them, may still keep them.
+- Full screen.
 - Not yet supported: connection pools (balancing groups) and shared views.
 
 ## Install
