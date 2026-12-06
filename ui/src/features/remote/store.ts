@@ -29,6 +29,8 @@ type Store = {
   servers: readonly GuacServer[];
   loaded: boolean;
   error: string | null;
+  /** The connection the Hosts list is on, for the details card (M3b G8). */
+  picked: { server: string; c: GuacConnection } | null;
 } & Maps;
 type Maps = { [K in keyof PerServer]: Readonly<Record<string, PerServer[K]>> };
 
@@ -36,6 +38,7 @@ export const useRemote = create<Store>(() => ({
   servers: [],
   loaded: false,
   error: null,
+  picked: null,
   conns: {},
   methods: {},
   signInError: {},
@@ -52,6 +55,10 @@ function setIn<K extends keyof PerServer>(key: K, id: string, v: PerServer[K] | 
     return { [key]: next };
   });
 }
+
+/** The Hosts list moved to connection `c` of `server`, or off every connection (a group, a shared view). */
+export const pick = (server: string, c: GuacConnection | null) =>
+  useRemote.setState({ picked: c ? { server, c } : null });
 
 export const serverOf = (id: string) => useRemote.getState().servers.find((s) => s.id === id);
 export const isSignedIn = (st: GuacSignInState): st is Extract<GuacSignInState, { kind: "SignedIn" }> =>
@@ -104,22 +111,26 @@ export async function probeMethod(id: string): Promise<void> {
   }
 }
 
-/** Adds a server; resolves null, or the reason in plain words. */
-export async function addServer(name: string, url: string): Promise<string | null> {
+/** Adds a server and asks it how it signs in (the first request to it, over verified TLS); resolves the new server,
+ * or the reason it couldn't be added in plain words. */
+export async function addServer(name: string, url: string): Promise<{ ok: GuacServer } | { error: string }> {
   try {
     const s = await commands.guacAddServer(name.trim(), url.trim());
     useRemote.setState((st) => ({ servers: [...st.servers, s] }));
-    void probeMethod(s.id);
-    return null;
+    await probeMethod(s.id);
+    return { ok: s };
   } catch (e) {
-    return errText(e);
+    return { error: errText(e) };
   }
 }
 
 export async function removeServer(id: string): Promise<string | null> {
   try {
     await commands.guacRemoveServer(id);
-    useRemote.setState((st) => ({ servers: st.servers.filter((s) => s.id !== id) }));
+    useRemote.setState((st) => ({
+      servers: st.servers.filter((s) => s.id !== id),
+      picked: st.picked?.server === id ? null : st.picked,
+    }));
     setIn("conns", id, undefined);
     setIn("methods", id, undefined);
     return null;
@@ -185,6 +196,7 @@ export async function signOut(id: string): Promise<string | null> {
     await commands.guacSignOut(id);
     patchServer(id, () => ({ state: { kind: "SignedOut" } }));
     setIn("conns", id, undefined);
+    useRemote.setState((st) => (st.picked?.server === id ? { picked: null } : {}));
     return null;
   } catch (e) {
     return errText(e);

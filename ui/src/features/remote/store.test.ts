@@ -28,7 +28,16 @@ const SERVER: GuacServer = {
   share_clipboard: false,
   state: { kind: "SignedOut" },
 };
-const CONN: GuacConnection = { id: "1", data_source: "postgresql", name: "Office RDP", protocol: "rdp", groups: [] };
+const CONN: GuacConnection = {
+  id: "1",
+  data_source: "postgresql",
+  name: "Office RDP",
+  protocol: "rdp",
+  groups: [],
+  active: 0,
+  shared_views: [],
+  pool: false,
+};
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => {

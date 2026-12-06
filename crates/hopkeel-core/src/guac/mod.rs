@@ -224,6 +224,13 @@ pub struct Connection {
     /// The names of the connection groups above it, outermost first; empty at the root.
     /// shortcut: by name, so two sibling groups with the same name merge into one folder.
     pub groups: Vec<String>,
+    /// Sessions open on it now, anyone's, as the server counts them.
+    pub active: u32,
+    /// The names of its shared views (sharing profiles) the user may read.
+    pub shared_views: Vec<String>,
+    /// A pool (a balancing group): the server opens whichever member is free. `id` is the
+    /// group's, so it can't be opened as a connection.
+    pub pool: bool,
 }
 
 /// A connection's protocol.

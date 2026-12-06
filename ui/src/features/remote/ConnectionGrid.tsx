@@ -1,24 +1,52 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import type { GuacConnection } from "../../bindings";
 import { Icon } from "../../app/icons";
-import { OsGlyph } from "../os/OsGlyph";
+import { TypeIcon } from "./TypeIcon";
 import { protocolLabel, protocolWord } from "./words";
 
-export type Row = { kind: "group"; name: string } | { kind: "conn"; c: GuacConnection };
-const DESKTOP = { shape: "desktop", mark: null } as const;
-const rowKey = (r: Row) => (r.kind === "group" ? `g:${r.name}` : `c:${r.c.data_source}:${r.c.id}`);
+/** A group, a connection, or one of a connection's shared views (listed under it). */
+export type Row =
+  | { kind: "group"; name: string }
+  | { kind: "conn"; c: GuacConnection }
+  | { kind: "view"; name: string; of: GuacConnection };
+const rowKey = (r: Row) =>
+  r.kind === "group"
+    ? `g:${r.name}`
+    : r.kind === "view"
+      ? `v:${r.of.data_source}:${r.of.id}:${r.name}`
+      : `${r.c.pool ? "p" : "c"}:${r.c.data_source}:${r.c.id}`;
 
-/** A server's groups and connections as a grid: arrows move, Enter or a double-click opens (a group, or a session). */
+/** Why a row can't open, or null when it can. */
+export const cantOpen = (r: Row): string | null =>
+  r.kind === "view"
+    ? "Hopkeel can't open a shared view yet."
+    : r.kind === "conn" && r.c.pool
+      ? "Hopkeel can't open a pool yet."
+      : null;
+
+const HELD = "Held by the server";
+function cells(r: Row): [string, string] {
+  if (r.kind === "group") return ["Group", ""];
+  if (r.kind === "view") return [`View of ${r.of.name}`, "—"];
+  if (r.c.pool) return [r.c.active ? `Pool · ${r.c.active} in use` : "Pool", HELD];
+  return [protocolWord(r.c.protocol), HELD];
+}
+
+/** A server's groups and connections as a grid (board GuacHosts): arrows move, Enter or a double-click opens a group
+ * or a session. Name, Type and Login; the server holds every connection's login (M3b-R7). */
 export function ConnectionGrid({
   rows,
   empty,
   onGroup,
   onOpen,
+  onCurrent,
 }: Readonly<{
   rows: readonly Row[];
   empty: string;
   onGroup: (name: string) => void;
   onOpen: (c: GuacConnection) => void;
+  /** The row the keyboard or the pointer is on: the details card follows it. */
+  onCurrent?: (r: Row) => void;
 }>) {
   const [cur, setCur] = useState(0);
   const els = useRef<(HTMLElement | null)[]>([]);
@@ -26,7 +54,10 @@ export function ConnectionGrid({
   const at = Math.min(cur, Math.max(0, rows.length - 1));
   if (at !== cur) setCur(at);
   if (rows.length === 0) return <p className="empty">{empty}</p>;
-  const act = (r: Row) => (r.kind === "group" ? onGroup(r.name) : onOpen(r.c));
+  const act = (r: Row) => {
+    if (r.kind === "group") onGroup(r.name);
+    else if (r.kind === "conn" && !cantOpen(r)) onOpen(r.c);
+  };
   const go = (i: number) => {
     const n = Math.max(0, Math.min(rows.length - 1, i));
     setCur(n);
@@ -44,42 +75,58 @@ export function ConnectionGrid({
   };
   return (
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- APG data grid: a table with role="grid" and keyboard row navigation
-    <table role="grid" aria-label="Connections" className="ht-list rf-grid">
+    <table role="grid" aria-label="Connections" className="rf-grid">
       <thead>
         <tr>
           <th>Name</th>
-          <th>Protocol</th>
+          <th>Type</th>
+          <th>Login</th>
         </tr>
       </thead>
       <tbody>
-        {rows.map((r, i) => (
-          <tr
-            key={rowKey(r)}
-            ref={(el) => {
-              els.current[i] = el;
-            }}
-            tabIndex={i === at ? 0 : -1}
-            aria-selected={i === at}
-            title={r.kind === "conn" ? `${r.c.name} · ${protocolLabel(r.c.protocol)}` : undefined}
-            onFocus={() => setCur(i)}
-            onDoubleClick={() => act(r)}
-            onKeyDown={(e) => onKey(e, i, r)}
-          >
-            <td>
-              <span className="ht-name">
-                {r.kind === "group" ? (
-                  <Icon name="folder" className="ti-folder" />
-                ) : (
-                  <span className="rf-mark" aria-hidden="true">
-                    <OsGlyph glyph={DESKTOP} />
+        {rows.map((r, i) => {
+          const why = cantOpen(r);
+          const [type, login] = cells(r);
+          return (
+            <tr
+              key={rowKey(r)}
+              ref={(el) => {
+                els.current[i] = el;
+              }}
+              tabIndex={i === at ? 0 : -1}
+              aria-selected={i === at}
+              aria-disabled={why ? true : undefined}
+              data-kind={r.kind}
+              title={why ?? (r.kind === "conn" ? `${r.c.name} · ${protocolLabel(r.c.protocol)}` : undefined)}
+              onFocus={() => {
+                setCur(i);
+                onCurrent?.(r);
+              }}
+              onDoubleClick={() => act(r)}
+              onKeyDown={(e) => onKey(e, i, r)}
+            >
+              <td>
+                <span className="rf-name">
+                  {r.kind === "group" ? (
+                    <Icon name="folder" className="ti-folder" />
+                  ) : r.kind === "view" ? (
+                    <span className="dim" aria-hidden="true">
+                      ↳
+                    </span>
+                  ) : (
+                    <TypeIcon c={r.c} />
+                  )}
+                  <span className="rf-text">
+                    <span className="rf-label">{r.kind === "conn" ? r.c.name : r.name}</span>
+                    {r.kind === "view" && <span className="dim"> · shared view</span>}
                   </span>
-                )}
-                <span className="ht-label">{r.kind === "group" ? r.name : r.c.name}</span>
-              </span>
-            </td>
-            <td className="dim">{r.kind === "group" ? "Group" : protocolWord(r.c.protocol)}</td>
-          </tr>
-        ))}
+                </span>
+              </td>
+              <td className="dim">{type}</td>
+              <td className="dim">{login}</td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );

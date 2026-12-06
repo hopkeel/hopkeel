@@ -36,22 +36,50 @@ export const RD_SERVERS: GuacServer[] = [
     state: { kind: "SignedOut" },
   },
 ];
-const c = (id: string, name: string, protocol: string, groups: string[] = []): GuacConnection => ({
+const c = (
+  id: string,
+  name: string,
+  protocol: string,
+  groups: string[] = [],
+  more: Partial<GuacConnection> = {},
+): GuacConnection => ({
   id,
   data_source: "postgresql",
   name,
   protocol,
   groups,
+  active: 0,
+  shared_views: [],
+  pool: false,
+  ...more,
 });
+// Groups (nested), a pool, a shared view under its connection and SSH beside the desktops (board GuacHosts).
 export const RD_CONNS: GuacConnection[] = [
-  c("1", "Office desktop", "rdp"),
+  c("1", "Office desktop", "rdp", [], { active: 1, shared_views: ["Watch only"] }),
   c("2", "Finance workstation", "rdp"),
+  c("9", "Training PCs", "rdp", [], { pool: true, active: 3 }),
+  c("10", "Jump host", "ssh"),
   c("3", "Design review PC", "rdp", ["Studio"]),
   c("4", "Render node 01", "ssh", ["Studio", "Render farm"]),
   c("5", "Render node 02", "ssh", ["Studio", "Render farm"]),
   c("6", "Reception kiosk", "vnc", ["Front desk"]),
   c("7", "Build server", "ssh", ["Engineering"]),
   c("8", "Test bench Windows 11", "rdp", ["Engineering"]),
+];
+
+/** The server the add-server scenes add (board GuacSignIn). */
+const NEW_SERVER: GuacServer = {
+  id: "gs-new",
+  name: "desk.example.org",
+  url: "https://desk.example.org/guacamole/",
+  stay_signed_in: false,
+  can_stay_signed_in: true,
+  share_clipboard: true,
+  state: { kind: "SignedOut" },
+};
+const USER_PASS = [
+  { name: "username", kind: { kind: "Username" } },
+  { name: "password", kind: { kind: "Password" } },
 ];
 
 const enc = new TextEncoder();
@@ -92,10 +120,18 @@ export function remoteResult(cmd: string, args: unknown): unknown {
       if (BASE === "rd-list-failed")
         return Promise.reject({ kind: "Storage", message: "Couldn't read the server list.", details: null });
       return RD_SERVERS;
+    case "guac_add_server":
+      return NEW_SERVER;
     case "guac_sign_in_method":
-      return a.serverId === "gs-lab"
+      return a.serverId === "gs-lab" || (a.serverId === "gs-new" && BASE !== "rd-add-sso")
         ? { kind: "Password" }
         : { kind: "SingleSignOn", idp_host: "login.microsoftonline.com" };
+    case "guac_sign_in":
+      // The new server asks for a user name and password, then for the one-time code.
+      if (a.serverId !== "gs-new") return NONE;
+      return Array.isArray(a.answers) && a.answers.length
+        ? { kind: "Needs", fields: [{ name: "guac-totp", kind: { kind: "Code" } }] }
+        : { kind: "Needs", fields: USER_PASS };
     case "guac_connections":
       if (BASE === "rd-folder-error")
         return Promise.reject({ kind: "Network", message: "Couldn't reach desktops.example.com.", details: null });

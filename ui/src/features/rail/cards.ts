@@ -1,8 +1,13 @@
 import type { ReactNode } from "react";
-import type { HostSummary } from "../../bindings";
+import type { GuacConnection, GuacServer, HostSummary } from "../../bindings";
 import type { Session } from "../../state/sessions";
 
-export type RailCardCtx = { host: HostSummary | null; session?: Session };
+/** `remote`: the Guacamole connection the Hosts list is on (M3b G8); its cards show only for it. */
+export type RailCardCtx = {
+  host: HostSummary | null;
+  session?: Session;
+  remote?: { server: GuacServer; c: GuacConnection } | null;
+};
 export type RailCard = {
   /** Namespaced: "core.host"; extensions "<ext>.<card>" (registered by `defineExtension`). */
   id: string;

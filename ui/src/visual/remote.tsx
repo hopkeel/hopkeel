@@ -2,6 +2,8 @@
 // desktop, a server's folder in Hosts signed out, signed in, signing in (single sign-on) and failing to load, an RDP
 // tab connecting, connected, reconnecting, ended by the server, expired, restored and on a removed server, a letterboxed
 // VNC tab, the capture hint, split view beside a terminal, and the Add server, password and one-time code flyovers.
+// M3b G8 (boards GuacHosts, GuacSignIn): a connection's details card, and adding a server through its address, its
+// password fields or single sign-on, then its one-time code.
 // The mocked backend is remoteIpc.ts's.
 import { HINT_KEY } from "../features/remote/capture";
 import { useSplit } from "../features/split/split";
@@ -21,6 +23,20 @@ function when<T extends Element>(sel: string, then: (el: T) => void, pick: (el: 
 }
 const settled = (ready: () => void) => requestAnimationFrame(() => requestAnimationFrame(ready));
 const named = (t: string) => (el: Element) => (el.textContent ?? "").trim().startsWith(t);
+/** Types `value` into a React-controlled input, as a person would. */
+function typeInto(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+/** Fills the dialog's fields in order, then presses its primary button. */
+function submitDialog(values: readonly string[]) {
+  const inputs = [...document.querySelectorAll<HTMLInputElement>("[role=dialog] input:not([readonly])")];
+  values.forEach((v, i) => {
+    const el = inputs[i];
+    if (el) typeInto(el, v);
+  });
+  requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("[role=dialog] .btn-primary")?.click());
+}
 
 const OFFICE: RemoteTarget = {
   serverId: "gs-work",
@@ -39,7 +55,7 @@ export function remoteScene(scene: string): Scene | null {
   const left = scene.endsWith("-left");
   const base = left ? scene.slice(0, -"-left".length) : scene;
   useSettings.setState({ tabMode: left ? "left" : "top", barWidth: 300, barCollapsed: false, groupByVault: false });
-  useUi.setState({ railOpen: false });
+  useUi.setState({ railOpen: base === "rd-details" });
   // Scenes share one profile: the first-time capture hint would show in whichever scene runs first.
   if (base === "rd-hint") localStorage.removeItem(HINT_KEY);
   else localStorage.setItem(HINT_KEY, "1");
@@ -75,6 +91,33 @@ export function remoteScene(scene: string): Scene | null {
     "rd-password": { kind: "guac-signin", serverId: "gs-lab", fields: [USER, PASS] },
     "rd-code": { kind: "guac-signin", serverId: "gs-lab", fields: [CODE] },
   };
+  // Adding a server: the address, then (once the server says how it signs in) its fields or single sign-on, then
+  // the code.
+  if (base.startsWith("rd-add-"))
+    return {
+      focus: null,
+      after: (ready) => {
+        const open = () => {
+          if (document.querySelector("[role=dialog]")) return;
+          requestEditor({ kind: "guac-add" });
+          requestAnimationFrame(open);
+        };
+        open();
+        when("[role=dialog] input", () => {
+          submitDialog(["https://desk.example.org/guacamole/"]);
+          const done = () => void setTimeout(() => settled(ready), 250);
+          if (base === "rd-add-sso") when("[role=dialog] .si-ok", done);
+          else
+            when("[role=dialog] input[type=password]", () => {
+              if (base === "rd-add-password") done();
+              else {
+                submitDialog(["jdoe", "correct-horse"]);
+                when("[role=dialog] .code-boxes", done);
+              }
+            });
+        });
+      },
+    };
   const fly = FLY[base];
   if (fly)
     return {
@@ -89,7 +132,13 @@ export function remoteScene(scene: string): Scene | null {
         when("[role=dialog] input", () => setTimeout(() => settled(ready), 250));
       },
     };
-  if (base === "rd-folder-out" || base === "rd-folder-in" || base === "rd-sso" || base === "rd-folder-error")
+  if (
+    base === "rd-folder-out" ||
+    base === "rd-folder-in" ||
+    base === "rd-sso" ||
+    base === "rd-folder-error" ||
+    base === "rd-details"
+  )
     return {
       focus: null,
       after: (ready) =>
@@ -101,6 +150,17 @@ export function remoteScene(scene: string): Scene | null {
             if (base === "rd-folder-out") when(".rf-state .btn-primary", () => settled(ready));
             else if (base === "rd-sso") when(".rf-state [role=status]", () => settled(ready));
             else if (base === "rd-folder-error") when(".rf-state [role=alert]", () => settled(ready));
+            else if (base === "rd-details")
+              // The details card follows the row the list is on.
+              when<HTMLElement>(
+                ".rf-grid tbody tr",
+                (r) => {
+                  // The headless page has no window focus, so focus() fires no event: send React's own.
+                  r.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+                  when(".rcard-title", () => settled(ready), named("Credentials"));
+                },
+                (r) => r.querySelector(".rf-label")?.textContent === "Office desktop",
+              );
             else when(".rf-grid tbody tr", () => settled(ready));
           },
           (el) => named("Work desktops")(el.querySelector(".ti-label") ?? el),

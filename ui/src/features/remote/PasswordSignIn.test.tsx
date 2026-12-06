@@ -34,14 +34,14 @@ beforeEach(() => {
 const fill = async () => {
   await userEvent.type(screen.getByLabelText("Username"), "ben");
   await userEvent.type(screen.getByLabelText("Password"), "s3cret");
-  await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
 };
 
 it("signs in with a username and password, and closes", async () => {
   cmd.guacSignIn.mockResolvedValue({ kind: "SignedIn", username: "ben" });
   const done = vi.fn();
   render(<PasswordSignIn serverId="srv" fields={[USER, PASS]} onClose={done} />);
-  expect(screen.getByText("Work desktops")).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Sign in to Work desktops" })).toBeInTheDocument();
   await fill();
   expect(cmd.guacSignIn).toHaveBeenCalledWith("srv", [
     { name: "username", value: "ben" },
@@ -60,6 +60,15 @@ it("asks for the one-time code next, sending the first answers again with it", a
   await fill();
   const code = await screen.findByLabelText("One-time code");
   expect(screen.queryByLabelText("Password")).toBeNull();
+  // Step 2 of the board: for this user, at this server.
+  expect(screen.getByRole("dialog", { name: "Enter your one-time code" })).toHaveTextContent("Step 2 of 2");
+  expect(
+    screen.getByText(
+      (_, el) =>
+        el?.tagName === "P" &&
+        el.textContent === "desktops.example asks for the 6-digit code from your authenticator app for ben.",
+    ),
+  ).toBeInTheDocument();
   // The code step has no password: its note speaks of the code.
   expect(screen.getByText("The code goes to Work desktops only and is never saved.")).toBeInTheDocument();
   expect(screen.queryByText(/Your password goes/)).toBeNull();
@@ -118,4 +127,17 @@ it("the password never leaves the form: nothing of it is in the store", async ()
   render(<PasswordSignIn serverId="srv" fields={[USER, PASS]} onClose={() => {}} />);
   await fill();
   expect(JSON.stringify(useRemote.getState())).not.toContain("s3cret");
+});
+
+it("Back from the code returns to the first step with its answers, the code dropped", async () => {
+  cmd.guacSignIn.mockResolvedValueOnce({ kind: "Needs", fields: [CODE] });
+  render(<PasswordSignIn serverId="srv" fields={[USER, PASS]} onClose={() => {}} />);
+  await fill();
+  await userEvent.type(await screen.findByLabelText("One-time code"), "123");
+  await userEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByLabelText("Username")).toHaveValue("ben");
+  expect(screen.getByLabelText("Password")).toHaveValue("s3cret");
+  cmd.guacSignIn.mockResolvedValueOnce({ kind: "Needs", fields: [CODE] });
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByLabelText("One-time code")).toHaveValue("");
 });

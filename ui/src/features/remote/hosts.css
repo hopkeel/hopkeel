@@ -1,4 +1,5 @@
-/* Hosts › a remote desktop server (M3b G4): its sign-in state centred in the main area, its connections as a list. */
+/* Hosts › a remote desktop server (M3b G4, board GuacHosts in G8): its sign-in state centred in the main area, its
+ * connections as a list of filled rows (no lines, no outlines). */
 .rf-state {
   display: flex;
   flex-direction: column;
@@ -14,14 +15,93 @@
 .rf-title {
   font-weight: 600;
 }
-.rf-mark,
 .rt-mark {
   display: inline-flex;
   color: var(--text-dim);
 }
+.crumbs .beta {
+  margin-left: 6px;
+}
+
+/* Signed in as … · Sign out · Refresh, at the header's end. */
+.rf-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rf-who .rf-out {
+  color: var(--text-dim);
+}
+.rf-who .rf-out:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.rf-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0 2px;
+  table-layout: fixed;
+}
+.rf-grid th {
+  text-align: left;
+  padding: 0 10px 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.rf-grid th:first-child {
+  width: 40%;
+}
+.rf-grid th:last-child {
+  width: 150px;
+}
+.rf-grid td {
+  padding: 9px 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rf-grid td:first-child {
+  border-radius: 6px 0 0 6px;
+}
+.rf-grid td:last-child {
+  border-radius: 0 6px 6px 0;
+}
 .rf-grid tbody tr {
   cursor: default;
 }
-.crumbs .beta {
-  margin-left: 6px;
+.rf-grid tbody tr:hover {
+  background: var(--hover);
+}
+.rf-grid tbody tr[aria-selected="true"] {
+  background: var(--selected-bg);
+}
+.rf-grid tbody tr:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.rf-grid tr[data-kind="view"] .rf-name {
+  padding-left: 24px;
+  color: var(--text-dim);
+}
+.rf-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.rf-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rf-type,
+.rf-name .ti-folder {
+  flex: none;
+  margin: 0;
+  color: var(--text-dim);
 }

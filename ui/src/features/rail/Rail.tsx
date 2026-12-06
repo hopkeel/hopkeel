@@ -205,6 +205,7 @@ type RailProps = Readonly<{
   tabId: string;
   hostId: string | null;
   session?: RailCardCtx["session"];
+  remote?: RailCardCtx["remote"];
 }>;
 
 /** The right-hand rail: collapsible, reorderable cards for one host. Open state is shared by every place it appears.
@@ -217,7 +218,7 @@ export function Rail(props: RailProps) {
   );
 }
 
-function RailCards({ tabId, hostId, session }: RailProps) {
+function RailCards({ tabId, hostId, session, remote }: RailProps) {
   // Closed by the user: unmounted (no card polls). Hidden by the editor flyover: kept mounted and hidden, so the cards
   // keep their state and do not poll again when it closes (B-M8).
   const userOpen = useUi((s) => s.railOpen);
@@ -235,10 +236,10 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   const [dragId, setDragId] = useState<string | null>(null);
   const drag: Drag = { id: dragId, drop, setId: setDragId, setDrop };
   if (!userOpen) return null;
-  const ctx = { host, session };
+  const ctx = { host, session, remote };
   const all = orderedCards(order);
   const rendered =
-    host || session
+    host || session || remote
       ? all
           .filter((c) => !isHidden(hiddenMap, c))
           .map((card) => ({ card, body: card.render(ctx) }))
@@ -249,7 +250,7 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   return (
     <aside aria-label="Rail" className="rail" hidden={!open}>
       <div className="rail-cards">
-        {host || session ? (
+        {host || session || remote ? (
           rendered.map(({ card, body }) => (
             <CardView key={card.id} card={card} ctx={ctx} body={body} shown={shown} drag={drag} />
           ))

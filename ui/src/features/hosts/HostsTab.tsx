@@ -1,4 +1,4 @@
-import { RemoteFolder } from "../remote/RemoteFolder";
+import { RemoteFolder, useRemotePick } from "../remote/RemoteFolder";
 import { useRemote } from "../remote/store";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
@@ -282,6 +282,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   }, [picked.sel]);
   // The rail's host: the one checked host, else the current row.
   const railIds = picked.sel.length ? picked.sel : picked.current ? [picked.current] : [];
+  // A remote desktop server's folder: the connection its list is on (M3b G8).
+  const remotePick = useRemotePick(sel);
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
   const path = sel.kind === "folder" ? sel.path : ROOT;
   // One vault in view: the open vault decides New folder, Folder settings and the crumbs, never the selection (a
@@ -530,7 +532,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           </p>
         </main>
       )}
-      <Rail tabId="hosts" hostId={railIds.length === 1 ? (railIds[0] ?? null) : null} />
+      <Rail
+        tabId="hosts"
+        hostId={sel.kind !== "remote" && railIds.length === 1 ? (railIds[0] ?? null) : null}
+        remote={remotePick}
+      />
       {copyMove && (
         <CopyMoveDialog
           req={copyMove}

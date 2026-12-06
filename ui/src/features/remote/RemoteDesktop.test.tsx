@@ -115,32 +115,80 @@ it("Remove asks first, then forgets the server", async () => {
   expect(useRemote.getState().servers).toEqual([]);
 });
 
-it("Add server opens its form; the form adds name and address, then asks how it signs in", async () => {
+it("Add server opens its form: the address, then the password server's sign-in in the same card", async () => {
   const page = setup([]);
   expect(screen.getByText(/No servers yet/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Add server" }));
   expect(useUi.getState().editor).toEqual({ kind: "guac-add" });
   page.unmount();
-  cmd.guacAddServer.mockResolvedValue(server({ id: "n", name: "New", url: "https://new.example/" }));
+  cmd.guacAddServer.mockResolvedValue(server({ id: "n", name: "new.example", url: "https://new.example/" }));
   cmd.guacSignInMethod.mockResolvedValue({ kind: "Password" });
+  cmd.guacSignIn.mockResolvedValueOnce({
+    kind: "Needs",
+    fields: [
+      { name: "username", kind: { kind: "Username" } },
+      { name: "password", kind: { kind: "Password" } },
+    ],
+  });
   const done = vi.fn();
   render(<AddServer onClose={done} />);
-  await userEvent.type(screen.getByLabelText("Name"), "New");
-  await userEvent.type(screen.getByLabelText("Address"), "https://new.example/");
-  await userEvent.click(screen.getByRole("button", { name: "Add server" }));
-  expect(cmd.guacAddServer).toHaveBeenCalledWith("New", "https://new.example/");
+  expect(screen.getByRole("dialog", { name: "Add a Guacamole server" })).toHaveTextContent("Step 1");
+  await userEvent.type(screen.getByLabelText("Server address"), "https://new.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  // Named after its host; asked how it signs in, then for its fields.
+  expect(cmd.guacAddServer).toHaveBeenCalledWith("new.example", "https://new.example/");
   expect(cmd.guacSignInMethod).toHaveBeenCalledWith("n");
+  expect(await screen.findByText("Certificate verified for new.example")).toBeInTheDocument();
+  expect(cmd.guacSignIn).toHaveBeenCalledWith("n", []);
+  // R1: nothing offers to save the password.
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  cmd.guacSignIn.mockResolvedValueOnce({ kind: "SignedIn", username: "ben" });
+  await userEvent.type(screen.getByLabelText("Username"), "ben");
+  await userEvent.type(screen.getByLabelText("Password"), "pw");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(done).toHaveBeenCalled();
+});
+
+it("a single sign-on server says where it signs in, and its button opens the window", async () => {
+  cmd.guacAddServer.mockResolvedValue(server({ id: "n", name: "desk.example", url: "https://desk.example/" }));
+  cmd.guacSignInMethod.mockResolvedValue(SSO);
+  cmd.guacSignIn.mockResolvedValue({ kind: "SignedIn", username: "ana" });
+  const done = vi.fn();
+  render(<AddServer onClose={done} />);
+  await userEvent.type(screen.getByLabelText("Server address"), "https://desk.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByText(/desk\.example signs in with Microsoft\./)).toBeInTheDocument();
+  // No window until asked.
+  expect(cmd.guacSignIn).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Sign in with Microsoft" }));
+  expect(cmd.guacSignIn).toHaveBeenCalledWith("n", []);
   expect(done).toHaveBeenCalled();
 });
 
 it("a refused address keeps the form and says why", async () => {
   cmd.guacAddServer.mockRejectedValue({ kind: "Invalid", message: "Use an https address", details: null });
   render(<AddServer onClose={() => {}} />);
-  await userEvent.type(screen.getByLabelText("Name"), "X");
-  await userEvent.type(screen.getByLabelText("Address"), "http://x.example/");
-  await userEvent.click(screen.getByRole("button", { name: "Add server" }));
+  await userEvent.type(screen.getByLabelText("Server address"), "http://x.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Use an https address");
-  expect(screen.getByLabelText("Address")).toHaveValue("http://x.example/");
+  expect(screen.getByLabelText("Server address")).toHaveValue("http://x.example/");
+});
+
+it("a server that can't be reached says so; Continue asks it again without adding it twice", async () => {
+  cmd.guacAddServer.mockImplementation(async () => {
+    const s = server({ id: "n", url: "https://down.example/" });
+    return s;
+  });
+  cmd.guacSignInMethod.mockRejectedValueOnce({ kind: "Network", message: "No route to host", details: null });
+  useRemote.setState({ servers: [], methods: {} });
+  render(<AddServer onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Server address"), "https://down.example/");
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach down.example. No route to host");
+  cmd.guacSignInMethod.mockResolvedValueOnce(SSO);
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByRole("button", { name: "Sign in with Microsoft" })).toBeInTheDocument();
+  expect(cmd.guacAddServer).toHaveBeenCalledTimes(1);
 });
 
 it("where this device can't keep a sign-in apart (macOS before 14), Stay signed in isn't offered", () => {

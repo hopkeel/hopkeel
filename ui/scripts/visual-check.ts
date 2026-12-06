@@ -292,6 +292,7 @@ const SCENES: [string, number, number, string?][] = [
     "rd-list-failed",
     "rd-vnc",
     "rd-hint",
+    "rd-details",
   ].flatMap((s): [string, number, number][] => [
     [s, 1400, 820],
     [`${s}-left`, 1400, 820],
@@ -299,6 +300,8 @@ const SCENES: [string, number, number, string?][] = [
   // The remote desktop flyovers, tabs on top as the other flyover scenes (with tabs on the left, Hosts' own table is
   // squeezed behind a flyover at this width: an app-wide layout, not the flyover's).
   ...["rd-add", "rd-password", "rd-code"].map((s): [string, number, number] => [s, 1400, 820]),
+  // M3b G8: adding a server (board GuacSignIn): its password step, single sign-on, then the one-time code.
+  ...["rd-add-password", "rd-add-sso", "rd-add-code"].map((s): [string, number, number] => [s, 1400, 820]),
   // Task 21 (M3Sessions): highlights in the terminal, Settings › Highlighting, a finished command in another tab
   // (tick and toast), progress on tabs (percent and elapsed), the busy tab's hover card; tabs on top and on the left.
   ...[

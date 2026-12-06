@@ -1,89 +1,146 @@
 import { useState } from "react";
-import { BlockedHint, Flyover } from "../hosts/common";
-import { addServer } from "./store";
+import type { GuacField } from "../../bindings";
+import { Icon } from "../../app/icons";
+import { errText } from "../../state/hosts";
+import { PasswordSignIn } from "./PasswordSignIn";
+import { SignInCard } from "./SignInCard";
+import { addServer, answerSignIn, methodWords, probeMethod, signIn, useRemote, type Method } from "./store";
+import { hostOf } from "./words";
 
-/** Add server (M3b G4): a name and the server's address. Once added, the app asks it how it signs in, and Settings
- * says so beside it. A refusal keeps the fields so the address can be corrected. */
+type Next =
+  | { kind: "address" }
+  | { kind: "password"; id: string; fields: readonly GuacField[] }
+  | { kind: "sso"; id: string; words: string };
+
+/** "Signs in with Microsoft" as the button's verb: "Sign in with Microsoft". */
+const verb = (words: string) => words.replace(/^Signs in/, "Sign in");
+
+/** The checked address, read-only, with the line that says the first request to it passed certificate checks. */
+function Verified({ url }: Readonly<{ url: string }>) {
+  return (
+    <>
+      <label>
+        Server address
+        <input className="mono" value={url} readOnly />
+      </label>
+      <p className="si-ok">
+        <Icon name="shieldOk" />
+        Certificate verified for {hostOf(url)}
+      </p>
+    </>
+  );
+}
+
+/**
+ * Add a Guacamole server (M3b G4; board GuacSignIn in G8): its address, then, once the server has said how it signs
+ * in, its sign-in in the same card: a password server's fields (then its one-time code as step 2), or single sign-on
+ * in its window. The server is named after its host. A refused address keeps the field so it can be corrected; a
+ * server added but not signed in to stays in the list, signed out.
+ */
 export function AddServer({ onClose }: Readonly<{ onClose: () => void }>) {
-  const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [fail, setFail] = useState<string | null>(null);
-  const gap = !name.trim() ? "Enter a name" : !url.trim() ? "Enter the server's address" : null;
+  const [next, setNext] = useState<Next>({ kind: "address" });
+  const gap = !url.trim() ? "Enter the server's address" : null;
+
+  /** Where a server that answered `m` goes next; null when it let us in already. */
+  async function after(id: string, m: Method | undefined): Promise<Next | null> {
+    if (m?.kind === "Unknown" || !m) throw new Error(m?.kind === "Unknown" ? m.error : "The server didn't answer.");
+    // Single sign-on opens its window only when asked to: the card says where first.
+    if (m.kind === "SingleSignOn") return { kind: "sso", id, words: methodWords(m) ?? "Signs in in its own window" };
+    // An empty round: the fields a password server asks for, or straight in (anonymous access).
+    const r = await answerSignIn(id, []);
+    return r.kind === "SignedIn" ? null : { kind: "password", id, fields: r.fields };
+  }
 
   async function submit() {
     if (gap || busy) return;
     setBusy(true);
     setFail(null);
-    const why = await addServer(name, url);
-    setBusy(false);
-    if (why) setFail(why);
-    else onClose();
+    // A server added on an earlier try (its probe failed) is asked again rather than added twice.
+    const had = useRemote.getState().servers.find((s) => s.url === url.trim());
+    const added = had ? { ok: had } : await addServer(hostOf(url), url);
+    if ("error" in added) {
+      setBusy(false);
+      return setFail(added.error);
+    }
+    try {
+      if (had) await probeMethod(had.id);
+      const n = await after(added.ok.id, useRemote.getState().methods[added.ok.id]);
+      if (!n) return onClose();
+      setBusy(false);
+      setNext(n);
+    } catch (e) {
+      setBusy(false);
+      setFail(`Couldn't reach ${hostOf(url)}. ${errText(e)}`);
+    }
   }
 
+  if (next.kind === "password")
+    return <PasswordSignIn serverId={next.id} fields={next.fields} onClose={onClose} add={<Verified url={url} />} />;
+  const sso = next.kind === "sso" ? next : null;
   return (
-    <Flyover
-      title="Add server"
-      subtitle="Remote desktop"
+    <SignInCard
+      step="Step 1"
+      title="Add a Guacamole server"
+      form="guac-add"
+      busy={busy}
       onClose={onClose}
-      footer={
-        <>
-          <BlockedHint reason={gap} />
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="submit"
-            form="guac-add"
-            className="btn btn-primary"
-            disabled={busy || !!gap}
-            title={gap ?? undefined}
-          >
-            Add server
-          </button>
-        </>
-      }
+      primary={sso ? verb(sso.words) : "Continue"}
+      blocked={gap}
     >
       <form
         id="guac-add"
-        className="editor"
+        className="si-form"
         onSubmit={(e) => {
           e.preventDefault();
-          void submit();
+          if (!sso) return void submit();
+          // Single sign-on finishes in its own window; the server's folder says so meanwhile.
+          void signIn(sso.id);
+          onClose();
         }}
       >
         {fail && (
-          <div role="alert" className="banner v-fail">
-            <span>
-              <b>Couldn't add the server.</b> {fail}
-            </span>
-          </div>
+          <p role="alert" className="si-fail">
+            {fail}
+          </p>
         )}
-        <label>
-          Name
-          <input value={name} placeholder="Work desktops" onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label>
-          Address
-          <input
-            className="mono"
-            value={url}
-            spellCheck={false}
-            inputMode="url"
-            placeholder="https://desktops.example.com/guacamole/"
-            aria-describedby="guac-add-help"
-            onChange={(e) => setUrl(e.target.value)}
-          />
-        </label>
-        <span className="hint dim small" id="guac-add-help">
-          The address you open the server at in a browser. It must start with https.
-        </span>
+        {sso ? (
+          <>
+            <Verified url={url} />
+            <p>
+              {hostOf(url)} {sso.words.charAt(0).toLowerCase() + sso.words.slice(1)}. You sign in in the window that
+              opens; Hopkeel never sees your password.
+            </p>
+          </>
+        ) : (
+          <>
+            <label>
+              Server address
+              <input
+                className="mono"
+                value={url}
+                spellCheck={false}
+                inputMode="url"
+                autoFocus
+                placeholder="https://desktops.example.com/guacamole/"
+                aria-describedby="guac-add-help"
+                disabled={busy}
+                onChange={(e) => setUrl(e.target.value)}
+              />
+            </label>
+            <p className="si-note" id="guac-add-help">
+              The address you open the server at in a browser. It must start with https.
+            </p>
+          </>
+        )}
         {busy && (
-          <p role="status" className="dim small">
-            Adding the server…
+          <p role="status" className="si-note">
+            Checking the server…
           </p>
         )}
       </form>
-    </Flyover>
+    </SignInCard>
   );
 }

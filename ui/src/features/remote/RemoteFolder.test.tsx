@@ -5,21 +5,33 @@ import type { GuacConnection, GuacServer } from "../../bindings";
 
 const cmd = vi.hoisted(() => ({
   guacSignIn: vi.fn(),
+  guacSignOut: vi.fn(),
   guacCancelSignIn: vi.fn(async () => null),
   guacConnections: vi.fn(async () => []),
 }));
 vi.mock("../../bindings", () => ({ commands: cmd, GUAC_EVENT: "guac" }));
 import { useSessions } from "../../state/sessions";
+import { useUi } from "../../state/ui";
 import { RemoteFolder } from "./RemoteFolder";
 import { RemoteTree } from "./RemoteTree";
 import { useRemote } from "./store";
 
-const conn = (id: string, name: string, protocol: string, groups: string[] = []): GuacConnection => ({
+const conn = (
+  id: string,
+  name: string,
+  protocol: string,
+  groups: string[] = [],
+  more: Partial<GuacConnection> = {},
+): GuacConnection => ({
   id,
   data_source: "postgresql",
   name,
   protocol,
   groups,
+  active: 0,
+  shared_views: [],
+  pool: false,
+  ...more,
 });
 const LIST = [
   conn("1", "Office RDP", "rdp"),
@@ -139,4 +151,67 @@ it("the tree shows each server below the vaults, marked Beta, with its groups", 
   expect(screen.getByRole("treeitem", { name: "Floor 2" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("treeitem", { name: "Floor 2" }));
   expect(go).toHaveBeenCalledWith({ kind: "remote", server: "srv", path: ["Lab", "Floor 2"] });
+});
+
+it("the tree ends with Add Guacamole server…, which opens the add flow", async () => {
+  put(IN, loaded);
+  render(
+    <ul role="tree" aria-label="t">
+      <RemoteTree sel={{ kind: "recent" }} tabStop="recent" onSelect={() => {}} />
+    </ul>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Add Guacamole server…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "guac-add" });
+});
+
+it("signed in: says who, with Sign out and Refresh", async () => {
+  put(IN, loaded);
+  cmd.guacSignOut.mockResolvedValue(null);
+  render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
+  expect(screen.getByText("Signed in as ben")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Refresh connections" }));
+  expect(cmd.guacConnections).toHaveBeenCalledWith("srv");
+  await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  expect(cmd.guacSignOut).toHaveBeenCalledWith("srv");
+});
+
+it("a pool and a shared view are listed with their type and login, and neither opens", async () => {
+  const office = conn("1", "Office RDP", "rdp", [], { shared_views: ["Watch only"] });
+  const pool = conn("9", "Training PCs", "rdp", [], { pool: true, active: 3 });
+  put(IN, { srv: { status: "loaded", list: [office, pool, conn("4", "Jump", "ssh")] } });
+  render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
+  const grid = screen.getByRole("grid", { name: "Connections" });
+  expect(
+    within(grid)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent),
+  ).toEqual(["Name", "Type", "Login"]);
+  const rows = within(grid).getAllByRole("row").slice(1);
+  // The shared view sits under its connection.
+  expect(rows.map((r) => r.querySelector(".rf-label")?.textContent)).toEqual([
+    "Jump",
+    "Office RDP",
+    "Watch only",
+    "Training PCs",
+  ]);
+  const [ssh, first, view, poolRow] = rows;
+  if (!first || !view || !ssh || !poolRow) throw new Error("four rows");
+  expect(within(first).getByText("Held by the server")).toBeInTheDocument();
+  expect(within(view).getByText("View of Office RDP")).toBeInTheDocument();
+  expect(within(ssh).getByRole("img", { name: "Terminal (SSH)" })).toBeInTheDocument();
+  expect(within(poolRow).getByRole("img", { name: "Pool: opens any free machine" })).toBeInTheDocument();
+  expect(within(poolRow).getByText("Pool · 3 in use")).toBeInTheDocument();
+  expect(poolRow).toHaveAttribute("aria-disabled", "true");
+  await userEvent.dblClick(poolRow);
+  await userEvent.dblClick(view);
+  expect(useSessions.getState().sessions).toEqual({});
+});
+
+it("the row in focus is the details card's connection; a group clears it", () => {
+  put(IN, loaded);
+  render(<RemoteFolder sel={{ kind: "remote", server: "srv", path: [] }} onSelect={() => {}} />);
+  act(() => screen.getByRole("row", { name: /Office RDP/ }).focus());
+  expect(useRemote.getState().picked).toEqual({ server: "srv", c: LIST[0] });
+  act(() => screen.getByRole("row", { name: /Lab/ }).focus());
+  expect(useRemote.getState().picked).toBeNull();
 });
