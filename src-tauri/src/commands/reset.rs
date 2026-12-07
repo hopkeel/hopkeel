@@ -17,6 +17,10 @@ const WEBVIEW_FILE: &str = "webview-storage.json";
 /// More than any real settings; refuses a runaway value rather than writing it.
 const WEBVIEW_MAX: usize = 8 << 20;
 
+/// Said when the data folder can't be moved.
+const MOVE_FAILED: &str = "Hopkeel couldn't reset: its data folder is in use. Nothing was changed. \
+Close anything that has a file from it open (another Hopkeel window, a backup or sync tool), then try again.";
+
 /// A reset that can still be undone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub struct ResetDto {
@@ -47,8 +51,13 @@ impl AppState {
         blocking(self, move |s| {
             let _writer = guard(&s.key_file_lock);
             let at = unix_now();
-            std::fs::write(s.paths.root.join(WEBVIEW_FILE), webview).map_err(CoreError::from)?;
-            reset::set_aside(&s.paths.root, at)?;
+            let saved = s.paths.root.join(WEBVIEW_FILE);
+            std::fs::write(&saved, webview).map_err(CoreError::from)?;
+            if reset::set_aside(&s.paths.root, at).is_err() {
+                // Leave the folder exactly as it was. On Windows a file another program holds open blocks the move.
+                let _ = std::fs::remove_file(&saved);
+                return Err(AppError::new("Busy", MOVE_FAILED));
+            }
             Ok(ResetDto {
                 at,
                 until: at.saturating_add(reset::KEEP_SECS),
@@ -200,8 +209,13 @@ mod tests {
         let r = s.reset_computer("{}".into()).await;
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
         // Run as root the folder is writable anyway and the move works: nothing to check then.
-        if r.is_err() {
+        if let Err(e) = r {
+            assert_eq!((e.kind.as_str(), e.message.as_str()), ("Busy", MOVE_FAILED));
             assert!(s.paths.root.join("device").exists(), "nothing moved");
+            assert!(
+                !s.paths.root.join(WEBVIEW_FILE).exists(),
+                "the folder is as it was"
+            );
             assert_eq!(
                 s.app_status(),
                 AppStatus::Locked,
@@ -209,5 +223,27 @@ mod tests {
             );
             assert_eq!(s.last_reset().unwrap(), None);
         }
+    }
+
+    /// Windows refuses to move a folder while a program holds a file in it open without sharing.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_held_open_on_windows_fails_the_reset_cleanly() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_d, s) = unlocked().await;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(s.paths.keys.join("device.age"))
+            .unwrap();
+        let e = s.reset_computer("{}".into()).await.unwrap_err();
+        drop(held);
+        assert_eq!((e.kind.as_str(), e.message.as_str()), ("Busy", MOVE_FAILED));
+        assert!(s.paths.root.join("device").exists(), "nothing moved");
+        assert!(
+            !s.paths.root.join(WEBVIEW_FILE).exists(),
+            "the folder is as it was"
+        );
+        assert_eq!(s.last_reset().unwrap(), None);
     }
 }
