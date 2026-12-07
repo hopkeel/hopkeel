@@ -76,6 +76,7 @@ import { FinishedToast } from "../features/session/FinishedToast";
 import { watchVaultColours } from "../features/vaults/colours";
 import { setSetting, useSettings } from "../state/tabs";
 import { runCommand } from "../features/palette/commands";
+import { shortcutHeld } from "./keyGuard";
 import { BarActions, SearchPill, TitleBar } from "./TitleBar";
 import "./app.css";
 import "./tabbar.css";
@@ -83,7 +84,6 @@ import "../features/unlock/unlock.css";
 
 /** The key went to the editor flyover (its fields, or the region itself). */
 /** An open menu; one playing its exit motion has lost `data-open` and no longer holds the keys. */
-const OPEN_MENU = '[role="menu"][data-open]';
 const inFlyover = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".flyover");
 
 /** Unlocked main layout: title bar with the tabs, plus every tab's view. Session views stay mounted (unmounting closes the SSH session). */
@@ -197,7 +197,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       } else if (isNextTabShortcut(e)) {
         // Every tab in strip order, the ones in "+N" too. Not under a modal, in the editor flyover or an open menu:
         // the key is theirs there (left alone, not swallowed).
-        if (document.querySelector(`${OPEN_DIALOG}, ${OPEN_MENU}`) || inFlyover(e)) return;
+        if (shortcutHeld(e.target)) return;
         e.preventDefault();
         const all = useSessions.getState().sessions;
         const open = tabOrder(all);
@@ -208,7 +208,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         // The palette's own commands, so key and palette share one disabled rule (a no-op when greyed there). Never
         // under a modal, an open menu or typed in the editor flyover; swallowed either way so the webview cannot act.
         e.preventDefault();
-        if (document.querySelector(`${OPEN_DIALOG}, ${OPEN_MENU}`) || inFlyover(e)) return;
+        if (shortcutHeld(e.target)) return;
         if (isBrowseFilesShortcut(e) && viewShown()) return announce(FILES_NOTE);
         runCommand(isNewHostShortcut(e) ? "host.new" : isSettingsShortcut(e) ? "settings.open" : "files.browse");
       } else if (isHostsShortcut(e)) {
@@ -222,7 +222,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         // Only the left bar collapses (on top the key is left to the shell). Never under a modal, an open menu or in
         // the flyover; swallowed either way.
         e.preventDefault();
-        if (document.querySelector(`${OPEN_DIALOG}, ${OPEN_MENU}`) || inFlyover(e)) return;
+        if (shortcutHeld(e.target)) return;
         runCommand("tabs.collapse");
       }
     };
