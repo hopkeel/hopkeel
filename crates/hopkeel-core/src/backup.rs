@@ -1,6 +1,11 @@
 //! Daily backups (owner SS-R3): copies of Hopkeel's data folder kept inside it, in `backups/<unix seconds>`.
 //! One is made at each day's first unlock and by Back up now; the newest [`KEEP`] are kept. A copy holds
-//! everything but `backups/` itself, keys as they are on disk (locked by the passphrase).
+//! everything but `backups/` itself, keys as they are on disk (locked by the passphrase). Every file and folder of a
+//! copy is on disk (fsync) before the rename that gives it its name.
+//!
+//! A new copy is always named after the newest one, so whatever the clock says it is never the one a prune drops.
+//! A clock wrong in either direction pauses the daily copy (one already dated today or later) rather than
+//! taking and pruning one at every unlock. Back up now replaces the day's earlier Back up now.
 //!
 //! Restore swaps the data folder for a backup with renames only, staged beside it in `<root>.restoring`:
 //! 1. the backup is copied to `<root>.restoring-partial`, renamed to `<root>.restoring` once whole;
@@ -18,6 +23,8 @@ use crate::error::{CoreError, Result};
 pub const KEEP: usize = 7;
 const DIR: &str = "backups";
 const PARTIAL: &str = ".partial-";
+/// Inside a copy made by Back up now. Left out when a backup is restored.
+const MANUAL: &str = ".manual";
 
 /// One backup and when it was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,25 +70,59 @@ pub fn list(root: &Path) -> Result<Vec<Backup>> {
     Ok(out)
 }
 
-/// Copies `from` into the new folder `to`, file by file (permissions kept, links skipped), leaving out `skip`
-/// at the top.
-fn copy_tree(from: &Path, to: &Path, skip: Option<&str>) -> Result<()> {
-    std::fs::create_dir(to)?;
-    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())?;
+/// A new folder, owner-only on unix (a copy holds key files; and a read-only source folder must not make the copy
+/// refuse its own files).
+fn new_dir(p: &Path) -> Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(false);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(p)?;
+    Ok(())
+}
+
+/// Puts a folder's entries (new names, renames) on disk. Unix only: Windows can't open a folder to flush it, and
+/// NTFS logs its metadata.
+fn sync_dir(p: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(p)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = p;
+    Ok(())
+}
+
+/// Copies one file and puts it on disk before returning, then gives it the source's permissions.
+fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    let mut src = std::fs::File::open(from)?;
+    let mut dest = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    std::io::copy(&mut src, &mut dest)?;
+    dest.sync_all()?;
+    drop(dest);
+    std::fs::set_permissions(to, src.metadata()?.permissions())?;
+    Ok(())
+}
+
+/// Copies `from` into the new folder `to`, file by file (permissions kept, links skipped), leaving out the names in
+/// `skip` at the top. Everything is on disk when it returns.
+fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
+    new_dir(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
-        if skip.is_some_and(|s| e.file_name() == s) {
+        if skip.iter().any(|s| e.file_name() == *s) {
             continue;
         }
         let t = e.file_type()?;
         let dest = to.join(e.file_name());
         if t.is_dir() {
-            copy_tree(&e.path(), &dest, None)?;
+            copy_tree(&e.path(), &dest, &[])?;
         } else if t.is_file() {
-            std::fs::copy(e.path(), &dest)?;
+            copy_file(&e.path(), &dest)?;
         }
     }
-    Ok(())
+    sync_dir(to)
 }
 
 /// Makes `backups/` (owner-only on unix: it holds key files).
@@ -90,26 +131,17 @@ fn make_dir(root: &Path) -> Result<()> {
     if d.is_dir() {
         return Ok(());
     }
-    let mut b = std::fs::DirBuilder::new();
-    b.recursive(false);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&d)?;
-    Ok(())
+    new_dir(&d)
 }
 
-/// The first free backup name from `now` on. Never after the newest: a backup dated ahead by a wrong clock must not
-/// pull every later one ahead with it.
-fn free_at(root: &Path, now: u64) -> u64 {
-    let mut at = now;
-    while dir(root).join(at.to_string()).exists() {
-        at += 1;
-    }
-    at
+/// The name for a new copy: `now`, or one past the newest if that is later (a clock set back). The new copy is
+/// always the newest, so a prune never drops it.
+fn next_at(root: &Path, now: u64) -> Result<u64> {
+    Ok(list(root)?.first().map_or(now, |b| now.max(b.at + 1)))
 }
 
-/// A backup of `root` now (a later second if that name is taken).
-pub fn take(root: &Path, now: u64) -> Result<Backup> {
+/// A backup of `root` now, the newest (see [`next_at`]); `manual` for Back up now.
+pub fn take(root: &Path, now: u64, manual: bool) -> Result<Backup> {
     if !root.is_dir() {
         return Err(CoreError::NotFound(format!(
             "nothing to back up: {}",
@@ -117,16 +149,23 @@ pub fn take(root: &Path, now: u64) -> Result<Backup> {
         )));
     }
     make_dir(root)?;
-    let at = free_at(root, now);
+    let at = next_at(root, now)?;
     let partial = dir(root).join(format!("{PARTIAL}{at}"));
     let _ = std::fs::remove_dir_all(&partial);
-    if let Err(e) = copy_tree(root, &partial, Some(DIR)) {
+    let copied = copy_tree(root, &partial, &[DIR]).and_then(|()| {
+        if manual {
+            std::fs::File::create(partial.join(MANUAL))?.sync_all()?;
+        }
+        Ok(())
+    });
+    if let Err(e) = copied {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
     }
     let path = dir(root).join(at.to_string());
-    // Only a whole copy gets a name `list` sees.
+    // Only a whole copy, on disk, gets a name `list` sees.
     std::fs::rename(&partial, &path)?;
+    sync_dir(&dir(root))?;
     Ok(Backup { path, at })
 }
 
@@ -152,18 +191,29 @@ pub fn prune(root: &Path) -> Result<usize> {
     Ok(gone)
 }
 
-/// The day's backup: taken when none was made from `day_start` (the local day's first second) up to `now`, then
-/// the old ones pruned. `None` when today's exists.
+/// The day's backup: taken when none is dated from `day_start` (the local day's first second) on, then the old
+/// ones pruned. `None` when today's exists, or one is dated later than today (the clock was ahead, or is now
+/// behind): the daily copy waits for the clock to pass it instead of making and pruning a copy at every unlock.
 pub fn daily(root: &Path, now: u64, day_start: u64) -> Result<Option<Backup>> {
-    if list(root)?
-        .iter()
-        .any(|b| (day_start..=now).contains(&b.at))
-    {
+    if list(root)?.iter().any(|b| b.at >= day_start) {
         return Ok(None);
     }
-    let b = take(root, now)?;
+    let b = take(root, now, false)?;
     prune(root)?;
     Ok(Some(b))
+}
+
+/// Back up now: a copy marked manual, replacing the day's earlier Back up now copies (so repeated clicks keep the
+/// daily ones), then the old ones pruned.
+pub fn manual(root: &Path, now: u64, day_start: u64) -> Result<Backup> {
+    let b = take(root, now, true)?;
+    for old in list(root)? {
+        if old.at != b.at && old.at >= day_start && old.path.join(MANUAL).is_file() {
+            let _ = std::fs::remove_dir_all(&old.path);
+        }
+    }
+    prune(root)?;
+    Ok(b)
 }
 
 /// Puts the backup made at `at` back as `root` (see the module notes): [`stage`], then [`swap`]. What `root` held
@@ -187,11 +237,12 @@ pub fn stage(root: &Path, at: u64) -> Result<()> {
             "a restore is already under way".to_owned(),
         ));
     }
-    if let Err(e) = copy_tree(&chosen.path, &partial, None) {
+    if let Err(e) = copy_tree(&chosen.path, &partial, &[MANUAL]) {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
     }
     std::fs::rename(&partial, &staged)?;
+    sync_dir(staged.parent().unwrap_or(Path::new(".")))?;
     Ok(())
 }
 
@@ -199,7 +250,7 @@ pub fn stage(root: &Path, at: u64) -> Result<()> {
 /// and drops what was staged.
 pub fn swap(root: &Path, now: u64) -> Result<Backup> {
     let staged = beside(root, ".restoring")?;
-    let before_at = free_at(root, now);
+    let before_at = next_at(root, now)?;
     let moved = || -> Result<()> {
         std::fs::rename(dir(root), staged.join(DIR))?;
         std::fs::rename(root, staged.join(DIR).join(before_at.to_string()))?;
@@ -210,6 +261,9 @@ pub fn swap(root: &Path, now: u64) -> Result<Backup> {
         let _ = recover(root);
         return Err(e);
     }
+    // Done: a failed flush here can't be undone, and the next start's `recover` has nothing left to finish.
+    let _ = sync_dir(&dir(root));
+    let _ = sync_dir(root.parent().unwrap_or(Path::new(".")));
     Ok(Backup {
         path: dir(root).join(before_at.to_string()),
         at: before_at,
@@ -258,8 +312,8 @@ mod tests {
     fn a_backup_copies_everything_but_the_backups() {
         let tmp = tempfile::tempdir().unwrap();
         let r = root(&tmp, "key1");
-        let a = take(&r, T).unwrap();
-        let b = take(&r, T).unwrap();
+        let a = take(&r, T, false).unwrap();
+        let b = take(&r, T, false).unwrap();
         assert_eq!(
             (a.at, b.at),
             (T, T + 1),
@@ -290,10 +344,10 @@ mod tests {
         assert_eq!(left, (3..=9).rev().map(|d| T + d * DAY).collect::<Vec<_>>());
     }
 
-    /// One unlock with the clock 30 days ahead makes one backup dated then; the days after, with the clock right,
-    /// still back up once a day and lose nothing but what the count of 7 drops.
+    /// One unlock with the clock 30 days ahead makes one backup dated then. With the clock right again the daily
+    /// copy waits for it instead of copying and pruning at every unlock, and nothing is deleted.
     #[test]
-    fn a_clock_thirty_days_ahead_once_takes_one_backup_and_wipes_nothing() {
+    fn a_clock_thirty_days_ahead_once_pauses_the_daily_copy_and_wipes_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let r = root(&tmp, "k");
         for d in 0..3 {
@@ -303,11 +357,95 @@ mod tests {
         assert!(daily(&r, ahead, ahead - 3600).unwrap().is_some());
         for unlock in 0..20 {
             let now = T + 3 * DAY + unlock * 60;
-            let made = daily(&r, now, T + 3 * DAY - 3600).unwrap();
-            assert_eq!(made.is_some(), unlock == 0, "one a day, not one an unlock");
+            assert_eq!(daily(&r, now, T + 3 * DAY - 3600).unwrap(), None);
         }
         let at: Vec<u64> = list(&r).unwrap().iter().map(|b| b.at).collect();
-        assert_eq!(at, vec![ahead, T + 3 * DAY, T + 2 * DAY, T + DAY, T]);
+        assert_eq!(at, vec![ahead, T + 2 * DAY, T + DAY, T]);
+        // Once the clock passes it, one a day again.
+        assert!(daily(&r, ahead + DAY, ahead + DAY - 3600)
+            .unwrap()
+            .is_some());
+    }
+
+    /// Seven backups and then the clock set back 10 days: no daily copy is made and pruned at each unlock, and a
+    /// copy made now (Back up now, or what a restore keeps) is named newest, listed and kept.
+    #[test]
+    fn a_clock_set_back_keeps_every_new_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = root(&tmp, "k");
+        for d in 0..KEEP as u64 {
+            daily(&r, T + d * DAY, T + d * DAY - 3600).unwrap();
+        }
+        let back = T - 10 * DAY;
+        assert_eq!(daily(&r, back, back - 3600).unwrap(), None);
+        let newest = T + 6 * DAY;
+        let m = manual(&r, back, back - 3600).unwrap();
+        assert_eq!(m.at, newest + 1);
+        assert_eq!(list(&r).unwrap().first(), Some(&m));
+        let before = restore(&r, T + DAY, back + 5).unwrap();
+        assert_eq!(before.at, newest + 2);
+        let at: Vec<u64> = list(&r).unwrap().iter().map(|b| b.at).collect();
+        assert!(at.starts_with(&[newest + 2, newest + 1]) && at.contains(&(T + DAY)));
+    }
+
+    /// Back up now clicked again and again keeps one manual copy a day, so the daily ones stay.
+    #[test]
+    fn back_up_now_replaces_the_days_earlier_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = root(&tmp, "k");
+        for d in 0..6 {
+            daily(&r, T + d * DAY, T + d * DAY - 3600).unwrap();
+        }
+        let today = T + 5 * DAY - 3600;
+        for click in 1..=10 {
+            manual(&r, T + 5 * DAY + click, today).unwrap();
+        }
+        let all = list(&r).unwrap();
+        assert_eq!(all.len(), KEEP);
+        assert_eq!(
+            all.iter().filter(|b| b.path.join(MANUAL).is_file()).count(),
+            1
+        );
+        // Restoring a manual copy doesn't bring its mark into the data folder.
+        restore(&r, all[0].at, T + 6 * DAY).unwrap();
+        assert!(!r.join(MANUAL).exists());
+    }
+
+    /// A copy that fails partway (here an unreadable file; a full disk in life) leaves no backup and nothing half
+    /// made.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_fails_partway_leaves_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = root(&tmp, "k");
+        let locked = r.join("vault.txt");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads anything: nothing to test there.
+        if std::fs::read(&locked).is_ok() {
+            return;
+        }
+        assert!(take(&r, T, false).is_err());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(list(&r).unwrap(), vec![]);
+        assert_eq!(std::fs::read_dir(dir(&r)).unwrap().count(), 0);
+    }
+
+    /// Links are left out, never followed; a read-only folder is copied and its files with it.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_skipped_and_read_only_folders_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let r = root(&tmp, "k");
+        std::os::unix::fs::symlink("/etc", r.join("elsewhere")).unwrap();
+        std::fs::create_dir(r.join("ro")).unwrap();
+        std::fs::write(r.join("ro/f"), "x").unwrap();
+        std::fs::set_permissions(r.join("ro"), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let b = take(&r, T, false).unwrap();
+        std::fs::set_permissions(r.join("ro"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(std::fs::symlink_metadata(b.path.join("elsewhere")).is_err());
+        assert_eq!(read(&b.path.join("ro/f")), "x");
     }
 
     #[test]
@@ -321,7 +459,7 @@ mod tests {
         p.set_readonly(true);
         std::fs::set_permissions(&ro, p).unwrap();
         for d in 0..=KEEP as u64 {
-            take(&r, T + d).unwrap();
+            take(&r, T + d, false).unwrap();
         }
         std::fs::create_dir(dir(&r).join(format!("{PARTIAL}{T}"))).unwrap();
         assert_eq!(prune(&r).unwrap(), 1);
@@ -333,7 +471,7 @@ mod tests {
     fn restore_puts_a_backup_back_and_keeps_what_was_there_as_the_newest() {
         let tmp = tempfile::tempdir().unwrap();
         let r = root(&tmp, "old-key");
-        let old = take(&r, T).unwrap();
+        let old = take(&r, T, false).unwrap();
         std::fs::write(r.join("device/device.age"), "new-key").unwrap();
         std::fs::write(r.join("since.txt"), "made later").unwrap();
         let before = restore(&r, old.at, T + 50).unwrap();
@@ -353,7 +491,7 @@ mod tests {
     fn restore_refuses_a_backup_that_isnt_there() {
         let tmp = tempfile::tempdir().unwrap();
         let r = root(&tmp, "k");
-        take(&r, T).unwrap();
+        take(&r, T, false).unwrap();
         assert!(matches!(
             restore(&r, T + 1, T + 9),
             Err(CoreError::NotFound(_))
@@ -368,11 +506,11 @@ mod tests {
         for steps in 0..=3 {
             let tmp = tempfile::tempdir().unwrap();
             let r = root(&tmp, "old");
-            let b = take(&r, T).unwrap();
+            let b = take(&r, T, false).unwrap();
             std::fs::write(r.join("device/device.age"), "now").unwrap();
             let staged = beside(&r, ".restoring").unwrap();
             let partial = beside(&r, ".restoring-partial").unwrap();
-            copy_tree(&b.path, &partial, None).unwrap();
+            copy_tree(&b.path, &partial, &[]).unwrap();
             if steps >= 1 {
                 std::fs::rename(&partial, &staged).unwrap();
             }

@@ -11,6 +11,7 @@ vi.mock("../../bindings", () => ({
     syncNow: vi.fn(),
     appStatus: vi.fn(),
     unlock: vi.fn(),
+    backupRunning: vi.fn(),
   },
 }));
 import { commands, type VaultOverviewDto, type VaultSummaryDto } from "../../bindings";
@@ -102,4 +103,16 @@ it("the_note_after_a_restore_stays_until_an_unlock_works", async () => {
   await userEvent.type(screen.getByLabelText("Passphrase"), "old passphrase");
   await userEvent.click(screen.getByRole("button", { name: "Unlock" }));
   expect(restoredNote()).toBeNull();
+});
+
+it("a_slow_unlock_making_the_days_backup_says_backing_up", async () => {
+  let done: (s: "Unlocked") => void = () => {};
+  vi.mocked(commands.unlock).mockReturnValue(new Promise((r) => (done = r)));
+  vi.mocked(commands.backupRunning).mockResolvedValue(true);
+  render(<UnlockScreen onUnlocked={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Passphrase"), "old passphrase");
+  await userEvent.click(screen.getByRole("button", { name: "Unlock" }));
+  expect(screen.queryByText("Backing up…")).toBeNull();
+  expect(await screen.findByText("Backing up…", {}, { timeout: 2500 })).toBeInTheDocument();
+  done("Unlocked");
 });

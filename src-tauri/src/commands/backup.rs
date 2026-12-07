@@ -19,6 +19,8 @@ const BACKUP_FAILED: &str =
 const STAGE_FAILED: &str =
     "Hopkeel couldn't restore: it couldn't write beside its data folder. Nothing was changed. \
 Check there is free space, then try again.";
+/// How long Back up now waits for running sync rounds to end.
+const SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Said when a restore can't swap the folders; everything is put back as it was.
 const RESTORE_FAILED: &str = "Hopkeel couldn't restore: its data folder is in use. Nothing was changed. \
 Close anything that has a file from it open (another Hopkeel window, a backup or sync tool), then try again.";
@@ -55,6 +57,9 @@ fn day_start(now: u64, offset_min: i32) -> u64 {
     u64::try_from(local.div_euclid(DAY) * DAY - off).unwrap_or(0)
 }
 
+/// Set while the day's backup runs inside an unlock, so the page can say why the unlock takes a while.
+static BACKING_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl AppState {
     /// The day's backup, at unlock before anything is opened. Never fails the unlock: a failure is logged (kind
     /// only) and tried again at the next unlock.
@@ -65,7 +70,10 @@ impl AppState {
     pub(crate) fn daily_backup(&self) {
         let now = unix_now();
         let off = UTC_OFFSET_MIN.load(std::sync::atomic::Ordering::Relaxed);
-        if let Err(e) = backup::daily(&self.paths.root, now, day_start(now, off)) {
+        BACKING_UP.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = backup::daily(&self.paths.root, now, day_start(now, off));
+        BACKING_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Err(e) = r {
             eprintln!("hopkeel: daily backup failed: {}", e.kind());
         }
     }
@@ -82,19 +90,30 @@ impl AppState {
         if self.app_status() != AppStatus::Unlocked {
             return Err(AppError::new("Locked", "unlock Hopkeel to back it up"));
         }
-        if !self.sync_settled().await {
-            return Err(AppError::new("Busy", SYNC_BUSY));
-        }
-        // shortcut: a host saved, or a sync round started, during the copy may land in it half-written (git writes new
-        // files, then moves a ref); the daily copy at unlock, taken before anything opens, is the whole one.
-        blocking(self, |s| {
+        // No sync round may run during the copy: one would write objects and move refs under it.
+        let deadline = tokio::time::Instant::now() + SYNC_WAIT;
+        let hold = loop {
+            if let Some(h) = self.sync.hold() {
+                break h;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AppError::new("Busy", SYNC_BUSY));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        let off = UTC_OFFSET_MIN.load(std::sync::atomic::Ordering::Relaxed);
+        let r = blocking(self, move |s| {
             let _writer = guard(&s.key_file_lock);
-            let b = backup::take(&s.paths.root, unix_now())
+            // The open vaults too: a host saved meanwhile waits for the copy.
+            let _vaults = guard(&s.inner);
+            let now = unix_now();
+            let b = backup::manual(&s.paths.root, now, day_start(now, off))
                 .map_err(|_| AppError::new("Io", BACKUP_FAILED))?;
-            let _ = backup::prune(&s.paths.root);
             Ok(BackupDto { at: b.at })
         })
-        .await
+        .await;
+        drop(hold);
+        r
     }
 
     /// Puts the backup made at `at` back, locking first if unlocked; Hopkeel is then locked, waiting for the
@@ -131,6 +150,13 @@ impl AppState {
 #[specta::specta]
 pub async fn list_backups(state: State<'_, Arc<AppState>>) -> Result<Vec<BackupDto>> {
     blocking(state.inner(), |s| s.list_backups()).await
+}
+
+/// The day's backup is running inside an unlock.
+#[tauri::command]
+#[specta::specta]
+pub fn backup_running() -> bool {
+    BACKING_UP.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[tauri::command]
@@ -195,6 +221,21 @@ mod tests {
             s.unlock(OLD.into()).unwrap();
         }
         assert_eq!(s.list_backups().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn back_up_now_waits_for_a_sync_round_and_holds_rounds_off_while_it_copies() {
+        let (_d, s) = unlocked();
+        let round = s.sync.begin(hopkeel_core::model::EntityId::new()).unwrap();
+        let e = s.back_up_now().await.unwrap_err();
+        assert_eq!((e.kind.as_str(), e.message.as_str()), ("Busy", SYNC_BUSY));
+        assert_eq!(s.list_backups().unwrap(), vec![]);
+        drop(round);
+        s.back_up_now().await.unwrap();
+        assert!(
+            s.sync.begin(hopkeel_core::model::EntityId::new()).is_some(),
+            "the hold went with the copy"
+        );
     }
 
     #[tokio::test]

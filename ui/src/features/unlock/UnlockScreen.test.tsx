@@ -3,7 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const unlock = vi.fn();
-vi.mock("../../bindings", () => ({ commands: { unlock: (p: string) => unlock(p), listBackups: async () => [] } }));
+vi.mock("../../bindings", () => ({
+  commands: { unlock: (p: string) => unlock(p), listBackups: async () => [], backupRunning: async () => false },
+}));
 import { UnlockScreen } from "./UnlockScreen";
 
 beforeEach(() => unlock.mockReset());

@@ -32,6 +32,7 @@
     "allow-undo-reset",
     "allow-list-backups",
     "allow-back-up-now",
+    "allow-backup-running",
     "allow-restore-backup",
     "allow-submit-unlock-code",
     "allow-two-step-status",

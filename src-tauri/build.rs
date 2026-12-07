@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "reset_computer",
     "list_backups",
     "back_up_now",
+    "backup_running",
     "restore_backup",
     "last_reset",
     "undo_reset",

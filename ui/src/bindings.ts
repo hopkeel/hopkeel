@@ -26,6 +26,8 @@ export const commands = {
 	undoReset: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("undo_reset", undefined, options),
 	listBackups: (options?: InvokeOptions) => __TAURI_INVOKE<BackupDto[]>("list_backups", undefined, options),
 	backUpNow: (options?: InvokeOptions) => __TAURI_INVOKE<BackupDto>("back_up_now", undefined, options),
+	/**  The day's backup is running inside an unlock. */
+	backupRunning: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("backup_running", undefined, options),
 	restoreBackup: (at: number, options?: InvokeOptions) => __TAURI_INVOKE<BackupDto>("restore_backup", { at }, options),
 	/**  The one-time code after the passphrase (two-step unlock). Only in `NeedsCode`. */
 	submitUnlockCode: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CodeOutcome>("submit_unlock_code", { code }, options),

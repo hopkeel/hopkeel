@@ -35,6 +35,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             reset::undo_reset,
             backup::list_backups,
             backup::back_up_now,
+            backup::backup_running,
             backup::restore_backup,
             two_step::submit_unlock_code,
             two_step::two_step_status,

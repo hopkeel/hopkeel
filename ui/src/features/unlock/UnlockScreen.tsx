@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { commands, type AppStatus } from "../../bindings";
 import { clearRestored } from "../settings/backupWhen";
@@ -14,6 +14,32 @@ const MESSAGES: Record<string, string> = {
     "Two-step unlock data is damaged and cannot be read. Use your recovery key below; it turns two-step unlock off.",
 };
 
+/** While an unlock runs past a second: whether it is making the day's backup (SS-R3), polled. */
+function useBackingUp(busy: boolean): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!busy) return;
+    let live = true;
+    const ask = () =>
+      void commands.backupRunning().then(
+        (b) => live && setOn(b),
+        () => {},
+      );
+    let every: ReturnType<typeof setInterval> | undefined;
+    const first = setTimeout(() => {
+      ask();
+      every = setInterval(ask, 500);
+    }, 1000);
+    return () => {
+      live = false;
+      clearTimeout(first);
+      clearInterval(every);
+      setOn(false);
+    };
+  }, [busy]);
+  return on;
+}
+
 /** `onUnlocked` gets `Unlocked`, or `NeedsCode` when two-step unlock asks for a code next. `notice` is shown first. */
 export function UnlockScreen({
   onUnlocked,
@@ -27,6 +53,7 @@ export function UnlockScreen({
   const [pass, setPass] = useState("");
   const [err, setErr] = useState<string | null>(notice ?? null);
   const [busy, setBusy] = useState(false);
+  const backingUp = useBackingUp(busy);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -58,6 +85,11 @@ export function UnlockScreen({
             onChange={(e) => setPass(e.target.value)}
           />
         </label>
+        {backingUp && (
+          <p className="dim" role="status">
+            Backing up…
+          </p>
+        )}
         {err && (
           <p role="alert" className="err">
             {err}

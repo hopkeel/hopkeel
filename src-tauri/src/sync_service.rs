@@ -142,6 +142,21 @@ type Slots = Arc<Mutex<HashMap<EntityId, Slot>>>;
 pub struct SyncService {
     settings: Mutex<SyncSettings>,
     slots: Slots,
+    /// No round may begin while set ([`SyncService::hold`]). Read and written only with `slots` locked, so a round
+    /// can't slip in between the idle check and the hold.
+    held: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Rounds held off (Back up now copying the data folder): they may begin again when this drops.
+#[must_use]
+pub struct Hold {
+    held: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.held.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// A round in progress: the vault's slot is free again when this drops.
@@ -176,6 +191,9 @@ impl SyncService {
     /// Starts vault `id`'s round; None while one runs. Changes before now are covered by it.
     pub fn begin(&self, id: EntityId) -> Option<Running> {
         let mut slots = guard(&self.slots);
+        if self.held.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let s = slots.entry(id).or_default();
         if s.running {
             return None;
@@ -196,6 +214,20 @@ impl SyncService {
     /// No round is running for any vault.
     pub fn idle(&self) -> bool {
         !guard(&self.slots).values().any(|s| s.running)
+    }
+
+    /// When no round is running: holds off new ones until the `Hold` drops. `None` while one runs (or another hold
+    /// is in place).
+    pub fn hold(&self) -> Option<Hold> {
+        let slots = guard(&self.slots);
+        if slots.values().any(|s| s.running)
+            || self.held.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        Some(Hold {
+            held: self.held.clone(),
+        })
     }
 
     /// Makes `id` due at the next tick (sync resumed).
@@ -563,6 +595,20 @@ mod tests {
             String::new()
         )
         .is_none());
+    }
+
+    /// Back up now's hold: only when no round runs, and no round begins until it drops.
+    #[test]
+    fn a_hold_keeps_rounds_off_until_it_drops() {
+        let s = SyncService::default();
+        let round = s.begin(EntityId::new()).unwrap();
+        assert!(s.hold().is_none(), "a round is running");
+        drop(round);
+        let hold = s.hold().unwrap();
+        assert!(s.hold().is_none(), "one hold at a time");
+        assert!(s.begin(EntityId::new()).is_none());
+        drop(hold);
+        assert!(s.begin(EntityId::new()).is_some());
     }
 
     /// Minimal team vaults: a change from outside the vault that a round refused is said as a
