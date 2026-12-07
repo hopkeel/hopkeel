@@ -224,9 +224,14 @@ export function useEditorDirty(name: string | null) {
 }
 
 /** SS-R1: a vault-level destructive action stays off until the person types `name` (exact letters, ends trimmed). */
+/** Compared as the person sees it: the same letters however they were composed, spaces at the ends ignored. */
+const typedForm = (s: string) => s.normalize("NFC").trim();
+
 export function useTyped(name: string | undefined) {
   const [value, setValue] = useState("");
-  return { value, setValue, ok: name === undefined || value.trim() === name.trim() };
+  // A blank name could be matched by typing nothing: such an action never turns on.
+  const want = name === undefined ? undefined : typedForm(name);
+  return { value, setValue, ok: want === undefined || (want !== "" && typedForm(value) === want) };
 }
 
 /** The field `useTyped` checks: "To confirm, type <name>". */

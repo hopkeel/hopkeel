@@ -21,6 +21,15 @@ const WEBVIEW_MAX: usize = 8 << 20;
 const MOVE_FAILED: &str = "Hopkeel couldn't reset: its data folder is in use. Nothing was changed. \
 Close anything that has a file from it open (another Hopkeel window, a backup or sync tool), then try again.";
 
+/// Said when the page's settings can't be written into the data folder (a full disk, say).
+const WRITE_FAILED: &str =
+    "Hopkeel couldn't reset: it couldn't write to its data folder. Nothing was changed. Check there is free space, \
+then try again.";
+/// Said when a sync round is still running after [`SYNC_WAIT`].
+const SYNC_BUSY: &str = "Hopkeel couldn't reset: a sync is still finishing. Nothing was changed. Try again in a moment.";
+/// How long a reset waits for running sync rounds to end.
+const SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// A reset that can still be undone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub struct ResetDto {
@@ -47,12 +56,34 @@ impl AppState {
         if self.app_status() != AppStatus::Unlocked {
             return Err(AppError::new("Locked", "unlock Hopkeel to reset it"));
         }
-        self.lock_app().await?;
+        // Written before locking: if the disk refuses it, nothing has changed yet, not even the lock.
+        let saved = self.paths.root.join(WEBVIEW_FILE);
+        let file = saved.clone();
+        if blocking(self, move |_| {
+            std::fs::write(&file, webview).map_err(|e| CoreError::from(e).into())
+        })
+        .await
+        .is_err()
+        {
+            let _ = std::fs::remove_file(&saved);
+            return Err(AppError::new("Io", WRITE_FAILED));
+        }
+        if let Err(e) = self.lock_app().await {
+            let _ = std::fs::remove_file(&saved);
+            return Err(e);
+        }
+        // A sync round runs outside the lock with its vault open: let any running one end before the move.
+        let deadline = tokio::time::Instant::now() + SYNC_WAIT;
+        while !self.sync.idle() {
+            if tokio::time::Instant::now() >= deadline {
+                let _ = std::fs::remove_file(&saved);
+                return Err(AppError::new("Busy", SYNC_BUSY));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         blocking(self, move |s| {
             let _writer = guard(&s.key_file_lock);
             let at = unix_now();
-            let saved = s.paths.root.join(WEBVIEW_FILE);
-            std::fs::write(&saved, webview).map_err(CoreError::from)?;
             if reset::set_aside(&s.paths.root, at).is_err() {
                 // Leave the folder exactly as it was. On Windows a file another program holds open blocks the move.
                 let _ = std::fs::remove_file(&saved);
@@ -206,10 +237,16 @@ mod tests {
         let (_d, s) = unlocked().await;
         let parent = s.paths.root.parent().unwrap().to_path_buf();
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // As root a read-only folder is writable anyway: then this test can't make the move fail, and says so.
+        let probe = parent.join("probe");
+        if std::fs::create_dir(&probe).is_ok() {
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
         let r = s.reset_computer("{}".into()).await;
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Run as root the folder is writable anyway and the move works: nothing to check then.
-        if let Err(e) = r {
+        {
+            let e = r.unwrap_err();
             assert_eq!((e.kind.as_str(), e.message.as_str()), ("Busy", MOVE_FAILED));
             assert!(s.paths.root.join("device").exists(), "nothing moved");
             assert!(
@@ -223,6 +260,47 @@ mod tests {
             );
             assert_eq!(s.last_reset().unwrap(), None);
         }
+        s.unlock("correct horse battery".into()).unwrap();
+        assert_eq!(
+            s.vault_info().unwrap().name,
+            "personal",
+            "the vault still opens"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_changes_nothing_not_even_the_lock() {
+        let (_d, s) = unlocked().await;
+        // A folder where the file goes: writing it fails as a full disk would.
+        std::fs::create_dir(s.paths.root.join(WEBVIEW_FILE)).unwrap();
+        let e = s.reset_computer("{}".into()).await.unwrap_err();
+        assert_eq!((e.kind.as_str(), e.message.as_str()), ("Io", WRITE_FAILED));
+        assert_eq!(s.app_status(), AppStatus::Unlocked);
+        assert!(s.paths.root.join("device").exists());
+        assert_eq!(s.vault_info().unwrap().name, "personal");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_that_never_ends_fails_the_reset_cleanly() {
+        let (_d, s) = unlocked().await;
+        let _round = s.sync.begin(hopkeel_core::model::EntityId::new()).unwrap();
+        let e = s.reset_computer("{}".into()).await.unwrap_err();
+        assert_eq!((e.kind.as_str(), e.message.as_str()), ("Busy", SYNC_BUSY));
+        assert!(s.paths.root.join("device").exists(), "nothing moved");
+        assert!(!s.paths.root.join(WEBVIEW_FILE).exists());
+        s.unlock("correct horse battery".into()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_sync_that_ends_lets_the_reset_go_ahead() {
+        let (_d, s) = unlocked().await;
+        let round = s.sync.begin(hopkeel_core::model::EntityId::new()).unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            drop(round);
+        });
+        s.reset_computer("{}".into()).await.unwrap();
+        assert_eq!(s.app_status(), AppStatus::Setup);
     }
 
     /// Windows refuses to move a folder while a program holds a file in it open without sharing.

@@ -193,6 +193,11 @@ impl SyncService {
         guard(&self.slots).get(&id).is_some_and(|s| s.running)
     }
 
+    /// No round is running for any vault.
+    pub fn idle(&self) -> bool {
+        !guard(&self.slots).values().any(|s| s.running)
+    }
+
     /// Makes `id` due at the next tick (sync resumed).
     pub fn forget(&self, id: EntityId) {
         if let Some(s) = guard(&self.slots).get_mut(&id) {

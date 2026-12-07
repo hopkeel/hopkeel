@@ -39,3 +39,18 @@ it("a_confirm_without_typed_shows_no_field_and_is_on_at_once", () => {
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.getByRole("button", { name: "Delete host" })).toBeEnabled();
 });
+
+it("typed_confirm_matches_the_same_letters_however_composed", async () => {
+  // "Café" with a precomposed é as the name, typed with e + a combining accent.
+  render(<Confirm title="Remove?" action="Remove" typed={"Café"} onConfirm={async () => null} onClose={() => {}} />);
+  const input = screen.getByRole("textbox");
+  await userEvent.type(input, "Café");
+  expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled();
+});
+
+it("typed_confirm_with_a_blank_name_never_turns_on", async () => {
+  render(<Confirm title="Remove?" action="Remove" typed="   " onConfirm={async () => null} onClose={() => {}} />);
+  expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
+  await userEvent.type(screen.getByRole("textbox"), "   ");
+  expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
+});
