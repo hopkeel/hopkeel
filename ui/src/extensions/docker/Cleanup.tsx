@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Confirm, Modal } from "../../features/hosts/common";
+import { Confirm } from "../../features/hosts/common";
 import { useExtensionPrefs } from "../registry";
 import { fmtSize, previewItems, type Df, type Item, type PruneKind } from "./parse";
 import { ID, readDocker } from "./useDocker";
@@ -81,8 +81,6 @@ async function prune(d: DockerCtx, k: Kind): Promise<string | null> {
 function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void }) {
   // undefined: reading; a string: why the preview could not be read.
   const [items, setItems] = useState<Item[] | string | undefined>(undefined);
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const { key, prefix } = d;
   useEffect(() => {
     let live = true;
@@ -95,7 +93,20 @@ function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void
   }, [key, prefix, k.kind]);
   const title = k.label.replace("…", "");
   return (
-    <Modal title={`${title}?`} onClose={onClose}>
+    <Confirm
+      title={`${title}?`}
+      action={`Remove ${Array.isArray(items) ? items.length : ""} ${k.noun}`}
+      ready={Array.isArray(items) && items.length > 0}
+      onConfirm={() => prune(d, k)}
+      onClose={onClose}
+      body={<PreviewBody k={k} items={items} />}
+    />
+  );
+}
+
+function PreviewBody({ k, items }: Readonly<{ k: Kind; items: Item[] | string | undefined }>) {
+  return (
+    <>
       {items === undefined && <p>Reading what would be removed…</p>}
       {typeof items === "string" && <p className="err">Could not list what would be removed: {items}</p>}
       {Array.isArray(items) && !items.length && <p>Nothing to remove.</p>}
@@ -114,30 +125,7 @@ function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void
           {items.length > SHOWN && <p className="dk-dim">and {items.length - SHOWN} more</p>}
         </>
       )}
-      {err && (
-        <p role="alert" className="err">
-          {err}
-        </p>
-      )}
-      <div className="dlg-actions">
-        <button className="btn" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          className="btn btn-danger"
-          disabled={busy || !Array.isArray(items) || !items.length}
-          onClick={async () => {
-            setBusy(true);
-            const e = await prune(d, k);
-            setBusy(false);
-            if (e) setErr(e);
-            else onClose();
-          }}
-        >
-          Remove {Array.isArray(items) ? items.length : ""} {k.noun}
-        </button>
-      </div>
-    </Modal>
+    </>
   );
 }
 

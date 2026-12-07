@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
-import { Confirm, Modal } from "../../features/hosts/common";
+import { Confirm } from "../../features/hosts/common";
 import { place } from "../session";
 import { otherTags, unusedOf, usedBy, usersOf, type Image } from "./imageList";
 import { fmtSize, type Container, type Df } from "./parse";
@@ -183,51 +183,34 @@ export function PruneImages({
   onClose: () => void;
 }) {
   const unused = unusedOf(images, cs);
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const freed = df ? fmtSize(df.images.reclaim) : `up to ${fmtSize(unused.reduce((s, i) => s + i.bytes, 0))}`;
   return (
-    <Modal title="Remove unused images?" onClose={onClose}>
-      {unused.length ? (
-        <>
-          <p>
-            Removes {plural(unused.length, "image")} not used by any container · frees {freed}
-          </p>
-          <ul className="dk-preview" aria-label="Images to remove">
-            {unused.map((i) => (
-              <li key={rowId(i)}>
-                <span className="dk-mono">{label(i)}</span>
-                <span className="dk-dim">{i.size}</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : (
-        <p>Every image is used by a container.</p>
-      )}
-      {err && (
-        <p role="alert" className="err">
-          {err}
-        </p>
-      )}
-      <div className="dlg-actions">
-        <button className="btn" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          className="btn btn-danger"
-          disabled={busy || !unused.length}
-          onClick={async () => {
-            setBusy(true);
-            const e = await d.run("prune", ["image prune -a -f"]).finally(() => setBusy(false));
-            if (e) setErr(e);
-            else onClose();
-          }}
-        >
-          Remove {plural(unused.length, "image")}
-        </button>
-      </div>
-    </Modal>
+    <Confirm
+      title="Remove unused images?"
+      action={`Remove ${plural(unused.length, "image")}`}
+      ready={unused.length > 0}
+      onConfirm={() => d.run("prune", ["image prune -a -f"])}
+      onClose={onClose}
+      body={
+        unused.length ? (
+          <>
+            <p>
+              Removes {plural(unused.length, "image")} not used by any container · frees {freed}
+            </p>
+            <ul className="dk-preview" aria-label="Images to remove">
+              {unused.map((i) => (
+                <li key={rowId(i)}>
+                  <span className="dk-mono">{label(i)}</span>
+                  <span className="dk-dim">{i.size}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p>Every image is used by a container.</p>
+        )
+      }
+    />
   );
 }
 
