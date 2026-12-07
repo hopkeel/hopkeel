@@ -9,6 +9,10 @@
   [role="menuitemradio"],
   [role="menuitemcheckbox"],
   [role="option"],
+  [role="treeitem"],
+  [role="switch"],
+  [role="link"],
+  [role="checkbox"],
   summary,
   select,
   label:has(> input[type="checkbox"], > input[type="radio"])

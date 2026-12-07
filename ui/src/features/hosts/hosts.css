@@ -652,7 +652,9 @@ textarea {
   font: inherit;
 }
 .subtabs [aria-selected="true"] {
-  background: var(--line);
+  background: var(--selected-bg);
+  /* As .seg: the tint plus a >= 3:1 line; --line alone was too faint in light. */
+  box-shadow: inset 0 -2px 0 var(--selected-line);
   color: var(--text);
 }
 /* One vault in view: which vault, said once and quietly, at the header's end. */

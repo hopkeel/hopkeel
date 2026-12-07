@@ -997,8 +997,8 @@ const M_RESULTS: Record<string, unknown> = {
   read_key_bundle: MARCO_BUNDLE,
   // Settings › Devices under Share my keys… (Task 15u's page).
   list_devices: [
-    { id: "d-marco", name: "marco-laptop", fingerprint: FP.marco, this: true, added: 0 },
-    { id: "d-desk", name: "marco-desktop", fingerprint: FP.desk, this: false, added: 0 },
+    { id: "d-marco", name: "marco-laptop", fingerprint: FP.marco, this: true, added: 0, missing: [] },
+    { id: "d-desk", name: "marco-desktop", fingerprint: FP.desk, this: false, added: 0, missing: [] },
   ],
   pending_recovery_updates: [],
   "plugin:dialog|open": "/home/you/Downloads/marco.hopkeel-keys",
