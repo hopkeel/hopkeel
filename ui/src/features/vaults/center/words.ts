@@ -1,4 +1,4 @@
-import type { SyncStateDto, VaultSummaryDto } from "../../../bindings";
+import type { FailKindDto, SyncStateDto, VaultSummaryDto } from "../../../bindings";
 import { when } from "../changes/actions";
 import { serverName } from "../serverName";
 import { agoText } from "../syncRow";
@@ -27,7 +27,37 @@ export const needs = (v: VaultSummaryDto) => v.ready_to_send + toReview(v);
 export type VaultAct = { to: "open" | "resolve" | "settings"; label: string };
 /** A push the server refused for who is asking (a token, a sign-in), not for what was sent. */
 const AUTH = /sign[- ]?in|auth|denied|token|credential|permission|\b40[13]\b/i;
-const pushAuth = (v: VaultSummaryDto) => v.state.type === "PushFailed" && AUTH.test(v.state.reason);
+const pushAuth = (v: VaultSummaryDto) =>
+  v.state.type === "PushFailed" && v.state.kind === "Other" && AUTH.test(v.state.reason);
+
+/** What a recognised refusal means and what to do (board UsabilityRefused); null for one the server words alone. */
+const REFUSED: Partial<Record<FailKindDto, { why: string; todo: string; fix: FixId }>> = {
+  Protected: {
+    why: "The server only lets some accounts change main in this vault, and the one Hopkeel signs in with isn't one of them.",
+    todo: "Ask a maintainer of the repository to let that account push to main, or sign in with an account that can.",
+    fix: "settings",
+  },
+  NoWrite: {
+    why: "The account Hopkeel signs in with can read this repository but not change it.",
+    todo: "Ask a maintainer to give it write access, or sign in with an account that can.",
+    fix: "settings",
+  },
+  ForcePush: {
+    why: "The server doesn't let anyone replace the history of main.",
+    todo: "Ask a maintainer to allow it for this account just for this, or restore on a computer whose account may.",
+    fix: "sync",
+  },
+  PushRule: {
+    why: "The server only takes changes made under certain emails, and Hopkeel's changes don't match.",
+    todo: "Ask a maintainer to relax the rule for this repository.",
+    fix: "sync",
+  },
+  TooLarge: {
+    why: "One file in these changes is larger than the server allows.",
+    todo: "Remove the large file from the vault, or ask a maintainer to raise the limit.",
+    fix: "sync",
+  },
+};
 export function actionOf(v: VaultSummaryDto): VaultAct | null {
   const s = v.state.type;
   if (s === "Conflicts") return { to: "resolve", label: "Resolve…" };
@@ -84,7 +114,15 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
         fix: { id: "discard", label: "Discard…" },
         details: s.reason,
       };
-    case "PushFailed":
+    case "PushFailed": {
+      const r = REFUSED[s.kind];
+      if (r)
+        return {
+          title: `The repository didn't take your ${n > 0 ? changes(n) : "changes"}.`,
+          safe: `${r.why} ${r.todo} ${n > 0 ? "Your changes are kept here and go out at the next sync after that." : "Nothing is lost."}`,
+          fix: r.fix === "settings" ? { id: "settings", label: "Change sign-in…" } : { id: "sync", label: "Sync now" },
+          details: s.said ? `The server said: ${s.said}` : s.reason,
+        };
       return pushAuth(v)
         ? {
             title: sentence(s.reason),
@@ -94,10 +132,15 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
           }
         : {
             title: sentence(s.reason),
-            safe: `Hopkeel gets and checks the new changes, then sends again on its own. ${kept("then")}`,
+            // Only the repository being ahead clears on its own; any other refusal needs the server's say.
+            safe:
+              s.kind === "Ahead"
+                ? `Hopkeel gets and checks the new changes, then sends again on its own. ${kept("then")}`
+                : `${kept("once the server takes them")} The server's own words below say why.`,
             fix: { id: "sync", label: "Sync now" },
             details: s.reason,
           };
+    }
     case "Paused":
       return {
         title: "Sync is paused for this vault on this computer.",
