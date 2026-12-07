@@ -52,6 +52,7 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ### Fixed
 
+- Resetting your passphrase with the recovery key now shows the same strength meter as setup and Change passphrase.
 - **The picked option is clear in the light theme.** In choices such as "Git credential helper"
   and "Sealed token", the selected one was hard to tell apart on a light background. It now has a
   tint and a line under it.
