@@ -151,6 +151,29 @@ jobs:
   # the m3 branch of the private working history and are removed from every commit at the
   # cut-over (filtered history), so this job runs only in hopkeel/hopkeel, where the history is
   # already filtered. Make it a required check in branch protection after the cut-over.
+  # Every commit in a pull request certifies the DCO (CONTRIBUTING.md). Bots (Dependabot) are exempt.
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Every commit is signed off
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            case "$(git log -1 --format=%ae "$c")" in *"[bot]@users.noreply.github.com") continue ;; esac
+            if ! git log -1 --format=%B "$c" | grep -q '^Signed-off-by: '; then
+              echo "::error::$(git log -1 --format='%h %s' "$c"): no Signed-off-by line (git commit -s; see CONTRIBUTING.md)"
+              bad=1
+            fi
+          done
+          exit $bad
+
   internal-paths:
     if: github.repository == 'hopkeel/hopkeel'
     runs-on: ubuntu-latest

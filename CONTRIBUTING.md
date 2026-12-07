@@ -36,9 +36,20 @@ do not decompile, unpack or copy code, assets, strings or designs from any other
 features from public behaviour only, and do not name other products in code, comments, issues,
 pull requests or commits.
 
-## Contributor agreement
+## Developer Certificate of Origin
 
-To be decided (CLA or DCO) before the first outside pull request.
+Every commit in a pull request must be signed off: add `-s` when you commit
+(`git commit -s`), which appends a line like this one:
+
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+By signing off you certify the [Developer Certificate of Origin 1.1](https://developercertificate.org/):
+that you wrote the change, or otherwise have the right to submit it under this project's licence
+(Apache-2.0). Use your real name and an email you can be reached at. A check on each pull request
+rejects commits without a sign-off; to add one to commits you already made, run
+`git rebase --signoff main` and force-push your branch.
 
 ## Pull requests
 
