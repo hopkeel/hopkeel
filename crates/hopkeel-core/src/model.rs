@@ -254,6 +254,34 @@ fn settings_roles<'a>(
     )
 }
 
+/// Every sealed secret a host's or folder's settings name: one-time-code key, proxy password and
+/// sealed variables. One list for both, so a new secret field can't be missed in one of them.
+fn settings_secret_ids<'a>(
+    totp: Option<&TotpConfig>,
+    proxy: Option<&Proxy>,
+    env: impl Iterator<Item = &'a EnvValue>,
+) -> Vec<EntityId> {
+    totp.map(|t| t.secret)
+        .into_iter()
+        .chain(proxy.and_then(|p| p.password))
+        .chain(env.filter_map(EnvValue::sealed_id))
+        .collect()
+}
+
+/// Rewrites every secret id [`settings_secret_ids`] lists.
+fn remap_settings<'a>(
+    totp: Option<&mut TotpConfig>,
+    proxy: Option<&mut Proxy>,
+    env: impl Iterator<Item = &'a mut EnvValue>,
+    f: &impl Fn(&mut EntityId),
+) {
+    totp.into_iter().for_each(|t| f(&mut t.secret));
+    proxy
+        .into_iter()
+        .for_each(|p| p.password.iter_mut().for_each(f));
+    remap_env(env, f);
+}
+
 impl Host {
     /// A host `label` at `hostname` with a new id and nothing else set: no slug (saving gives it
     /// one), and every setting inherited from its folders. Set fields with struct update syntax.
@@ -290,22 +318,17 @@ impl Host {
 
     /// Every sealed secret this host names: its one-time-code key, proxy password and sealed variables.
     pub fn secret_ids(&self) -> Vec<EntityId> {
-        self.totp
-            .as_ref()
-            .map(|t| t.secret)
-            .into_iter()
-            .chain(self.proxy.as_ref().and_then(|p| p.password))
-            .chain(self.env.values().filter_map(EnvValue::sealed_id))
-            .collect()
+        settings_secret_ids(self.totp.as_ref(), self.proxy.as_ref(), self.env.values())
     }
 
     /// Rewrites every secret id `secret_ids` lists.
     pub fn remap_secrets(&mut self, f: impl Fn(&mut EntityId)) {
-        self.totp.iter_mut().for_each(|t| f(&mut t.secret));
-        self.proxy
-            .iter_mut()
-            .for_each(|p| p.password.iter_mut().for_each(&f));
-        remap_env(self.env.values_mut(), &f);
+        remap_settings(
+            self.totp.as_mut(),
+            self.proxy.as_mut(),
+            self.env.values_mut(),
+            &f,
+        );
     }
 }
 
@@ -322,27 +345,21 @@ impl FolderSettings {
 
     /// Every sealed secret these settings name: one-time-code key, proxy password, sealed variables.
     pub fn secret_ids(&self) -> Vec<EntityId> {
-        self.totp
-            .as_ref()
-            .map(|t| t.secret)
-            .into_iter()
-            .chain(self.proxy.as_ref().and_then(|p| p.password))
-            .chain(
-                self.env
-                    .iter()
-                    .flat_map(|e| e.values())
-                    .filter_map(EnvValue::sealed_id),
-            )
-            .collect()
+        settings_secret_ids(
+            self.totp.as_ref(),
+            self.proxy.as_ref(),
+            self.env.iter().flat_map(|e| e.values()),
+        )
     }
 
     /// Rewrites every secret id `secret_ids` lists.
     pub fn remap_secrets(&mut self, f: impl Fn(&mut EntityId)) {
-        self.totp.iter_mut().for_each(|t| f(&mut t.secret));
-        self.proxy
-            .iter_mut()
-            .for_each(|p| p.password.iter_mut().for_each(&f));
-        remap_env(self.env.iter_mut().flat_map(|e| e.values_mut()), &f);
+        remap_settings(
+            self.totp.as_mut(),
+            self.proxy.as_mut(),
+            self.env.iter_mut().flat_map(|e| e.values_mut()),
+            &f,
+        );
     }
 }
 
@@ -742,6 +759,48 @@ mod tests {
                 ..Default::default()
             }),
         }
+    }
+
+    /// A host and a folder with the same settings name the same secrets, and remap them alike.
+    #[test]
+    fn host_and_folder_settings_share_their_secret_ids() {
+        let (totp, proxy, var) = (EntityId::new(), EntityId::new(), EntityId::new());
+        let env = BTreeMap::from([
+            ("A".into(), EnvValue::Plain("x".into())),
+            ("B".into(), EnvValue::Sealed { sealed: var }),
+        ]);
+        let t = TotpConfig {
+            secret: totp,
+            params: TotpParams::new(Algorithm::Sha256, 8, 60).unwrap(),
+            autofill: false,
+            auto_send: false,
+        };
+        let p = Proxy {
+            kind: ProxyKind::Socks5,
+            host: "p".into(),
+            port: 1080,
+            username: None,
+            password: Some(proxy),
+        };
+        let mut h = Host {
+            totp: Some(t.clone()),
+            proxy: Some(p.clone()),
+            env: env.clone(),
+            ..Host::new("h", "h")
+        };
+        let mut f = FolderSettings {
+            totp: Some(t),
+            proxy: Some(p),
+            env: Some(env),
+            ..Default::default()
+        };
+        assert_eq!(h.secret_ids(), vec![totp, proxy, var]);
+        assert_eq!(f.secret_ids(), h.secret_ids());
+        let to = EntityId::new();
+        h.remap_secrets(|id| *id = to);
+        f.remap_secrets(|id| *id = to);
+        assert_eq!(h.secret_ids(), vec![to; 3]);
+        assert_eq!(f.secret_ids(), h.secret_ids());
     }
 
     #[test]
