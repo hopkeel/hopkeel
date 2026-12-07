@@ -114,9 +114,8 @@ it("members_page_admin_sees_actions_member_sees_a_read_only_list", async () => {
       "Everyone in this vault can see and change every host, key and password. Admins also add and remove people.",
     ),
   ).toBeInTheDocument();
-  expect(
-    screen.getByText("Need read-only people or access per folder? That comes with the Hopkeel service."),
-  ).toBeInTheDocument();
+  // No line advertising a service that doesn't exist yet.
+  expect(screen.queryByText(/Hopkeel service/)).toBeNull();
   expect(screen.getByRole("button", { name: "Invite person" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Add from key file…" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "More actions for Marco" })).toBeInTheDocument();

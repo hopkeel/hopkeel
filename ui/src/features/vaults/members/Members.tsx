@@ -203,9 +203,6 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         </section>
       )}
       <WhoCanSee />
-      <p className="m-svc dim small">
-        Need read-only people or access per folder? That comes with the Hopkeel service.
-      </p>
       {removing && (
         <RemovePerson vault={vault} person={removing} onClose={() => setRemoving(null)} onRemoved={bumpMembers} />
       )}
