@@ -24,6 +24,9 @@ export const commands = {
 	resetComputer: (webview: string, options?: InvokeOptions) => __TAURI_INVOKE<ResetDto>("reset_computer", { webview }, options),
 	lastReset: (options?: InvokeOptions) => __TAURI_INVOKE<ResetDto | null>("last_reset", undefined, options),
 	undoReset: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("undo_reset", undefined, options),
+	listBackups: (options?: InvokeOptions) => __TAURI_INVOKE<BackupDto[]>("list_backups", undefined, options),
+	backUpNow: (options?: InvokeOptions) => __TAURI_INVOKE<BackupDto>("back_up_now", undefined, options),
+	restoreBackup: (at: number, options?: InvokeOptions) => __TAURI_INVOKE<BackupDto>("restore_backup", { at }, options),
 	/**  The one-time code after the passphrase (two-step unlock). Only in `NeedsCode`. */
 	submitUnlockCode: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CodeOutcome>("submit_unlock_code", { code }, options),
 	twoStepStatus: (options?: InvokeOptions) => __TAURI_INVOKE<TwoStepStatus>("two_step_status", undefined, options),
@@ -534,6 +537,12 @@ export type AuthType = "password" | "key" | "agent" | "keyboard_interactive" |
 export type AutoFrom = "same" | "you" | 
 /**  The other side (`ConflictDto.theirs_by`, else the server). */
 "theirs" | "both";
+
+/**  One backup. */
+export type BackupDto = {
+	/**  When it was made, unix seconds; also what names it. TS `number`. */
+	at: number,
+};
 
 export type BundleDeviceDto = {
 	name: string,

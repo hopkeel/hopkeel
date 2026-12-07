@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod change;
 pub mod crypto;
 pub mod deeplink;

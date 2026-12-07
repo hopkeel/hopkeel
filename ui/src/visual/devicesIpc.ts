@@ -22,7 +22,7 @@ export const PRE_UNLOCK = [
   "devices-undo",
 ].includes(SCENE)
   ? "Setup"
-  : SCENE.startsWith("recover-")
+  : SCENE.startsWith("recover-") || SCENE === "devices-backup-pick" || SCENE === "devices-restored"
     ? "Locked"
     : null;
 
@@ -73,7 +73,16 @@ const REVOKE_ROTATE = [
 ].map(([label, kind], i) => ({ secret: `r${i}`, label, kind }));
 const RECOVERED_MSG = "This device was recovered. Ask an admin to re-add it — send them your key file.";
 
+/** Plan 0.2 T3: seven daily backups, today's first, each in the morning. */
+const midnight = new Date().setHours(0, 0, 0, 0);
+const BACKUPS = [554, 532, 543, 631, 527, 560, 665].map((min, d) => ({
+  at: Math.floor((midnight - d * 86_400_000 + min * 60_000) / 1000),
+}));
+// The note a restore leaves before its reload (board SafetyRestored).
+if (SCENE === "devices-restored") sessionStorage.setItem("hopkeel-restored", String(BACKUPS[2]?.at ?? 0));
+
 const RESULTS: Record<string, unknown> = {
+  list_backups: BACKUPS,
   // Plan 0.2 T2: Reset this computer's loss list, and the first screen's Undo after one.
   last_reset: SCENE === "devices-undo" ? { at: at("2026-12-07"), until: at("2026-12-14") } : null,
   list_devices: [

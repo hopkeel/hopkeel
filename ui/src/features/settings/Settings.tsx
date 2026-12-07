@@ -8,6 +8,7 @@ import { getTheme, onTheme, setTheme, type ThemeChoice } from "../../theme/theme
 import "./settings.css";
 import { Extensions } from "./Extensions";
 import { Security } from "./Security";
+import { Backups } from "./Backups";
 import { Vaults } from "./Vaults";
 import { Devices } from "./Devices";
 import { ResetSection } from "./ResetComputer";
@@ -18,7 +19,16 @@ import { TermThemePicker } from "./TermThemePicker";
 import { TabsSetting } from "./TabsSetting";
 import { Segmented } from "../../app/Segmented";
 
-const SECTIONS = ["General", "Security", "Devices", "Extensions", "Vaults", "Remote desktop", "About"] as const;
+const SECTIONS = [
+  "General",
+  "Security",
+  "Backups",
+  "Devices",
+  "Extensions",
+  "Vaults",
+  "Remote desktop",
+  "About",
+] as const;
 type Section = (typeof SECTIONS)[number];
 const THEMES: readonly [ThemeChoice, string][] = [
   ["system", "System"],
@@ -61,6 +71,8 @@ export function Settings() {
         <General />
       ) : section === "Security" ? (
         <Security />
+      ) : section === "Backups" ? (
+        <Backups />
       ) : section === "Extensions" ? (
         <Extensions />
       ) : section === "Vaults" ? (

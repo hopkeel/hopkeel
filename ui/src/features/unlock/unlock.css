@@ -158,3 +158,47 @@
 .undo-reset > span > span {
   color: var(--text-dim);
 }
+/* Plan 0.2 T3: the lock screen's way back to a backup, and the note after a restore. */
+.restore-ask {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+.restore-ask .link-btn {
+  padding: 0;
+}
+.restore-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.restore-pick label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.restore-pick input {
+  accent-color: var(--accent);
+}
+.restore-pick label:hover {
+  background: var(--hover);
+}
+.restore-pick label:has(input:checked) {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.restored {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  line-height: 1.5;
+}

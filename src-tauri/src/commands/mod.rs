@@ -1,6 +1,7 @@
 //! Tauri commands, split by area. Each `#[tauri::command]` is a thin wrapper over an
 //! `AppState` method so tests can call the logic without an `AppHandle`.
 pub mod activity;
+pub mod backup;
 pub mod changes;
 pub mod conflicts;
 pub mod devices;

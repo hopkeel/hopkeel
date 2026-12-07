@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { commands, type AppStatus } from "../../bindings";
+import { clearRestored } from "../settings/backupWhen";
 import { GateMark } from "./GateMark";
+import { RestoreBackup, RestoredNote } from "./RestoreBackup";
 import "./unlock.css";
 
 const MESSAGES: Record<string, string> = {
@@ -32,6 +34,7 @@ export function UnlockScreen({
     try {
       const status = await commands.unlock(pass);
       setPass("");
+      clearRestored();
       onUnlocked(status);
     } catch (x) {
       setErr(isAppError(x) ? (MESSAGES[x.kind] ?? x.message) : "Could not unlock.");
@@ -43,6 +46,7 @@ export function UnlockScreen({
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="unlock-h">
         <GateMark busy={busy} />
+        <RestoredNote />
         <h1 id="unlock-h">Unlock Hopkeel</h1>
         <label>
           Passphrase
@@ -67,6 +71,7 @@ export function UnlockScreen({
             Use recovery key
           </button>
         )}
+        <RestoreBackup />
       </form>
     </main>
   );

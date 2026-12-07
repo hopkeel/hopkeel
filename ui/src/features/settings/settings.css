@@ -920,3 +920,27 @@
   margin-top: 3px;
   color: var(--danger);
 }
+/* Settings › Backups (plan 0.2 T3) */
+.backup-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.backup-intro p {
+  margin: 0;
+  line-height: 1.5;
+}
+.backup-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.backup-list .set-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.backup-time {
+  font-variant-numeric: tabular-nums;
+}
+.backup-intro .link-btn {
+  padding: 0;
+}

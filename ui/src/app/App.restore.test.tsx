@@ -15,6 +15,7 @@ vi.mock("../bindings", () => ({
   commands: {
     localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
     appStatus: async () => "Locked",
+    listBackups: async () => [],
     unlock: async () => unlockAs.status,
     submitUnlockCode: async () => ({ type: "Unlocked" }),
     lock: async () => {},

@@ -9,6 +9,7 @@ vi.mock("../../bindings", () => ({
     localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
     lock: () => lock(),
     appStatus: () => appStatus(),
+    listBackups: async () => [],
     unlock: vi.fn(),
   },
 }));

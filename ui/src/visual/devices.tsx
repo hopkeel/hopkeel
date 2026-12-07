@@ -64,6 +64,28 @@ function devicesScene(scene: string): Scene {
         click(".set-danger button", "Reset this computer", done("[role=dialog] :is(.reset-loss, .reset-none)", ready));
       },
     };
+  // Plan 0.2 T3 (boards SafetyBackups, SafetyRestoreConfirm, SafetyRestoreLocked, SafetyRestored).
+  if (scene === "devices-backups" || scene === "devices-backup-restore")
+    return {
+      focus: null,
+      after: (ready) => {
+        useUi.getState().openTool("tool:settings");
+        click(".set-nav-item", "Backups", () =>
+          when(".backup-list li", () => {
+            if (scene === "devices-backups") return void settled(ready);
+            const third = document.querySelectorAll<HTMLElement>(".backup-list button")[2];
+            third?.click();
+            done("[role=dialog] .typed", ready)();
+          }),
+        );
+      },
+    };
+  if (scene === "devices-backup-pick")
+    return {
+      focus: null,
+      after: (ready) => click(".restore-ask button", "Restore a backup", done(".restore-pick", ready)),
+    };
+  if (scene === "devices-restored") return { focus: null, after: (ready) => when(".restored", () => settled(ready)) };
   if (scene === "devices-menu") return devices((ready) => menuFor("work-laptop", () => settled(ready)));
   if (scene === "devices-revoke" || scene === "devices-revoked")
     return devices((ready) =>

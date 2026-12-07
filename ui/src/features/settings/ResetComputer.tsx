@@ -67,7 +67,7 @@ const load = (vaults: readonly VaultSummaryDto[]) =>
   ).then(lossesOf);
 
 /** The losses, loaded; null while loading. `again` reloads after a Send now. */
-function useLosses(): { losses: Loss[] | null; again: () => void } {
+export function useLosses(): { losses: Loss[] | null; again: () => void } {
   const vaults = useHosts((s) => s.vaults);
   const [losses, setLosses] = useState<Loss[] | null>(null);
   useEffect(() => {
@@ -138,45 +138,7 @@ function ResetDialog({ onClose }: Readonly<{ onClose: () => void }>) {
           {losses && losses.length > 0 && (
             <>
               <p className="reset-lead">If you don't undo, this is lost:</p>
-              <ul className="reset-loss">
-                {losses.map((l) => (
-                  <li key={l.key}>
-                    <Icon name="alert" />
-                    <span>
-                      <b>{l.name}</b> {l.text}
-                    </span>
-                    {l.act === "backup" && (
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() => {
-                          onClose();
-                          requestEditor({ kind: "remote" });
-                        }}
-                      >
-                        Back up first…
-                      </button>
-                    )}
-                    {l.act === "send" && (
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() =>
-                          void commands.syncNow(l.vaultId).then(
-                            () => {
-                              setErr(null);
-                              again();
-                            },
-                            (e: unknown) => setErr(errText(e)),
-                          )
-                        }
-                      >
-                        Send now
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
+              <LossList losses={losses} onClose={onClose} again={again} onError={setErr} />
             </>
           )}
           {err && (
@@ -187,5 +149,55 @@ function ResetDialog({ onClose }: Readonly<{ onClose: () => void }>) {
         </>
       }
     />
+  );
+}
+
+/** The losses with their fixes: Back up first… opens Back up to a repository, Send now syncs the vault. */
+export function LossList({
+  losses,
+  onClose,
+  again,
+  onError,
+}: Readonly<{ losses: readonly Loss[]; onClose: () => void; again: () => void; onError: (e: string | null) => void }>) {
+  return (
+    <ul className="reset-loss">
+      {losses.map((l) => (
+        <li key={l.key}>
+          <Icon name="alert" />
+          <span>
+            <b>{l.name}</b> {l.text}
+          </span>
+          {l.act === "backup" && (
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                onClose();
+                requestEditor({ kind: "remote" });
+              }}
+            >
+              Back up first…
+            </button>
+          )}
+          {l.act === "send" && (
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() =>
+                void commands.syncNow(l.vaultId).then(
+                  () => {
+                    onError(null);
+                    again();
+                  },
+                  (e: unknown) => onError(errText(e)),
+                )
+              }
+            >
+              Send now
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }

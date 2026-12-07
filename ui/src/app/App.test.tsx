@@ -12,6 +12,7 @@ vi.mock("../bindings", () => ({
     setup: (p: string, d: string) => setup(p, d),
     pendingDeepLink: async () => null,
     lastReset: async () => null,
+    listBackups: async () => [],
   },
 }));
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));

@@ -12,9 +12,9 @@ mod transfers;
 mod storage_seam;
 
 use commands::{
-    activity, changes, conflicts, devices, edit, env_clip, ext, grab, guac, hosts, invites, keys,
-    links, local, members, nearby, outbox, prompt, refused, reset, rotation, run, run_on_connect,
-    session, sftp, signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
+    activity, backup, changes, conflicts, devices, edit, env_clip, ext, grab, guac, hosts, invites,
+    keys, links, local, members, nearby, outbox, prompt, refused, reset, rotation, run,
+    run_on_connect, session, sftp, signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -33,6 +33,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             reset::reset_computer,
             reset::last_reset,
             reset::undo_reset,
+            backup::list_backups,
+            backup::back_up_now,
+            backup::restore_backup,
             two_step::submit_unlock_code,
             two_step::two_step_status,
             two_step::begin_two_step_setup,
@@ -263,6 +266,8 @@ fn main() {
         app_state.paths.edit = c.join("hopkeel").join("edit");
         app_state.paths.guac_signin = c.join("hopkeel").join("guac-signin");
     }
+    // A restore cut short (SS-R3) is finished or undone before anything reads the data folder.
+    let _ = hopkeel_core::backup::recover(&app_state.paths.root);
     // Resets past their 7 days (SS-R2); one that can't be deleted waits for the next start.
     let _ = hopkeel_core::reset::sweep(&app_state.paths.root, commands::totp::unix_now());
     // Before anything can start an edit: copies a crashed run left behind.

@@ -13,6 +13,12 @@ All notable changes to Hopkeel are recorded here. The format follows
   personal vault with no repository, changes never sent, a team vault's last admin device. You type
   "reset" to confirm. Nothing is deleted at once: the old data stays for 7 days, and the first
   screen offers Undo reset until then.
+- **Daily backups.** The first time you unlock each day, Hopkeel copies everything it keeps on this
+  computer (vaults, keys and settings; keys stay locked by your passphrase), keeping the last 7.
+  Settings › Backups lists them, with Back up now. Restore asks you to type "restore", and works
+  from Settings or from the lock screen ("Restore a backup…"). What you had before is kept as the
+  newest backup, so a restore can be undone. The copies are on this computer's disk only; to keep
+  one elsewhere, back up to a repository.
 
 ### Changed
 

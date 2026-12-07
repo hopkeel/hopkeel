@@ -258,6 +258,8 @@ impl AppState {
 
     /// Opens the vault with `keys` and becomes `Unlocked`.
     pub(crate) fn open_unlocked(&self, keys: KeyStore) -> Result<()> {
+        // Before anything opens the data: the day's backup (SS-R3).
+        self.daily_backup();
         self.reopen(Arc::new(keys))
     }
 

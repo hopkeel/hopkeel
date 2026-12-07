@@ -72,14 +72,9 @@ impl AppState {
             let _ = std::fs::remove_file(&saved);
             return Err(e);
         }
-        // A sync round runs outside the lock with its vault open: let any running one end before the move.
-        let deadline = tokio::time::Instant::now() + SYNC_WAIT;
-        while !self.sync.idle() {
-            if tokio::time::Instant::now() >= deadline {
-                let _ = std::fs::remove_file(&saved);
-                return Err(AppError::new("Busy", SYNC_BUSY));
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if !self.sync_settled().await {
+            let _ = std::fs::remove_file(&saved);
+            return Err(AppError::new("Busy", SYNC_BUSY));
         }
         blocking(self, move |s| {
             let _writer = guard(&s.key_file_lock);
@@ -95,6 +90,19 @@ impl AppState {
             })
         })
         .await
+    }
+
+    /// Waits up to [`SYNC_WAIT`] for running sync rounds to end; false if one is still running. A round runs outside
+    /// the lock with its vault open, so a move or copy of the data folder waits for it.
+    pub(crate) async fn sync_settled(&self) -> bool {
+        let deadline = tokio::time::Instant::now() + SYNC_WAIT;
+        while !self.sync.idle() {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        true
     }
 
     /// The reset Undo would put back; offered only while Hopkeel is not set up again.
