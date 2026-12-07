@@ -11,7 +11,7 @@ export const commands = {
 	 *  key text exactly once.
 	 */
 	setup: (passphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecoveryText>("setup", { passphrase, deviceName }, options),
-	unlock: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("unlock", { passphrase }, options),
+	unlock: (passphrase: string, utcOffsetMin: number, options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("unlock", { passphrase, utcOffsetMin }, options),
 	/**  Resets a forgotten passphrase with the recovery key, then unlocks. Turns two-step unlock off. */
 	recover: (recoveryKey: string, newPassphrase: string, deviceName: string, noOtherDevice: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Recovered>("recover", { recoveryKey, newPassphrase, deviceName, noOtherDevice }, options),
 	/**  The recovery screen's "does any of these still work?" question: this person's other devices. */

@@ -958,7 +958,13 @@ pub async fn setup(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn unlock(state: State<'_, Arc<AppState>>, passphrase: String) -> Result<AppStatus> {
+pub async fn unlock(
+    state: State<'_, Arc<AppState>>,
+    passphrase: String,
+    utc_offset_min: i32,
+) -> Result<AppStatus> {
+    // For the day's backup (SS-R3): which day it is here.
+    crate::commands::backup::set_utc_offset(utc_offset_min)?;
     blocking(state.inner(), move |s| s.unlock(passphrase)).await
 }
 

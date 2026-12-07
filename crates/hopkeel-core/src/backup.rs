@@ -91,6 +91,7 @@ fn make_dir(root: &Path) -> Result<()> {
         return Ok(());
     }
     let mut b = std::fs::DirBuilder::new();
+    b.recursive(false);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(&d)?;

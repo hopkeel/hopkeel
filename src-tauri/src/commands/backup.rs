@@ -33,17 +33,26 @@ pub struct BackupDto {
     pub at: u64,
 }
 
-/// The first second of today on this computer's clock and time zone, unix seconds.
-fn day_start(now: u64) -> u64 {
-    use chrono::{Local, TimeZone};
-    let local = Local
-        .timestamp_opt(i64::try_from(now).unwrap_or(i64::MAX), 0)
-        .single();
-    local
-        .and_then(|t| t.date_naive().and_hms_opt(0, 0, 0))
-        .and_then(|m| m.and_local_timezone(Local).earliest())
-        .and_then(|m| u64::try_from(m.timestamp()).ok())
-        .unwrap_or(now - now % (24 * 60 * 60))
+/// The page's offset from UTC in minutes, east positive, as the last unlock gave it (the webview knows the time zone;
+/// a Rust time-zone crate would be a new dependency for one number). 0 until then.
+static UTC_OFFSET_MIN: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Kept for the day's backup; refuses an offset no time zone has.
+pub(crate) fn set_utc_offset(minutes: i32) -> Result<()> {
+    if !(-14 * 60..=14 * 60).contains(&minutes) {
+        return Err(AppError::invalid("not a time zone offset"));
+    }
+    UTC_OFFSET_MIN.store(minutes, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// The first second of the local day holding `now`, unix seconds. shortcut: the offset is the one at unlock, so a
+/// day that starts or ends a daylight-saving change is an hour off at most.
+fn day_start(now: u64, offset_min: i32) -> u64 {
+    const DAY: i64 = 24 * 60 * 60;
+    let off = i64::from(offset_min) * 60;
+    let local = i64::try_from(now).unwrap_or(i64::MAX) + off;
+    u64::try_from(local.div_euclid(DAY) * DAY - off).unwrap_or(0)
 }
 
 impl AppState {
@@ -55,7 +64,8 @@ impl AppState {
     )]
     pub(crate) fn daily_backup(&self) {
         let now = unix_now();
-        if let Err(e) = backup::daily(&self.paths.root, now, day_start(now)) {
+        let off = UTC_OFFSET_MIN.load(std::sync::atomic::Ordering::Relaxed);
+        if let Err(e) = backup::daily(&self.paths.root, now, day_start(now, off)) {
             eprintln!("hopkeel: daily backup failed: {}", e.kind());
         }
     }
@@ -158,6 +168,18 @@ mod tests {
         s.paths.ssh_dir = d.path().join("ssh");
         s.setup(OLD.into(), "test".into()).unwrap();
         (d, Arc::new(s))
+    }
+
+    #[test]
+    fn the_day_starts_at_local_midnight() {
+        // 2026-12-07 15:00 UTC.
+        let now = 1_796_655_600;
+        assert_eq!(day_start(now, 0), 1_796_601_600);
+        // Los Angeles (UTC-8): 07:00 the same day, which began at 08:00 UTC.
+        assert_eq!(day_start(now, -480), 1_796_630_400);
+        // Auckland (UTC+13): 04:00 on the 8th, which began at 11:00 UTC on the 7th.
+        assert_eq!(day_start(now, 780), 1_796_641_200);
+        assert!(set_utc_offset(15 * 60).is_err());
     }
 
     #[tokio::test]

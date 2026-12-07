@@ -32,7 +32,7 @@ export function UnlockScreen({
     e.preventDefault();
     setBusy(true);
     try {
-      const status = await commands.unlock(pass);
+      const status = await commands.unlock(pass, -new Date().getTimezoneOffset());
       setPass("");
       clearRestored();
       onUnlocked(status);

@@ -2540,7 +2540,6 @@ dependencies = [
  "age",
  "arboard",
  "async-trait",
- "chrono",
  "dirs 6.0.0",
  "gtk",
  "hopkeel-core",

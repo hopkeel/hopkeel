@@ -39,8 +39,6 @@ async-trait = "0.1"
 ssh-key = { version = "0.6", default-features = false, features = ["std"] }
 secrecy = "0.10"
 zeroize = "1"
-# Today's start on this computer's clock (daily backups, SS-R3): already in the lock through russh-sftp, with "clock".
-chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 dirs = "6"
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 # The device-local vault registry (`vaults.toml`, M3-R13); the version hopkeel-core already pins.
