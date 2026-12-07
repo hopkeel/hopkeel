@@ -152,6 +152,7 @@ const COMMANDS: &[&str] = &[
     "list_activity",
     "commit_signing",
     "set_member_role",
+    "rename_member",
     "add_person",
     "remove_person",
     "export_my_keys",

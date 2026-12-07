@@ -518,6 +518,15 @@ impl AppState {
         })
     }
 
+    /// Rename a member (admins only; the name non-empty and new to the vault, checked in the core).
+    pub fn rename_member(&self, vault_id: &str, person: &str, name: &str) -> Result<()> {
+        let (id, person) = (parse_id(vault_id)?, parse_id(person)?);
+        self.with(|u| {
+            team_vault(u, id)?.rename_member(person, name)?;
+            Ok(())
+        })
+    }
+
     pub fn add_person(
         &self,
         emitter: Arc<dyn Emitter>,
@@ -719,6 +728,21 @@ pub async fn set_member_role(
 ) -> Result<()> {
     blocking(state.inner(), move |s| {
         s.set_member_role(&vault_id, &person, role)
+    })
+    .await
+}
+
+/// Rename… on Members (owner T9e).
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_member(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    person: String,
+    name: String,
+) -> Result<()> {
+    blocking(state.inner(), move |s| {
+        s.rename_member(&vault_id, &person, &name)
     })
     .await
 }

@@ -340,6 +340,9 @@ fn name(path: &str, names: &Names) -> Option<String> {
 
 /// The group's sentence after the name: "changed 3 hosts in prod/", "added host staging/worker".
 fn what(files: &[&FileDiff], names: &Names) -> String {
+    if let Some(r) = renamed_member(files) {
+        return r;
+    }
     let verb = if files.iter().all(|f| f.change == FileChange::Added) {
         "added"
     } else if files.iter().all(|f| f.change == FileChange::Removed) {
@@ -385,6 +388,28 @@ fn what(files: &[&FileDiff], names: &Names) -> String {
                 _ => format!("{verb} {}", parts.join("")),
             }
         }
+    }
+}
+
+/// "renamed marco to Marco Rossi" (owner T9e): a change to one member file whose only changed field is the name.
+fn renamed_member(files: &[&FileDiff]) -> Option<String> {
+    let [f] = files else { return None };
+    if f.change != FileChange::Changed || !f.path.starts_with(".hopkeel/members/") {
+        return None;
+    }
+    match f
+        .rows
+        .iter()
+        .filter(|r| r.changed)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [r] if r.field == "name" => Some(format!(
+            "renamed {} to {}",
+            clean(&r.before),
+            clean(&r.after)
+        )),
+        _ => None,
     }
 }
 
@@ -713,6 +738,35 @@ mod tests {
 
     fn k(s: &str) -> Vec<String> {
         s.split('.').map(str::to_owned).collect()
+    }
+
+    /// A member file whose only change is the name reads as a rename; with any other change it doesn't.
+    #[test]
+    fn a_name_change_to_one_member_reads_as_a_rename() {
+        let row = |field: &str, before: &str, after: &str| review::FieldRow {
+            field: field.into(),
+            before: before.into(),
+            after: after.into(),
+            changed: before != after,
+            security: false,
+            sealed: false,
+        };
+        let mut f = FileDiff {
+            path: ".hopkeel/members/marco.toml".into(),
+            change: FileChange::Changed,
+            rows: vec![
+                row("name", "marco", "Marco Rossi"),
+                row("role", "member", "member"),
+            ],
+            file_diff: String::new(),
+        };
+        let names = Names {
+            src: None,
+            map: RefCell::new(Some(BTreeMap::new())),
+        };
+        assert_eq!(what(&[&f], &names), "renamed marco to Marco Rossi");
+        f.rows.push(row("role", "member", "admin"));
+        assert_ne!(what(&[&f], &names), "renamed marco to Marco Rossi");
     }
 
     #[test]

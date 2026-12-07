@@ -275,6 +275,8 @@ export const commands = {
 	commitSigning: (options?: InvokeOptions) => __TAURI_INVOKE<CommitSigningDto>("commit_signing", undefined, options),
 	/**  Make admin / Make member (admins only, checked in the core). */
 	setMemberRole: (vaultId: string, person: string, role: MemberRole, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_member_role", { vaultId, person, role }, options),
+	/**  Rename… on Members (owner T9e). */
+	renameMember: (vaultId: string, person: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_member", { vaultId, person, name }, options),
 	/**  Adds the person a `.hopkeel-keys` file at `path` describes (read and checked again here). */
 	addPerson: (vaultId: string, path: string, role: MemberRole, options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("add_person", { vaultId, path, role }, options),
 	/**  Removes a person; returns what they could read before, to rotate. */

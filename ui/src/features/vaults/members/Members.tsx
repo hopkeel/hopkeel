@@ -14,6 +14,7 @@ import { WhoCanSee } from "../WhoCanSee";
 import { CredentialsToRotate } from "./CredentialsToRotate";
 import { ReencryptCard } from "./ReencryptCard";
 import { RemovePerson } from "./RemovePerson";
+import { RenameMember } from "./RenameMember";
 import "./members.css";
 import { MENU_ICON } from "../../../app/menuIcons";
 
@@ -32,6 +33,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const [data, setData] = useState<{ m: MembersDto; invites: InviteDto[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [removing, setRemoving] = useState<MemberRowDto | null>(null);
+  const [renaming, setRenaming] = useState<MemberRowDto | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const menu = useItemMenu();
   // Reload after a round (someone else's change) and after this device's own changes.
@@ -61,6 +63,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       (e: unknown) => setErr(errText(e)),
     );
   const items = (p: MemberRowDto): MenuItem[] => [
+    { id: "rename", label: "Rename…", icon: MENU_ICON.none, onClick: () => setRenaming(p), ...off },
     p.role === "admin"
       ? { id: "role", label: "Make member", icon: MENU_ICON.none, onClick: () => setRole(p, "member"), ...off }
       : { id: "role", label: "Make admin", icon: MENU_ICON.none, onClick: () => setRole(p, "admin"), ...off },
@@ -185,6 +188,16 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       <WhoCanSee />
       {removing && (
         <RemovePerson vault={vault} person={removing} onClose={() => setRemoving(null)} onRemoved={bumpMembers} />
+      )}
+      {renaming && data && (
+        <RenameMember
+          vaultId={vault.id}
+          vaultName={vault.name}
+          person={renaming}
+          members={data.m.members}
+          onClose={() => setRenaming(null)}
+          onDone={bumpMembers}
+        />
       )}
       {revoking && (
         <Confirm

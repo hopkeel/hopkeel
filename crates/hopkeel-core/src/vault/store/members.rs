@@ -319,6 +319,42 @@ impl Vault {
         self.batch(|_| format!("member: role of {name}"), |v| v.put_members(&m))
     }
 
+    /// Rename `person` (admins only, owner T9e): the name every member sees, in the list and the history. Refused
+    /// when `name` is empty after trimming, or another member already has it (case aside). The file keeps its name,
+    /// and nobody's access changes, so nothing is re-encrypted.
+    pub fn rename_member(&mut self, person: EntityId, name: &str) -> Result<Vec<PathBuf>> {
+        self.check_admin()?;
+        self.guard.writable()?;
+        let name = crate::change::summary::clean(name).trim().to_owned();
+        if name.is_empty() {
+            return Err(CoreError::InvalidInput("enter a name".into()));
+        }
+        let mut m = self
+            .policy
+            .member(person)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("member {person}")))?;
+        if let Some(o) = self
+            .policy
+            .members
+            .iter()
+            .find(|o| o.id != person && o.name.trim().eq_ignore_ascii_case(&name))
+        {
+            return Err(CoreError::Conflict(format!(
+                "{} is already in this vault: pick another name",
+                o.name
+            )));
+        }
+        if m.name == name {
+            return Ok(vec![]);
+        }
+        let old = std::mem::replace(&mut m.name, name.clone());
+        self.batch(
+            |_| format!("member: rename {old} to {name}"),
+            |v| v.put_members(&m),
+        )
+    }
+
     /// Add the person `bundle` describes (already checked by `KeyBundle::parse`), with `role`, as
     /// one change that re-seals every secret to them too. Refused for a person already listed or
     /// a device key another member has.
