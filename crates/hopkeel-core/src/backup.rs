@@ -97,7 +97,17 @@ fn make_dir(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A backup of `root` now (a later second if one already has that name, so the newest stays newest).
+/// The first free backup name from `now` on. Never after the newest: a backup dated ahead by a wrong clock must not
+/// pull every later one ahead with it.
+fn free_at(root: &Path, now: u64) -> u64 {
+    let mut at = now;
+    while dir(root).join(at.to_string()).exists() {
+        at += 1;
+    }
+    at
+}
+
+/// A backup of `root` now (a later second if that name is taken).
 pub fn take(root: &Path, now: u64) -> Result<Backup> {
     if !root.is_dir() {
         return Err(CoreError::NotFound(format!(
@@ -106,7 +116,7 @@ pub fn take(root: &Path, now: u64) -> Result<Backup> {
         )));
     }
     make_dir(root)?;
-    let at = list(root)?.first().map_or(now, |b| now.max(b.at + 1));
+    let at = free_at(root, now);
     let partial = dir(root).join(format!("{PARTIAL}{at}"));
     let _ = std::fs::remove_dir_all(&partial);
     if let Err(e) = copy_tree(root, &partial, Some(DIR)) {
@@ -155,11 +165,16 @@ pub fn daily(root: &Path, now: u64, day_start: u64) -> Result<Option<Backup>> {
     Ok(Some(b))
 }
 
-/// Puts the backup made at `at` back as `root` (see the module notes). What `root` held becomes the newest backup,
-/// which is returned. Every backup stays.
+/// Puts the backup made at `at` back as `root` (see the module notes): [`stage`], then [`swap`]. What `root` held
+/// becomes a backup, which is returned. Every backup stays.
 pub fn restore(root: &Path, at: u64, now: u64) -> Result<Backup> {
-    let all = list(root)?;
-    let Some(chosen) = all.iter().find(|b| b.at == at) else {
+    stage(root, at)?;
+    swap(root, now)
+}
+
+/// Step 1: copies the backup made at `at` to `<root>.restoring`. A failure (a full disk) leaves nothing behind.
+pub fn stage(root: &Path, at: u64) -> Result<()> {
+    let Some(chosen) = list(root)?.into_iter().find(|b| b.at == at) else {
         return Err(CoreError::NotFound(format!("no backup from {at}")));
     };
     let staged = beside(root, ".restoring")?;
@@ -176,15 +191,21 @@ pub fn restore(root: &Path, at: u64, now: u64) -> Result<Backup> {
         return Err(e);
     }
     std::fs::rename(&partial, &staged)?;
-    let before_at = all.first().map_or(now, |b| now.max(b.at + 1));
-    let swap = || -> Result<()> {
+    Ok(())
+}
+
+/// Steps 2 to 4, renames only. One refused (on Windows, a file held open) puts back what moved, as a start would,
+/// and drops what was staged.
+pub fn swap(root: &Path, now: u64) -> Result<Backup> {
+    let staged = beside(root, ".restoring")?;
+    let before_at = free_at(root, now);
+    let moved = || -> Result<()> {
         std::fs::rename(dir(root), staged.join(DIR))?;
         std::fs::rename(root, staged.join(DIR).join(before_at.to_string()))?;
         std::fs::rename(&staged, root)?;
         Ok(())
     };
-    if let Err(e) = swap() {
-        // A rename refused (on Windows, a file held open): undo what moved, as a start would.
+    if let Err(e) = moved() {
         let _ = recover(root);
         return Err(e);
     }
@@ -266,6 +287,26 @@ mod tests {
         }
         let left: Vec<u64> = list(&r).unwrap().iter().map(|b| b.at).collect();
         assert_eq!(left, (3..=9).rev().map(|d| T + d * DAY).collect::<Vec<_>>());
+    }
+
+    /// One unlock with the clock 30 days ahead makes one backup dated then; the days after, with the clock right,
+    /// still back up once a day and lose nothing but what the count of 7 drops.
+    #[test]
+    fn a_clock_thirty_days_ahead_once_takes_one_backup_and_wipes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = root(&tmp, "k");
+        for d in 0..3 {
+            daily(&r, T + d * DAY, T + d * DAY - 3600).unwrap();
+        }
+        let ahead = T + 33 * DAY;
+        assert!(daily(&r, ahead, ahead - 3600).unwrap().is_some());
+        for unlock in 0..20 {
+            let now = T + 3 * DAY + unlock * 60;
+            let made = daily(&r, now, T + 3 * DAY - 3600).unwrap();
+            assert_eq!(made.is_some(), unlock == 0, "one a day, not one an unlock");
+        }
+        let at: Vec<u64> = list(&r).unwrap().iter().map(|b| b.at).collect();
+        assert_eq!(at, vec![ahead, T + 3 * DAY, T + 2 * DAY, T + DAY, T]);
     }
 
     #[test]

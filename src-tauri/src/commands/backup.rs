@@ -15,6 +15,10 @@ use crate::state::{blocking, guard, AppState};
 /// Said when a backup can't be written.
 const BACKUP_FAILED: &str =
     "Hopkeel couldn't make a backup: it couldn't write to its data folder. Check there is free space, then try again.";
+/// Said when the backup can't be copied out for a restore (a full disk, say).
+const STAGE_FAILED: &str =
+    "Hopkeel couldn't restore: it couldn't write beside its data folder. Nothing was changed. \
+Check there is free space, then try again.";
 /// Said when a restore can't swap the folders; everything is put back as it was.
 const RESTORE_FAILED: &str = "Hopkeel couldn't restore: its data folder is in use. Nothing was changed. \
 Close anything that has a file from it open (another Hopkeel window, a backup or sync tool), then try again.";
@@ -71,7 +75,8 @@ impl AppState {
         if !self.sync_settled().await {
             return Err(AppError::new("Busy", SYNC_BUSY));
         }
-        // shortcut: a host saved during the copy may land in it half-written; the next backup has it whole.
+        // shortcut: a host saved, or a sync round started, during the copy may land in it half-written (git writes new
+        // files, then moves a ref); the daily copy at unlock, taken before anything opens, is the whole one.
         blocking(self, |s| {
             let _writer = guard(&s.key_file_lock);
             let b = backup::take(&s.paths.root, unix_now())
@@ -97,11 +102,16 @@ impl AppState {
             let _writer = guard(&s.key_file_lock);
             // A code wait holds the keys from before: the restored ones ask for their own passphrase.
             *guard(&s.needs_code) = None;
-            match backup::restore(&s.paths.root, at, unix_now()) {
-                Ok(b) => Ok(BackupDto { at: b.at }),
-                Err(CoreError::NotFound(m)) => Err(AppError::new("NotFound", m)),
-                Err(_) => Err(AppError::new("Busy", RESTORE_FAILED)),
+            match backup::stage(&s.paths.root, at) {
+                Ok(()) => {}
+                Err(CoreError::NotFound(m)) => return Err(AppError::new("NotFound", m)),
+                Err(CoreError::Conflict(m)) => return Err(AppError::new("Conflict", m)),
+                Err(_) => return Err(AppError::new("Io", STAGE_FAILED)),
             }
+            // On Windows a file another program holds open blocks the move; everything is put back.
+            let b = backup::swap(&s.paths.root, unix_now())
+                .map_err(|_| AppError::new("Busy", RESTORE_FAILED))?;
+            Ok(BackupDto { at: b.at })
         })
         .await
     }
@@ -194,6 +204,61 @@ mod tests {
         s.lock().await.unwrap();
         s.restore_backup(before.at).await.unwrap();
         s.unlock(NEW.into()).unwrap();
+    }
+
+    /// Everything is as it was: the data, every backup, and the old passphrase opens it.
+    fn unchanged(s: &AppState, backups: &[BackupDto]) {
+        assert_eq!(s.app_status(), AppStatus::Locked);
+        assert_eq!(s.list_backups().unwrap(), backups);
+        let parent = s.paths.root.parent().unwrap();
+        let left: Vec<_> = std::fs::read_dir(parent)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains("restoring"))
+            .collect();
+        assert_eq!(left, Vec::<String>::new(), "nothing staged is left");
+        s.unlock(OLD.into()).unwrap();
+    }
+
+    /// No room beside the data folder (here: no write permission) refuses before anything moves.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restore_that_cant_copy_says_so_and_changes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, s) = unlocked();
+        let b = s.back_up_now().await.unwrap();
+        let parent = d.path().to_owned();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Root ignores permissions: nothing to test there.
+        if std::fs::create_dir(parent.join("probe")).is_ok() {
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let e = s.restore_backup(b.at).await.unwrap_err();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((e.kind.as_str(), e.message.as_str()), ("Io", STAGE_FAILED));
+        unchanged(&s, &[b]);
+    }
+
+    /// A file held open in the data folder blocks its move on Windows: everything is put back.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_held_open_on_windows_fails_the_restore_cleanly() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_d, s) = unlocked();
+        let b = s.back_up_now().await.unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(s.paths.keys.join("device.age"))
+            .unwrap();
+        let e = s.restore_backup(b.at).await.unwrap_err();
+        assert_eq!(
+            (e.kind.as_str(), e.message.as_str()),
+            ("Busy", RESTORE_FAILED)
+        );
+        drop(held);
+        unchanged(&s, &[b]);
     }
 
     #[tokio::test]
