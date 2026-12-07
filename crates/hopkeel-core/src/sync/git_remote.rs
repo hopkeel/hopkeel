@@ -208,7 +208,15 @@ const SECRET_KEYS: [&str; 8] = [
     "credential",
 ];
 /// Prefixes of well-known access tokens.
-const TOKEN_PREFIXES: [&str; 6] = ["glpat-", "ghp_", "gho_", "ghs_", "github_pat_", "xox"];
+const TOKEN_PREFIXES: [&str; 7] = [
+    "glpat-",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "github_pat_",
+    "xoxb-",
+    "xoxp-",
+];
 
 /// `s` with anything that looks like a secret hidden, word by word: a URL's `user:password@` (with or without a
 /// scheme), the value of a `key=value` whose key names a secret (`private_token=`, `password=`), the word after
@@ -223,15 +231,38 @@ fn redact(s: &str) -> String {
         let hide = match prev.as_deref() {
             Some("bearer" | "basic") => true,
             Some("token") => tokenish,
-            _ => TOKEN_PREFIXES.iter().any(|p| w.starts_with(p)),
+            _ => false,
         };
         out.push(if hide {
             HIDDEN.to_owned()
         } else {
-            no_secret_pairs(&no_userinfo(w))
+            no_tokens(&no_secret_pairs(&no_userinfo(w)))
         });
     }
     out.join(" ")
+}
+
+/// `w` with each well-known token in it hidden, wherever it sits (in quotes, after `=` or `:`).
+fn no_tokens(w: &str) -> String {
+    let mut out = String::with_capacity(w.len());
+    let mut part = String::new();
+    let flush = |part: &mut String, out: &mut String| {
+        let token = TOKEN_PREFIXES
+            .iter()
+            .any(|p| part.starts_with(p) && part.len() > p.len());
+        out.push_str(if token { HIDDEN } else { part });
+        part.clear();
+    };
+    for c in w.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            part.push(c);
+        } else {
+            flush(&mut part, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut part, &mut out);
+    out
 }
 
 /// `w` with a `user:password@` taken out: after a `://`, from the authority (up to `/`, `?` or `#`); with no
@@ -754,6 +785,9 @@ mod tests {
                 "https://host?email=a@b.example",
             ),
             ("used ghp_0123456789abcdef", "used [hidden]"),
+            ("token:\"glpat-abcdef123\",", "token:\"[hidden]\","),
+            ("(ghp_0123456789abcdef)", "([hidden])"),
+            ("the xoxo sign", "the xoxo sign"),
             ("password=hunter2;user=bob", "password=[hidden];user=bob"),
         ] {
             assert_eq!(redact(raw), want, "{raw}");
