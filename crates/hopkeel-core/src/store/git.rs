@@ -321,9 +321,7 @@ impl GitStore {
                 }
             }
         }
-        let sig = r
-            .signature()
-            .or_else(|_| Signature::now("Hopkeel", "hopkeel@localhost"))?;
+        let sig = hopkeel_signature()?;
         let tree = r.find_tree(tree_id)?;
         let parents: Vec<_> = if orphan {
             vec![]
@@ -626,6 +624,20 @@ impl VaultStore for GitStore {
     }
 }
 
+/// The author and committer of every commit Hopkeel writes: never the person's git identity or
+/// time zone, which the server would learn (owner, 2026-12-07). Who made a change is in its
+/// signed manifest.
+pub(crate) fn hopkeel_signature() -> Result<Signature<'static>> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    Ok(Signature::new(
+        "Hopkeel",
+        "hopkeel@localhost",
+        &git2::Time::new(now, 0),
+    )?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,6 +738,27 @@ mod tests {
             s.commit_merge(&m, &bad, "x", None),
             Err(CoreError::InvalidInput(_))
         ));
+    }
+
+    /// Changes never carry the person's git identity: the repository's config (and so the user's
+    /// ~/.gitconfig) is ignored, and the time is in UTC, so the server learns no name, email or
+    /// time zone (owner, 2026-12-07).
+    #[test]
+    fn commits_carry_no_git_identity_or_time_zone() {
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let mut cfg = s.repo.config().unwrap();
+        cfg.set_str("user.name", "Real Name").unwrap();
+        cfg.set_str("user.email", "real@example.com").unwrap();
+        let c = s.commit(&[put(&d, "a", "1")], "c", None).unwrap();
+        let commit = s.repo.find_commit(oid(&c).unwrap()).unwrap();
+        for sig in [commit.author(), commit.committer()] {
+            assert_eq!(
+                (sig.name().ok(), sig.email().ok()),
+                (Some("Hopkeel"), Some("hopkeel@localhost"))
+            );
+            assert_eq!(sig.when().offset_minutes(), 0);
+        }
     }
 
     #[test]

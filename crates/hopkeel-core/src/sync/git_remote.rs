@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use git2::{
     AutotagOption, Direction, ErrorCode, FetchOptions, ObjectType, Oid, PushOptions, Reference,
-    Remote, RemoteCallbacks, Repository, Signature,
+    Remote, RemoteCallbacks, Repository,
 };
 
 use super::transport::{register_transports, with_ctx, RemoteUrl, TransportCtx};
@@ -441,7 +441,7 @@ impl GitRemote {
         let mut tb = repo.treebuilder(None)?;
         tb.insert(DATA, blob, 0o100_644)?;
         let tree = repo.find_tree(tb.write()?)?;
-        let sig = Signature::now("Hopkeel", "hopkeel@localhost")?;
+        let sig = crate::store::hopkeel_signature()?;
         // Unsigned for now (ruling S5 allows it until a signer is wired in).
         let id = repo.commit(None, &sig, &sig, "hopkeel ref", &tree, &[])?;
         let spec = format!("+{id}:{name}");
@@ -548,7 +548,7 @@ mod tests {
         let mut tb = repo.treebuilder(None).unwrap();
         tb.insert(file, blob, 0o100_644).unwrap();
         let tree = repo.find_tree(tb.write().unwrap()).unwrap();
-        let sig = Signature::now("t", "t@t").unwrap();
+        let sig = git2::Signature::now("t", "t@t").unwrap();
         let id = repo.commit(None, &sig, &sig, "t", &tree, &[]).unwrap();
         repo.reference(name, id, true, "t").unwrap();
         id

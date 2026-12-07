@@ -8,6 +8,13 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ## [0.1.3] - 2026-12-07
 
+### Security
+
+- **Vault changes no longer carry your name and email.** When git on your computer had a name
+  and email set, every change Hopkeel saved recorded them, along with your time zone, and anyone
+  who could read the vault's repository could see them. Changes are now recorded as "Hopkeel" in
+  UTC. Changes already in a repository keep what they recorded.
+
 ### Fixed
 
 - **A paired device missing from a team vault can be added later.** If approving a new device
