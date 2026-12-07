@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { commands } from "../../bindings";
+import { Callout } from "../../app/Callout";
 import { errText } from "../../state/hosts";
 import { Confirm, Modal } from "../hosts/common";
 import { afterRestore, useBackups } from "../settings/Backups";
@@ -87,13 +88,13 @@ export function RestoredNote() {
   const [at] = useState(restoredNote);
   if (at === null) return null;
   return (
-    <div className="restored" role="status">
+    <Callout as="div" icon="check" className="restored" role="status">
       <b>
         Restored the backup from {backupDay(at)} at {backupTime(at)}
       </b>
       <span>
         Unlock with the passphrase you had then. What you had before is the newest backup in Settings › Backups.
       </span>
-    </div>
+    </Callout>
   );
 }

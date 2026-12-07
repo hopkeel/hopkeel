@@ -14,18 +14,19 @@ vi.mock("../../bindings", () => ({
     backupRunning: vi.fn(),
   },
 }));
-import { commands, type VaultOverviewDto, type VaultSummaryDto } from "../../bindings";
+import { commands, type VaultOverviewDto } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { RestoreBackup, RestoredNote } from "../unlock/RestoreBackup";
 import { UnlockScreen } from "../unlock/UnlockScreen";
 import { Backups } from "./Backups";
 import { backupDay, markRestored, restoredNote } from "./backupWhen";
+import { vaultSummary } from "../../test/fixtures";
 
 const at = (s: string) => Math.floor(Date.parse(s) / 1000);
 const SAT = at("2026-12-05T09:03:00");
 const SUN = at("2026-12-06T08:52:00");
 // why: only the fields the loss list reads matter here.
-const personal = { id: "p", name: "personal", role: "owner", remote: null } as unknown as VaultSummaryDto;
+const personal = vaultSummary({ id: "p", name: "personal", role: "owner", remote: null });
 
 const reload = vi.fn();
 beforeEach(() => {

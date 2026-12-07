@@ -193,12 +193,8 @@
 .restore-pick label:has(input:checked) {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
-.restored {
+.restored .callout-b {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  line-height: 1.5;
 }

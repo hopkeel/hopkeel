@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Callout } from "../../app/Callout";
 import { commands, type BackupDto } from "../../bindings";
 import { errText } from "../../state/hosts";
 import { requestEditor, useUi } from "../../state/ui";
@@ -88,9 +89,9 @@ export function Backups() {
           </p>
         )}
         {ahead && (
-          <p className="dim" role="note">
+          <Callout icon="clock" role="note">
             A backup is dated {backupFullDate(ahead)}, later than today: check this computer&apos;s clock.
-          </p>
+          </Callout>
         )}
         {list?.length === 0 && <p className="dim">No backups yet. The first is made the next time you unlock.</p>}
         {list && list.length > 0 && (
