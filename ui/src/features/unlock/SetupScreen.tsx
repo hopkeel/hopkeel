@@ -4,6 +4,7 @@ import { isAppError } from "../../app/guards";
 import { LINK_EVENT, commands, type DeepLinkDto } from "../../bindings";
 import { PairThisDevice } from "../onboarding/PairThisDevice";
 import { GateMark } from "./GateMark";
+import { UndoReset } from "./UndoReset";
 import { LABELS, length, MIN, StrengthMeter, strength } from "./passphrase";
 import "./unlock.css";
 
@@ -72,6 +73,7 @@ function Setup({
   return (
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="setup-h">
+        <UndoReset />
         <GateMark busy={busy} />
         <h1 id="setup-h">Set up Hopkeel</h1>
         <p>

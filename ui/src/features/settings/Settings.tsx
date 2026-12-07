@@ -10,6 +10,7 @@ import { Extensions } from "./Extensions";
 import { Security } from "./Security";
 import { Vaults } from "./Vaults";
 import { Devices } from "./Devices";
+import { ResetSection } from "./ResetComputer";
 import { Shortcuts } from "./Shortcuts";
 import { TerminalInput } from "./TerminalInput";
 import { Highlighting } from "./Highlighting";
@@ -207,6 +208,7 @@ function General() {
         These settings are kept on this device only. Your open tabs are never written to the vault, and no passwords are
         stored with them.
       </p>
+      <ResetSection />
     </section>
   );
 }

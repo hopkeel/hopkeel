@@ -897,3 +897,48 @@
   flex-direction: column;
   gap: 3px;
 }
+/* Danger zone (SS-R2): a fill, never an outline (owner style). */
+.set-danger {
+  padding: 4px 16px 6px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+.set-danger h3 {
+  color: var(--danger);
+}
+.set-danger .set-row {
+  border-top: 0;
+}
+.reset-lead {
+  font-weight: 600;
+}
+.reset-loss {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reset-loss li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  line-height: 1.5;
+}
+.reset-loss li:first-child {
+  border-radius: 9px 9px 0 0;
+}
+.reset-loss li:last-child {
+  border-radius: 0 0 9px 9px;
+}
+.reset-loss li:only-child {
+  border-radius: 9px;
+}
+.reset-loss li > svg {
+  margin-top: 3px;
+  color: var(--danger);
+}

@@ -19,6 +19,7 @@ pub mod net;
 pub mod pairing;
 pub mod plain_text;
 pub mod policy;
+pub mod reset;
 pub mod sftp;
 pub mod shell;
 pub mod ssh;

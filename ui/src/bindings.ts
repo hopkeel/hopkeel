@@ -21,6 +21,9 @@ export const commands = {
 	/**  Whole days since the vault passphrase was set or last changed. */
 	passphraseAgeDays: (options?: InvokeOptions) => __TAURI_INVOKE<number>("passphrase_age_days", undefined, options),
 	lock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("lock", undefined, options),
+	resetComputer: (options?: InvokeOptions) => __TAURI_INVOKE<ResetDto>("reset_computer", undefined, options),
+	lastReset: (options?: InvokeOptions) => __TAURI_INVOKE<ResetDto | null>("last_reset", undefined, options),
+	undoReset: (options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_reset", undefined, options),
 	/**  The one-time code after the passphrase (two-step unlock). Only in `NeedsCode`. */
 	submitUnlockCode: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CodeOutcome>("submit_unlock_code", { code }, options),
 	twoStepStatus: (options?: InvokeOptions) => __TAURI_INVOKE<TwoStepStatus>("two_step_status", undefined, options),
@@ -1911,6 +1914,14 @@ export type ReplaceDevicesPreviewDto = {
 	/**  The file's recovery key fingerprint. */
 	recovery: string,
 	rotate: RotateItemDto[],
+};
+
+/**  A reset that can still be undone. */
+export type ResetDto = {
+	/**  When it ran, unix seconds. TS `number` (u32 is only how specta is told so). */
+	at: number,
+	/**  When its copy is deleted and Undo goes, unix seconds. */
+	until: number,
 };
 
 export type ResolveChoiceDto = {

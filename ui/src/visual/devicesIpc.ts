@@ -19,6 +19,7 @@ export const PRE_UNLOCK = [
   "pair-expired",
   "pair-new-nearby",
   "pair-check-nearby",
+  "devices-undo",
 ].includes(SCENE)
   ? "Setup"
   : SCENE.startsWith("recover-")
@@ -73,6 +74,8 @@ const REVOKE_ROTATE = [
 const RECOVERED_MSG = "This device was recovered. Ask an admin to re-add it — send them your key file.";
 
 const RESULTS: Record<string, unknown> = {
+  // Plan 0.2 T2: Reset this computer's loss list, and the first screen's Undo after one.
+  last_reset: SCENE === "devices-undo" ? { at: at("2026-12-07"), until: at("2026-12-14") } : null,
   list_devices: [
     { id: "d-work", name: "work-laptop", fingerprint: FP.work, this: true, added: at("2026-09-03"), missing: [] },
     { id: "d-home", name: "home-desktop", fingerprint: FP.home, this: false, added: at("2026-10-12"), missing: [] },

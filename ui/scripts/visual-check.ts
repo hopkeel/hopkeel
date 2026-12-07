@@ -227,6 +227,8 @@ const SCENES: [string, number, number, string?][] = [
     "devices-rename",
     "devices-regen",
     "devices-regen-once",
+    "devices-reset",
+    "devices-undo",
     "pair-add",
     "pair-add-wrong",
     "pair-add-expired",

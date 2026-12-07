@@ -6,6 +6,14 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Reset this computer, with Undo.** Settings › General › Danger zone sets Hopkeel aside on this
+  computer, as if newly installed. Before it runs, it lists what only this computer holds: a
+  personal vault with no repository, changes never sent, a team vault's last admin device. You type
+  "reset" to confirm. Nothing is deleted at once: the old data stays for 7 days, and the first
+  screen offers Undo reset until then.
+
 ### Changed
 
 - **Actions you can't take back now ask you to type a name first.** Before deleting an SSH key,

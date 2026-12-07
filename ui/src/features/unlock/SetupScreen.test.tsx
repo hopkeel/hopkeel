@@ -11,6 +11,7 @@ vi.mock("../../bindings", () => ({
     getNearbySetting: vi.fn(async () => false),
     setup: (p: string, d: string) => setup(p, d),
     pendingDeepLink: () => link(),
+    lastReset: async () => null,
     cancelPairing: async () => null,
   },
 }));

@@ -54,6 +54,16 @@ const menuFor = (name: string, then: () => void) =>
 
 /** M3Devices A, B; M3Recovery 5, 5a, 5b, 6. */
 function devicesScene(scene: string): Scene {
+  // Plan 0.2 T2 (boards SafetyResetConfirm, SafetyResetUndo).
+  if (scene === "devices-undo") return { focus: null, after: (ready) => when(".undo-reset", () => settled(ready)) };
+  if (scene === "devices-reset")
+    return {
+      focus: null,
+      after: (ready) => {
+        useUi.getState().openTool("tool:settings");
+        click(".set-danger button", "Reset this computer", done("[role=dialog] :is(.reset-loss, .reset-none)", ready));
+      },
+    };
   if (scene === "devices-menu") return devices((ready) => menuFor("work-laptop", () => settled(ready)));
   if (scene === "devices-revoke" || scene === "devices-revoked")
     return devices((ready) =>

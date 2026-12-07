@@ -133,3 +133,28 @@
 .rec-list li + li {
   margin-top: 6px;
 }
+/* After a reset (SS-R2): Undo, above the setup form. */
+.undo-reset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--selected-bg);
+}
+.undo-reset > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.5;
+}
+.undo-reset b {
+  color: var(--accent-text);
+}
+.undo-reset .nowrap {
+  white-space: nowrap;
+}
+.undo-reset > span > span {
+  color: var(--text-dim);
+}
