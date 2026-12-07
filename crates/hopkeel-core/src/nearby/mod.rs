@@ -101,7 +101,8 @@ impl Peer {
 }
 
 /// Cancels a dial in progress: `cancel` shuts its connection down (so no payload is sent after
-/// it), and a dial started after it fails at once. Clones share one state.
+/// it) and the dial, which polls the flag, ends within a tick on every OS; a dial started after
+/// it fails at once. Clones share one state.
 #[derive(Clone, Default)]
 pub struct Cancel {
     stopped: Arc<AtomicBool>,
@@ -261,7 +262,7 @@ fn serve(
         if stop.load(Ordering::SeqCst) {
             return Ended::Stopped;
         }
-        let r = channel::answer(s, &pw, &mut *handle);
+        let r = channel::answer(s, &pw, &mut *handle, stop);
         lock(current).take();
         match r {
             Ok(true) => return Ended::Delivered,
@@ -304,14 +305,14 @@ pub fn exchange_with(
     if cancel.cancelled() {
         return Err(stopped());
     }
-    let s = TcpStream::connect_timeout(&peer.addr, CONNECT_TIMEOUT)?;
+    let s = connect(peer.addr, cancel)?.ok_or_else(stopped)?;
     *lock(&cancel.current) = Some(s.try_clone()?);
     // Cancelled between the check and here: the connection goes unused.
     if cancel.cancelled() {
         let _ = s.shutdown(std::net::Shutdown::Both);
         return Err(stopped());
     }
-    let r = channel::dial(s, password, payload);
+    let r = channel::dial(s, password, payload, &cancel.stopped);
     lock(&cancel.current).take();
     if cancel.cancelled() {
         return Err(stopped());
@@ -323,6 +324,31 @@ pub fn exchange_with(
         channel::Fail::Timeout => CoreError::Timeout,
         channel::Fail::Broken(m) => CoreError::Unavailable(format!("nearby device: {m}")),
     })
+}
+
+/// `connect_timeout` that `cancel` cuts short (`None`): the connect runs on its own thread,
+/// which drops its socket unused if no one is waiting any more.
+fn connect(addr: SocketAddr, cancel: &Cancel) -> Result<Option<TcpStream>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("hopkeel-nearby-connect".into())
+        .spawn(move || {
+            let _ = tx.send(TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT));
+        })?;
+    loop {
+        if cancel.cancelled() {
+            return Ok(None);
+        }
+        match rx.recv_timeout(POLL) {
+            Ok(r) => return Ok(Some(r?)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(CoreError::Unavailable(
+                    "nearby device: connect failed".into(),
+                ));
+            }
+        }
+    }
 }
 
 /// A request as it travels nearby: its ref name, then exactly the bytes pushed to that ref.
@@ -400,16 +426,49 @@ mod tests {
         c.cancel();
         let r = dial.join().unwrap();
         assert!(matches!(r, Err(CoreError::Cancelled { .. })), "{r:?}");
-        // Known gap: on Windows a shutdown does not wake the blocked read, so the dial ends at
-        // the handshake deadline instead (still cancelled, nothing sent).
-        let slack = Duration::from_millis(600);
-        let limit = if cfg!(windows) {
-            channel::HANDSHAKE_DEADLINE + slack
-        } else {
-            slack
-        };
-        assert!(t.elapsed() < limit, "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            t.elapsed()
+        );
         assert!(exchange_with(&peer(addr), &pw(1), b"x", &c).is_err());
+    }
+
+    /// Cancelled after both confirmations, while waiting for the response (the long deadline).
+    #[test]
+    fn cancel_cuts_a_dial_after_confirmation() {
+        let (tx, _rx) = mpsc::channel();
+        let (got_tx, got_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let s = Session {
+            password: pw(1),
+            handle: Box::new(move |_| {
+                let _ = got_tx.send(());
+                let _ = go_rx.recv_timeout(Duration::from_secs(5));
+                None
+            }),
+            ended: Box::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        };
+        let g = listen(Ipv4Addr::LOCALHOST, None, s).unwrap();
+        let addr = g.addr();
+        let c = Cancel::default();
+        let c2 = c.clone();
+        let dial = std::thread::spawn(move || exchange_with(&peer(addr), &pw(1), b"x", &c2));
+        // The listener holds the payload: the dialer is past confirmation, awaiting a response.
+        got_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let t = Instant::now();
+        c.cancel();
+        let r = dial.join().unwrap();
+        assert!(matches!(r, Err(CoreError::Cancelled { .. })), "{r:?}");
+        assert!(
+            t.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            t.elapsed()
+        );
+        let _ = go_tx.send(());
+        drop(g);
     }
 
     #[test]
@@ -417,8 +476,16 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let g = listen(Ipv4Addr::LOCALHOST, None, session(1, tx)).unwrap();
         let addr = g.addr();
-        assert!(TcpStream::connect(addr).is_ok());
+        let _held = TcpStream::connect(addr).unwrap();
+        // Served by now: the drop must cut a read in progress, well within the handshake deadline.
+        std::thread::sleep(Duration::from_millis(200));
+        let t = Instant::now();
         drop(g);
+        assert!(
+            t.elapsed() < Duration::from_millis(400),
+            "{:?}",
+            t.elapsed()
+        );
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Ended::Stopped));
         // The listener is closed once drop returned.
         assert!(TcpStream::connect(addr).is_err());

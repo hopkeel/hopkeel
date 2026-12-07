@@ -9,6 +9,7 @@
 //! cap (checked before allocating) and a deadline.
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chacha20poly1305::aead::{Aead, KeyInit};
@@ -43,6 +44,9 @@ pub(super) const CONN_DEADLINE: Duration = Duration::from_millis(1500);
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 #[cfg(test)]
 pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_millis(700);
+/// The longest one read blocks before looking at the stop flag again. A shutdown does not wake a
+/// blocked read on every OS (Windows), so a cancel is seen by polling.
+const TICK: Duration = Duration::from_millis(100);
 
 /// Why a connection ended without an exchange.
 #[derive(Debug)]
@@ -64,16 +68,18 @@ impl From<std::io::Error> for Fail {
     }
 }
 
-struct Conn {
+struct Conn<'a> {
     s: TcpStream,
     deadline: Instant,
+    stop: &'a AtomicBool,
 }
 
-impl Conn {
-    fn new(s: TcpStream) -> Conn {
+impl<'a> Conn<'a> {
+    fn new(s: TcpStream, stop: &'a AtomicBool) -> Conn<'a> {
         Conn {
             s,
             deadline: Instant::now() + HANDSHAKE_DEADLINE,
+            stop,
         }
     }
 
@@ -91,16 +97,30 @@ impl Conn {
         }
     }
 
+    fn stopped(&self) -> Result<(), Fail> {
+        if self.stop.load(Ordering::SeqCst) {
+            Err(Fail::Broken("cancelled".into()))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Fills `buf`, each read bounded by what is left of the deadline (a byte-at-a-time drip
-    /// cannot stretch it).
+    /// cannot stretch it) and by `TICK`, so a stop is seen within one tick. `at` survives a
+    /// timed-out read, so no byte is lost across the retry.
     fn fill(&mut self, buf: &mut [u8]) -> Result<(), Fail> {
         let mut at = 0;
         while at < buf.len() {
-            self.s.set_read_timeout(Some(self.left()?))?;
+            self.stopped()?;
+            self.s.set_read_timeout(Some(self.left()?.min(TICK)))?;
             match self.s.read(&mut buf[at..]) {
                 Ok(0) => return Err(Fail::Broken("connection closed".into())),
                 Ok(n) => at += n,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut
+                    ) => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -128,7 +148,10 @@ impl Conn {
         Ok(b)
     }
 
+    /// One frame, in one `write_all` under the deadline (not ticked: a timed-out partial write
+    /// would lose its place, and a frame fits in the socket buffers).
     fn write(&mut self, body: &[u8]) -> Result<(), Fail> {
+        self.stopped()?;
         let n = u32::try_from(body.len()).map_err(|_| Fail::Broken("frame too large".into()))?;
         self.s.set_write_timeout(Some(self.left()?))?;
         let mut out = Vec::with_capacity(4 + body.len());
@@ -200,11 +223,17 @@ fn ids() -> (Identity, Identity) {
 }
 
 /// The dialer's side: sends `payload`, returns the listener's response.
-pub(super) fn dial(s: TcpStream, pw: &Password, payload: &[u8]) -> Result<Vec<u8>, Fail> {
+/// `stop` ends it within a tick.
+pub(super) fn dial(
+    s: TcpStream,
+    pw: &Password,
+    payload: &[u8],
+    stop: &AtomicBool,
+) -> Result<Vec<u8>, Fail> {
     if payload.len() > MAX_PAYLOAD {
         return Err(Fail::Broken("payload too large".into()));
     }
-    let mut c = Conn::new(s);
+    let mut c = Conn::new(s, stop);
     let (a, b) = ids();
     let (st, msg_a) = Spake2::<Ed25519Group>::start_a(&pw.spake(), &a, &b);
     c.write(&msg_a)?;
@@ -231,13 +260,15 @@ pub(super) fn dial(s: TcpStream, pw: &Password, payload: &[u8]) -> Result<Vec<u8
 }
 
 /// The listener's side of one connection: `handle` sees the payload only once both
-/// confirmations passed; its `Some(response)` is sent back, `None` refuses it.
+/// confirmations passed; its `Some(response)` is sent back, `None` refuses it. `stop` ends it
+/// within a tick.
 pub(super) fn answer(
     s: TcpStream,
     pw: &Password,
     handle: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>,
+    stop: &AtomicBool,
 ) -> Result<bool, Fail> {
-    let mut c = Conn::new(s);
+    let mut c = Conn::new(s, stop);
     let (a, b) = ids();
     let msg_a = c.read_exact_frame(SPAKE_LEN)?;
     let (st, msg_b) = Spake2::<Ed25519Group>::start_b(&pw.spake(), &a, &b);
@@ -271,6 +302,9 @@ mod tests {
 
     use super::*;
 
+    /// Never set: these tests are not about stopping.
+    static GO: AtomicBool = AtomicBool::new(false);
+
     fn pw(b: u8) -> Password {
         Password::from_key(super::super::CodeKind::Pairing, &[b; 32]).unwrap()
     }
@@ -287,14 +321,25 @@ mod tests {
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
             let mut got = vec![];
-            let ok = answer(s, &pw(1), &mut |p| {
-                got = p.to_vec();
-                Some(b"held".to_vec())
-            })
+            let ok = answer(
+                s,
+                &pw(1),
+                &mut |p| {
+                    got = p.to_vec();
+                    Some(b"held".to_vec())
+                },
+                &GO,
+            )
             .unwrap();
             (ok, got)
         });
-        let r = dial(TcpStream::connect(addr).unwrap(), &pw(1), b"request bytes").unwrap();
+        let r = dial(
+            TcpStream::connect(addr).unwrap(),
+            &pw(1),
+            b"request bytes",
+            &GO,
+        )
+        .unwrap();
         assert_eq!(r, b"held");
         assert_eq!(srv.join().unwrap(), (true, b"request bytes".to_vec()));
     }
@@ -305,13 +350,23 @@ mod tests {
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
             let mut seen = false;
-            let r = answer(s, &pw(1), &mut |_| {
-                seen = true;
-                Some(vec![])
-            });
+            let r = answer(
+                s,
+                &pw(1),
+                &mut |_| {
+                    seen = true;
+                    Some(vec![])
+                },
+                &GO,
+            );
             (matches!(r, Err(Fail::WrongCode)), seen)
         });
-        let r = dial(TcpStream::connect(addr).unwrap(), &pw(2), b"secret payload");
+        let r = dial(
+            TcpStream::connect(addr).unwrap(),
+            &pw(2),
+            b"secret payload",
+            &GO,
+        );
         assert!(matches!(r, Err(Fail::WrongCode)), "{r:?}");
         // The listener saw a wrong code and never a payload.
         assert_eq!(srv.join().unwrap(), (true, false));
@@ -327,12 +382,13 @@ mod tests {
                 s,
                 &Password::from_key(super::super::CodeKind::Invite, &k).unwrap(),
                 &mut |_| Some(vec![]),
+                &GO,
             )
             .is_err()
         });
         let p = Password::from_key(super::super::CodeKind::Pairing, &k).unwrap();
         assert!(matches!(
-            dial(TcpStream::connect(addr).unwrap(), &p, b"x"),
+            dial(TcpStream::connect(addr).unwrap(), &p, b"x", &GO),
             Err(Fail::WrongCode)
         ));
         assert!(srv.join().unwrap());
@@ -343,7 +399,7 @@ mod tests {
         let (l, addr) = pair();
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
-            answer(s, &pw(1), &mut |_| Some(vec![]))
+            answer(s, &pw(1), &mut |_| Some(vec![]), &GO)
         });
         let mut s = TcpStream::connect(addr).unwrap();
         // Claims 4 GiB: refused on the length alone (nothing that large is allocated or read).
@@ -361,7 +417,7 @@ mod tests {
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
             let t = Instant::now();
-            let r = answer(s, &pw(1), &mut |_| Some(vec![]));
+            let r = answer(s, &pw(1), &mut |_| Some(vec![]), &GO);
             (r, t.elapsed())
         });
         // Connects, announces a 33-byte frame, then drips a byte now and then: never all of it.
@@ -383,7 +439,7 @@ mod tests {
         let (l, addr) = pair();
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
-            let mut c = Conn::new(s);
+            let mut c = Conn::new(s, &GO);
             let (a, b) = ids();
             let _msg_a = c.read_exact_frame(SPAKE_LEN).unwrap();
             let (_st, msg_b) = Spake2::<Ed25519Group>::start_b(&pw(9).spake(), &a, &b);
@@ -391,9 +447,73 @@ mod tests {
             let _confirm = c.read_exact_frame(CONFIRM_LEN).unwrap();
             thread::sleep(HANDSHAKE_DEADLINE * 2);
         });
-        let r = dial(TcpStream::connect(addr).unwrap(), &pw(1), b"x");
+        let r = dial(TcpStream::connect(addr).unwrap(), &pw(1), b"x", &GO);
         assert!(matches!(r, Err(Fail::WrongCode)), "{r:?}");
         srv.join().unwrap();
+    }
+
+    /// A frame that arrives in pieces more than a tick apart is read whole: no byte is lost
+    /// across a timed-out read.
+    #[test]
+    fn a_frame_split_across_ticks_is_read_whole() {
+        let (l, addr) = pair();
+        let srv = thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut got = vec![];
+            let ok = answer(
+                s,
+                &pw(1),
+                &mut |p| {
+                    got = p.to_vec();
+                    Some(b"held".to_vec())
+                },
+                &GO,
+            );
+            (ok.unwrap(), got)
+        });
+        // A pipe that holds back the first frame's last bytes for over a tick.
+        let mut s = TcpStream::connect(addr).unwrap();
+        let (a, b) = ids();
+        let (st, msg_a) = Spake2::<Ed25519Group>::start_a(&pw(1).spake(), &a, &b);
+        let mut frame = u32::try_from(msg_a.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend_from_slice(&msg_a);
+        s.write_all(&frame[..10]).unwrap();
+        thread::sleep(TICK * 3);
+        s.write_all(&frame[10..]).unwrap();
+        let mut c = Conn::new(s, &GO);
+        let msg_b = c.read_exact_frame(SPAKE_LEN).unwrap();
+        let k = keys(Zeroizing::new(st.finish(&msg_b).unwrap()), &msg_a, &msg_b).unwrap();
+        c.write(&*k.confirm(DIALER_CONFIRM, &msg_a, &msg_b).unwrap())
+            .unwrap();
+        let t = c.read_exact_frame(CONFIRM_LEN).unwrap();
+        assert!(k.confirms(LISTENER_CONFIRM, &msg_a, &msg_b, &t));
+        c.authenticated();
+        c.write(&seal(&k.to_listener, b"split").unwrap()).unwrap();
+        let resp = c.read(MAX_PAYLOAD + TAG).unwrap();
+        assert_eq!(open(&k.to_dialer, &resp).unwrap(), b"held");
+        assert_eq!(srv.join().unwrap(), (true, b"split".to_vec()));
+    }
+
+    /// A stop is seen within a tick or so, even with no shutdown to wake the read.
+    #[test]
+    fn stop_ends_a_blocked_read_without_a_shutdown() {
+        let (l, addr) = pair();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let st = stop.clone();
+        let srv = thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            answer(s, &pw(1), &mut |_| Some(vec![]), &st)
+        });
+        let _s = TcpStream::connect(addr).unwrap();
+        thread::sleep(TICK);
+        let t = Instant::now();
+        stop.store(true, Ordering::SeqCst);
+        let r = srv.join().unwrap();
+        assert!(
+            matches!(&r, Err(Fail::Broken(m)) if m == "cancelled"),
+            "{r:?}"
+        );
+        assert!(t.elapsed() < TICK * 3, "{:?}", t.elapsed());
     }
 
     /// Until both confirmations pass, a peer holds the connection only `HANDSHAKE_DEADLINE`.
@@ -403,7 +523,7 @@ mod tests {
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
             let t = Instant::now();
-            let r = answer(s, &pw(1), &mut |_| Some(vec![]));
+            let r = answer(s, &pw(1), &mut |_| Some(vec![]), &GO);
             (r, t.elapsed())
         });
         let _s = TcpStream::connect(addr).unwrap();
