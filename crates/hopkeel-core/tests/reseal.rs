@@ -2534,8 +2534,20 @@ fn an_admin_renames_a_member_and_the_name_must_be_free() {
     let mut t = team();
     let before = head(&t.v);
     let marco = t.marco.ks.person();
+    let old = t.v.policy().member(marco).unwrap().name.clone();
     let paths = t.v.rename_member(marco, "  Marco Rossi ").unwrap();
     let h = head(&t.v);
+    // Activity and the review read it as a rename, from the real commit.
+    let st = t.v.store().unwrap();
+    let trust = creator_trust(t.v.id(), &*t.priya.ks);
+    let view = hopkeel_core::verify::TeamView::new(st, &trust);
+    let g = hopkeel_core::change::summary::describe(st, &h, &view)
+        .unwrap()
+        .expect("said");
+    assert!(
+        g.text.ends_with(&format!("renamed {old} to Marco Rossi")),
+        "{g:?}"
+    );
     assert_eq!(parent(&t.v, &h), before, "one commit");
     assert!(
         !paths.iter().any(|p| p.starts_with("secrets")),
