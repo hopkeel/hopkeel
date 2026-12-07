@@ -51,7 +51,9 @@ const vaults = () => [
     name: "ARIA Team Vault",
     remote: "git@git.aria.example:aria/hopkeel-vault.git",
     role: "admin",
-    state: PROBLEM ? { type: "PushFailed", reason: "the server refused the sign-in" } : { type: "UpToDate" },
+    state: PROBLEM
+      ? { type: "PushFailed", reason: "the server refused the sign-in", kind: "Other", said: null }
+      : { type: "UpToDate" },
     unverified: 0,
     ready_to_send: sent || REFUSED ? 0 : 3,
     refused: REMOVE

@@ -167,7 +167,7 @@ impl Reencrypts {
 fn not_pushed(s: &SyncStateDto) -> String {
     match s {
         SyncStateDto::Offline { .. } => "Couldn't reach the server. Nothing was lost.".into(),
-        SyncStateDto::PushFailed { reason } => format!("Sending failed: {reason}"),
+        SyncStateDto::PushFailed { reason, .. } => format!("Sending failed: {reason}"),
         SyncStateDto::LocalChangesRefused { reason, .. } => reason.clone(),
         SyncStateDto::WaitingForReview { .. } => {
             "Incoming changes wait for review; sending waits with them.".into()
@@ -1177,6 +1177,8 @@ mod tests {
                 v,
                 &SyncStateDto::PushFailed {
                     reason: "the repository has changes you don't have yet".into(),
+                    kind: crate::commands::vaults::FailKindDto::Ahead,
+                    said: None,
                 },
                 &rr(&[], false),
                 2,

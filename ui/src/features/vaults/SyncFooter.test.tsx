@@ -149,7 +149,7 @@ it("the_footer_reflects_a_running_sync_now", () => {
 });
 
 it("popover_and_row_menus_match_board", async () => {
-  show({ type: "PushFailed", reason: "the repository has changes you don't have yet" });
+  show({ type: "PushFailed", reason: "the repository has changes you don't have yet", kind: "Ahead", said: null });
   await userEvent.click(
     screen.getByRole("button", {
       name: "Platform team sync: Sending failed, the repository has changes you don't have yet",
@@ -298,7 +298,7 @@ it("the_sync_footer_and_popover_name_no_storage_engine_words_in_any_state", asyn
     { type: "UpToDate" },
     { type: "Offline", queued: 2 },
     { type: "Behind", incoming: 1 },
-    { type: "PushFailed", reason: "the repository has changes you don't have yet" },
+    { type: "PushFailed", reason: "the repository has changes you don't have yet", kind: "Ahead", said: null },
     { type: "WaitingForReview", unverified: 1 },
     { type: "Conflicts", paths: ["hosts/prod/db-1.toml"] },
     { type: "LocalChangesRefused", count: 1, reason: "You no longer have write access to prod/" },

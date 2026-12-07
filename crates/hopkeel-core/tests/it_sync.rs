@@ -1502,7 +1502,7 @@ mod team {
         let o = marco.sync();
         assert_eq!(
             o.state,
-            SyncState::PushFailed("the repository has changes you don't have yet".into()),
+            SyncState::PushFailed(hopkeel_core::sync::PushFailure::ahead()),
             "{o:?}"
         );
         assert_eq!(o.pushed, 0);
@@ -3645,7 +3645,7 @@ mod team {
         assert!(!o.refused_removed, "{o:?}");
         match &o.state {
             SyncState::PushFailed(m) => assert!(
-                m.contains(
+                m.to_string().contains(
                     "the server didn't keep the changes this would replace, so nothing was sent"
                 ),
                 "{m}"
@@ -4465,11 +4465,13 @@ async fn a_refused_push_carries_the_servers_reason() {
         let head = write_commit(&mut s, tmp.path(), "a", b"x");
         let r = https(GITEA_GUARDED, "priya", tok, Some(ca));
         let out = r.push(&s, &head, None).unwrap();
-        let PushOutcome::Rejected(m) = out else {
+        let PushOutcome::Rejected(f) = out else {
             panic!("expected a refusal, got {out:?}")
         };
+        assert_eq!(f.kind, hopkeel_core::sync::FailKind::Protected, "{f:?}");
+        assert_eq!(f.reason, "pre-receive hook declined", "{f:?}");
+        let m = f.to_string();
         assert!(m.contains("the server said"), "{m}");
-        assert!(m.to_lowercase().contains("protected"), "{m}");
         assert!(!m.contains('\u{1b}') && !m.contains("it-password"), "{m}");
     })
     .await;
