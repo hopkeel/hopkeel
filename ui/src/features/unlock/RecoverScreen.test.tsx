@@ -14,8 +14,22 @@ vi.mock("../../bindings", () => ({
 import { RecoverScreen } from "./RecoverScreen";
 
 const OK = { two_step_turned_off: false, two_step_cleanup_failed: false, remote_not_reached: false };
-const DESK: DeviceDto = { id: "d1", name: "marco-desktop", fingerprint: "SHA256:Lk2P", this: false, added: 0 };
-const PHONE: DeviceDto = { id: "d2", name: "marco-phone", fingerprint: "SHA256:Bw9x", this: false, added: 0 };
+const DESK: DeviceDto = {
+  id: "d1",
+  name: "marco-desktop",
+  fingerprint: "SHA256:Lk2P",
+  this: false,
+  added: 0,
+  missing: [],
+};
+const PHONE: DeviceDto = {
+  id: "d2",
+  name: "marco-phone",
+  fingerprint: "SHA256:Bw9x",
+  this: false,
+  added: 0,
+  missing: [],
+};
 const OTHER = { kind: "OtherDevices", message: "Another of your devices is listed.", details: null };
 
 beforeEach(() => {

@@ -26,7 +26,7 @@ vi.mock("../../bindings", () => ({
     findPairing: vi.fn(),
     approvePairing: vi.fn(),
     listDevices: vi.fn(async () => [
-      { id: "new", name: "studio-pc", fingerprint: "SHA256:c4Nf 7hQa Rt2m Vx8e", this: false, added: 0 },
+      { id: "new", name: "studio-pc", fingerprint: "SHA256:c4Nf 7hQa Rt2m Vx8e", this: false, added: 0, missing: [] },
     ]),
     addMyDevice: vi.fn(),
     startPairing: vi.fn(),

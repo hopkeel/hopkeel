@@ -87,6 +87,11 @@ function DeviceTable({ onOpen }: Readonly<{ onOpen: (o: Open) => void }>) {
   const [devices, setDevices] = useState<DeviceDto[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const menu = useItemMenu();
+  const load = () =>
+    commands.listDevices().then(
+      (d) => setDevices(d),
+      (e: unknown) => setErr(errText(e)),
+    );
   useEffect(() => {
     let live = true;
     commands.listDevices().then(
@@ -144,6 +149,7 @@ function DeviceTable({ onOpen }: Readonly<{ onOpen: (o: Open) => void }>) {
             <td>
               {d.name}
               {d.this && <span className="v-tag set-this dv-this">This device</span>}
+              <MissingVaults d={d} onAdded={load} />
             </td>
             <td>{day(d.added)}</td>
             <td className="mono">{d.fingerprint}</td>
@@ -154,6 +160,56 @@ function DeviceTable({ onOpen }: Readonly<{ onOpen: (o: Open) => void }>) {
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** The team vaults a device is missing from (an Approve whose change never reached the server), each with Add. This
+ * device can't add itself: another of the person's devices does. */
+function MissingVaults({ d, onAdded }: Readonly<{ d: DeviceDto; onAdded: () => Promise<void> }>) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  if (d.missing.length === 0) return null;
+  const add = async (vaultId: string) => {
+    setBusy(vaultId);
+    setErr(null);
+    try {
+      await commands.addMyDevice(vaultId, d.id);
+      await onAdded();
+    } catch (e) {
+      setErr(errText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <span className="dv-missing">
+      {d.missing.map((m) => (
+        <span key={m.vault_id} className="warn-text small">
+          Not in {m.name}
+          {d.this ? (
+            ": add it from another of your devices"
+          ) : (
+            <>
+              {" · "}
+              <button
+                type="button"
+                className="link-btn"
+                disabled={busy !== null}
+                aria-label={`Add ${d.name} to ${m.name}`}
+                onClick={() => void add(m.vault_id)}
+              >
+                {busy === m.vault_id ? "Adding…" : "Add"}
+              </button>
+            </>
+          )}
+        </span>
+      ))}
+      {err && (
+        <span role="alert" className="err small">
+          {err}
+        </span>
+      )}
+    </span>
   );
 }
 

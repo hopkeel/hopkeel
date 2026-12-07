@@ -6,6 +6,15 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-07
+
+### Fixed
+
+- **A paired device missing from a team vault can be added later.** If approving a new device
+  didn't reach a team vault's server, the device stayed out of that vault with no way to add it
+  afterwards. Settings › Devices now says "Not in" the vault under the device, with Add. On the
+  device itself, it says to add it from another of your devices.
+
 ## [0.1.2] - 2026-12-07
 
 ### Fixed

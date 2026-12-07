@@ -74,9 +74,9 @@ const RECOVERED_MSG = "This device was recovered. Ask an admin to re-add it — 
 
 const RESULTS: Record<string, unknown> = {
   list_devices: [
-    { id: "d-work", name: "work-laptop", fingerprint: FP.work, this: true, added: at("2026-09-03") },
-    { id: "d-home", name: "home-desktop", fingerprint: FP.home, this: false, added: at("2026-10-12") },
-    { id: "d-old", name: "old-laptop", fingerprint: FP.old, this: false, added: at("2026-03-02") },
+    { id: "d-work", name: "work-laptop", fingerprint: FP.work, this: true, added: at("2026-09-03"), missing: [] },
+    { id: "d-home", name: "home-desktop", fingerprint: FP.home, this: false, added: at("2026-10-12"), missing: [] },
+    { id: "d-old", name: "old-laptop", fingerprint: FP.old, this: false, added: at("2026-03-02"), missing: [] },
   ],
   my_keys: { name: "You", devices: [], fingerprint: FP.work, recovery: "SHA256:Rc7v Hn2q 9pXe 4LmT" },
   pending_recovery_updates: [],
@@ -113,13 +113,14 @@ const RESULTS: Record<string, unknown> = {
         : { state: "approved", name: "work-laptop", fingerprint: FP.work },
   confirm_pairing: [],
   recovery_devices: [
-    { id: "d-desk", name: "marco-desktop", fingerprint: FP.home, this: false, added: at("2026-08-09") },
+    { id: "d-desk", name: "marco-desktop", fingerprint: FP.home, this: false, added: at("2026-08-09"), missing: [] },
     {
       id: "d-phone",
       name: "marco-phone",
       fingerprint: "SHA256:Bw9x 4mQe 1aTj Yz6k",
       this: false,
       added: at("2026-07-30"),
+      missing: [],
     },
   ],
   preview_replace_devices: {

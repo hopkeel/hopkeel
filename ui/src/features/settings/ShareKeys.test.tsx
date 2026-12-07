@@ -23,7 +23,7 @@ vi.mock("../../bindings", () => ({
     })),
     exportMyKeys: vi.fn(async () => null),
     listDevices: vi.fn(async () => [
-      { id: "d1", name: "marco-laptop", fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r", this: true, added: 0 },
+      { id: "d1", name: "marco-laptop", fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r", this: true, added: 0, missing: [] },
     ]),
     pendingRecoveryUpdates: vi.fn(async () => []),
   },

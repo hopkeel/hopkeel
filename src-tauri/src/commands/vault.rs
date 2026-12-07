@@ -394,6 +394,8 @@ impl AppState {
                     .unwrap_or_default(),
                 this: false,
                 added: u32::try_from(d.added.max(0)).unwrap_or(u32::MAX),
+                // Locked: no team vault is open to compare with.
+                missing: vec![],
             })
             .collect())
     }

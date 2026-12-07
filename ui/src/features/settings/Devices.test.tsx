@@ -15,8 +15,8 @@ const row = (over: Partial<DeviceVaultDto>): DeviceVaultDto => ({
   ...over,
 });
 const DEVICES: DeviceDto[] = [
-  { id: "me", name: "work-laptop", fingerprint: "SHA256:a9Tm", this: true, added: 1_756_900_000 },
-  { id: "old", name: "old-laptop", fingerprint: "SHA256:Zr7B", this: false, added: 1_740_900_000 },
+  { id: "me", name: "work-laptop", fingerprint: "SHA256:a9Tm", this: true, added: 1_756_900_000, missing: [] },
+  { id: "old", name: "old-laptop", fingerprint: "SHA256:Zr7B", this: false, added: 1_740_900_000, missing: [] },
 ];
 const KEY = "AGE-SECRET-KEY-1QQQQRRRRSSSS";
 vi.mock("../../bindings", () => ({
@@ -31,6 +31,7 @@ vi.mock("../../bindings", () => ({
     previewRevokeDevice: vi.fn(async () => ({ vaults: [], rotate: [] })),
     regenerateRecovery: vi.fn(),
     retryRecoveryUpdate: vi.fn(),
+    addMyDevice: vi.fn(async () => row({ vault_id: "t1", name: "Platform team" })),
   },
 }));
 import { commands } from "../../bindings";
@@ -338,4 +339,21 @@ it("a failed revoke preview keeps the plain explanation and its error; Revoke st
   expect(dlg).toHaveTextContent("git history keeps the old versions");
   await userEvent.click(within(dlg).getByRole("button", { name: "Revoke old-laptop" }));
   expect(commands.revokeDevice).toHaveBeenCalledWith("old");
+});
+
+it("a device missing from a team vault offers Add, and this device says to use another", async () => {
+  const missing = [{ vault_id: "t1", name: "Platform team" }];
+  vi.mocked(commands.listDevices)
+    .mockResolvedValueOnce([
+      { ...DEVICES[0]!, missing },
+      { ...DEVICES[1]!, missing },
+    ])
+    .mockResolvedValueOnce(DEVICES);
+  render(<Devices />);
+  const t = await screen.findByRole("table", { name: "Devices" });
+  expect(t).toHaveTextContent("Not in Platform team: add it from another of your devices");
+  expect(screen.queryByRole("button", { name: "Add work-laptop to Platform team" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Add old-laptop to Platform team" }));
+  expect(commands.addMyDevice).toHaveBeenCalledWith("t1", "old");
+  await waitFor(() => expect(t).not.toHaveTextContent("Not in Platform team"));
 });

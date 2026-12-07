@@ -192,6 +192,16 @@ pub struct DeviceDto {
     pub this: bool,
     /// Unix seconds; 0 when not recorded.
     pub added: u32,
+    /// Team vaults on this computer that list this person but not this device (an Approve whose
+    /// change never reached the server): Settings › Devices offers Add for each.
+    pub missing: Vec<MissingVaultDto>,
+}
+
+/// A team vault a device of this person is missing from.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct MissingVaultDto {
+    pub vault_id: String,
+    pub name: String,
 }
 
 /// What a vault did for a device change.
@@ -350,6 +360,22 @@ impl AppState {
                 .member(k.person())
                 .map(|m| m.devices.clone())
                 .unwrap_or_default();
+            let missing = |id: EntityId| -> Vec<MissingVaultDto> {
+                u.vaults
+                    .iter()
+                    .filter(|o| o.vault.is_team())
+                    .filter(|o| {
+                        o.vault
+                            .policy()
+                            .member(k.person())
+                            .is_some_and(|m| !m.devices.iter().any(|d| d.id == id))
+                    })
+                    .map(|o| MissingVaultDto {
+                        vault_id: o.vault.id().to_string(),
+                        name: o.vault.name().to_owned(),
+                    })
+                    .collect()
+            };
             let mut out: Vec<DeviceDto> = listed
                 .iter()
                 .map(|d| DeviceDto {
@@ -358,6 +384,7 @@ impl AppState {
                     fingerprint: fp(&d.ssh),
                     this: d.id == k.device(),
                     added: secs(d.added),
+                    missing: missing(d.id),
                 })
                 .collect();
             if !out.iter().any(|d| d.this) {
@@ -369,6 +396,7 @@ impl AppState {
                         fingerprint: k.public_key().fingerprint(HashAlg::Sha256).to_string(),
                         this: true,
                         added: 0,
+                        missing: vec![],
                     },
                 );
             }
@@ -3854,11 +3882,35 @@ mod tests {
             w.a.create_team_vault(emitter(), "Ops2".into(), form(&url2))
                 .await
                 .unwrap();
+        // Settings › Devices names the vault the device is missing from, and this device misses none.
+        let missing = |s: &AppState, id: &str| {
+            s.list_devices()
+                .unwrap()
+                .into_iter()
+                .find(|d| d.id == id)
+                .unwrap()
+                .missing
+                .into_iter()
+                .map(|m| (m.vault_id, m.name))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            missing(&w.a, &b_dev),
+            vec![(v2.id.clone(), "Ops2".to_owned())]
+        );
+        let me =
+            w.a.list_devices()
+                .unwrap()
+                .into_iter()
+                .find(|d| d.this)
+                .unwrap();
+        assert!(me.missing.is_empty(), "{me:?}");
         let r =
             w.a.add_my_device(emitter(), v2.id.clone(), b_dev.clone())
                 .await
                 .unwrap();
         assert_eq!(r.error, None, "{r:?}");
+        assert!(missing(&w.a, &b_dev).is_empty());
         let n =
             w.a.list_members(&v2.id)
                 .unwrap()

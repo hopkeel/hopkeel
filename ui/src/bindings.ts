@@ -805,6 +805,11 @@ export type DeviceDto = {
 	this: boolean,
 	/**  Unix seconds; 0 when not recorded. */
 	added: number,
+	/**
+	 *  Team vaults on this computer that list this person but not this device (an Approve whose
+	 *  change never reached the server): Settings › Devices offers Add for each.
+	 */
+	missing: MissingVaultDto[],
 };
 
 /**  What a vault did for a device change. */
@@ -1485,6 +1490,12 @@ export type MismatchDetails = {
 	expected: string[],
 	/**  Where the blocking pins live, so the UI can say how to clear them. */
 	sources: PinSource[],
+};
+
+/**  A team vault a device of this person is missing from. */
+export type MissingVaultDto = {
+	vault_id: string,
+	name: string,
 };
 
 export type NearbyChange = 
