@@ -173,6 +173,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             activity::list_activity,
             signing::commit_signing,
             members::set_member_role,
+            members::rename_member,
             members::add_person,
             members::remove_person,
             members::export_my_keys,

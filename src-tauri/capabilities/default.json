@@ -170,6 +170,7 @@
     "allow-list-activity",
     "allow-commit-signing",
     "allow-set-member-role",
+    "allow-rename-member",
     "allow-add-person",
     "allow-remove-person",
     "allow-export-my-keys",

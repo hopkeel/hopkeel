@@ -22,6 +22,7 @@ vi.mock("../../../bindings", () => ({
     listMembers: vi.fn(),
     rotationLists: vi.fn(async () => []),
     setMemberRole: vi.fn(async () => null),
+    renameMember: vi.fn(async () => null),
     addPerson: vi.fn(async () => ({ secrets: 3 })),
     removePerson: vi.fn(async () => ({ secrets: 31, rotate: [] })),
     previewRemove: vi.fn(),
@@ -121,6 +122,7 @@ it("members_page_admin_sees_actions_member_sees_a_read_only_list", async () => {
   expect(screen.getByRole("button", { name: "Add from key file…" })).toBeDisabled();
   await userEvent.setup().click(screen.getByRole("button", { name: "More actions for Marco" }));
   expect(await screen.findByRole("menuitem", { name: "Make admin" })).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("menuitem", { name: "Rename…" })).toHaveAttribute("aria-disabled", "true");
   expect(screen.getByRole("menuitem", { name: "Remove from vault…" })).toHaveAttribute("aria-disabled", "true");
   expect(screen.getByRole("menuitem", { name: "Copy device fingerprints" })).not.toHaveAttribute(
     "aria-disabled",
@@ -159,6 +161,7 @@ it("a_persons_menu_makes_admin_copies_fingerprints_and_removes", async () => {
   await user.click(await screen.findByRole("button", { name: "More actions for Marco" }));
   const items = (await screen.findAllByRole("menuitem")).map((m) => m.textContent);
   expect(items).toEqual([
+    "Rename…",
     "Make admin",
     "Replace devices from key file…",
     "Copy device fingerprints",
@@ -470,4 +473,24 @@ it("members_page_says_who_can_see_what", async () => {
   expect(who).toHaveTextContent(
     "Every member can see and change everything in this vault. Anyone with access to the repository can see host names, addresses, usernames and who is on the team; passwords, keys and one-time code secrets stay encrypted to members' devices. If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
   );
+});
+
+/** Owner T9e: an admin renames a member; a name someone else has is refused as you type. */
+it("an_admin_renames_a_member_and_a_taken_name_is_refused", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  render(<Members vault={vault} />);
+  await user.click(await screen.findByRole("button", { name: "More actions for Marco" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Rename…" }));
+  const box = await screen.findByRole("dialog", { name: "Rename Marco" });
+  const input = within(box).getByRole("textbox", { name: "Name" });
+  await user.clear(input);
+  await user.type(input, "priya");
+  expect(within(box).getByRole("alert")).toHaveTextContent("Priya is already in Platform team. Pick another name.");
+  expect(within(box).getByRole("button", { name: "Rename" })).toBeDisabled();
+  await user.clear(input);
+  await user.type(input, "  Marco Rossi ");
+  await user.click(within(box).getByRole("button", { name: "Rename" }));
+  expect(commands.renameMember).toHaveBeenCalledWith("t1", "m", "Marco Rossi");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });

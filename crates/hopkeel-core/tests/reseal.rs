@@ -439,6 +439,8 @@ fn non_admin_member_changes_are_refused_in_core() {
     assert_eq!(e.kind(), "Forbidden", "{e}");
     let e = v.remove_person(t.ana.ks.person(), &|_, _| {}).unwrap_err();
     assert_eq!(e.kind(), "Forbidden", "{e}");
+    let e = v.rename_member(t.ana.ks.person(), "Ana B").unwrap_err();
+    assert_eq!(e.kind(), "Forbidden", "{e}");
     assert_eq!(head(&v), before, "nothing was committed");
 }
 
@@ -2524,4 +2526,32 @@ fn a_reseal_that_would_fail_is_refused_before_the_bump() {
     assert_eq!(head(&v), old);
     assert_eq!(format_at(&v, &head(&v)), "1.0");
     assert_eq!(v.format_version(), "1.0");
+}
+
+/// An admin renames a member in one signed change; the name must be new to the vault and not empty.
+#[test]
+fn an_admin_renames_a_member_and_the_name_must_be_free() {
+    let mut t = team();
+    let before = head(&t.v);
+    let marco = t.marco.ks.person();
+    let paths = t.v.rename_member(marco, "  Marco Rossi ").unwrap();
+    let h = head(&t.v);
+    assert_eq!(parent(&t.v, &h), before, "one commit");
+    assert!(
+        !paths.iter().any(|p| p.starts_with("secrets")),
+        "nothing re-sealed"
+    );
+    assert_eq!(t.v.policy().member(marco).unwrap().name, "Marco Rossi");
+    assert_verifies(&t.v, &t.priya.ks);
+    assert!(
+        t.v.rename_member(marco, "Marco Rossi").unwrap().is_empty(),
+        "same name: no change"
+    );
+    let ana = t.v.policy().member(t.ana.ks.person()).unwrap().name.clone();
+    let e = t.v.rename_member(marco, &ana.to_uppercase()).unwrap_err();
+    assert_eq!(e.kind(), "Conflict", "{e}");
+    assert!(e.to_string().contains(&ana), "{e}");
+    let e = t.v.rename_member(marco, " \u{202e} ").unwrap_err();
+    assert_eq!(e.kind(), "InvalidInput", "{e}");
+    assert_eq!(head(&t.v), h);
 }
