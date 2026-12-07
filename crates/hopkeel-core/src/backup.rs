@@ -203,7 +203,19 @@ pub fn prune(root: &Path, keep: Option<u64>, now: u64) -> Result<usize> {
     }
     let mut gone = 0;
     let mut all = list(root)?;
-    // The newest restore's copy of what was there is kept and not counted; older ones go.
+    let ahead = now.saturating_add(TODAYISH);
+    // A restore's copy dated ahead by a clock that was wrong is kept, so it's moved to now: never dated in the
+    // future for good (nor the clock note shown for good). A failed rename leaves it as it was.
+    for b in &mut all {
+        if b.at > ahead && restore_no(b).is_some() {
+            let at = free_at(root, now);
+            let path = dir(root).join(at.to_string());
+            if std::fs::rename(&b.path, &path).is_ok() {
+                *b = Backup { path, at };
+            }
+        }
+    }
+    all.sort_by_key(|b| std::cmp::Reverse(b.at));
     // The newest restores' copies of what was there are kept and not counted; older ones go.
     let mut marked: Vec<(u64, u64)> = all
         .iter()
@@ -219,7 +231,6 @@ pub fn prune(root: &Path, keep: Option<u64>, now: u64) -> Result<usize> {
             false
         }
     });
-    let ahead = now.saturating_add(TODAYISH);
     // Newest first, with copies dated ahead after the rest (`list` is newest first; the sort is stable).
     all.sort_by_key(|b| b.at > ahead);
     let mut kept = 0;
@@ -494,7 +505,7 @@ mod tests {
                 daily(&r, T + d * DAY, T + d * DAY - 3600).unwrap();
             }
             std::fs::write(r.join("vault.txt"), "only here").unwrap();
-            let before = restore(&r, T + 3 * DAY, at_restore).unwrap();
+            restore(&r, T + 3 * DAY, at_restore).unwrap();
             assert!(
                 !r.join(BEFORE_RESTORE).exists(),
                 "the marker stays in the copy"
@@ -504,8 +515,22 @@ mod tests {
                 manual(&r, T + d * DAY + 60, T + d * DAY - 3600).unwrap();
             }
             let all = list(&r).unwrap();
-            assert!(all.contains(&before), "kept at {at_restore}");
-            assert_eq!(read(&before.path.join("vault.txt")), "only here");
+            // Dated ahead by a wrong clock, it was moved to the day the clock was right again.
+            let before = all
+                .iter()
+                .find(|b| restore_no(b) == Some(1))
+                .cloned()
+                .expect("kept");
+            assert!(
+                before.at <= T + 30 * DAY,
+                "never left dated in the future: {}",
+                before.at
+            );
+            assert_eq!(
+                read(&before.path.join("vault.txt")),
+                "only here",
+                "kept at {at_restore}"
+            );
             assert_eq!(all.len(), KEEP + 1, "not counted among the seven");
             // The wrong backup picked twice, then the right one: what was there before the first is still kept.
             let again = restore(&r, T + 29 * DAY, T + 30 * DAY).unwrap();
