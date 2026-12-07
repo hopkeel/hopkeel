@@ -131,13 +131,13 @@ it("the identity editor: a pasted key is dirty, and a fresh new identity starts 
   render(<EditorFlyover />);
   act(() => requestEditor({ kind: "identity", id: null }));
   expect(screen.getByRole("dialog", { name: "New identity" })).toBeInTheDocument();
-  await userEvent.click(screen.getByLabelText("Import file or paste"));
+  await userEvent.click(screen.getByRole("radio", { name: "Import file or paste" }));
   await userEvent.type(screen.getByLabelText("Paste a private key"), "-----BEGIN KEY");
   act(() => requestEditor({ kind: "identity", id: "i1" }));
   await userEvent.click(await screen.findByRole("button", { name: "Discard" }));
   expect(await screen.findByDisplayValue("root")).toBeInTheDocument();
   act(() => requestEditor({ kind: "identity", id: null }));
-  await userEvent.click(screen.getByLabelText("Import file or paste"));
+  await userEvent.click(screen.getByRole("radio", { name: "Import file or paste" }));
   expect(screen.getByLabelText("Paste a private key")).toHaveValue("");
 });
 

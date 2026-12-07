@@ -5,6 +5,7 @@ import { SavedIn } from "../hosts/common";
 import { errText, useCreateTarget, useHosts } from "../../state/hosts";
 import { parseHostPort, type HostPort } from "./hostPort";
 import { KIND_LABEL, isLoopback, startTunnel, useTunnels } from "./store";
+import { rovingTo } from "../../app/Segmented";
 
 /** Whose tunnels: a saved host's, or a folder's (inherited by every host below). */
 export type Owner = { hostId: string; hostLabel: string } | { folder: string[] };
@@ -92,13 +93,23 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
     <section aria-label="New tunnel" className="tun-new">
       <h4>New tunnel</h4>
       <div role="radiogroup" aria-label="Type" className="tun-kinds">
-        {KINDS.map((k) => (
+        {KINDS.map((k, i) => (
           <button
             key={k.kind}
             type="button"
             role="radio"
             aria-checked={kind === k.kind}
+            // One Tab stop (A-03): the chosen type; the arrows, Home and End choose and move.
+            tabIndex={kind === k.kind ? 0 : -1}
             onClick={() => setKind(k.kind)}
+            onKeyDown={(e) => {
+              const to = rovingTo(e.key, i, KINDS.length);
+              const next = to === null ? undefined : KINDS[to];
+              if (!next) return;
+              e.preventDefault();
+              setKind(next.kind);
+              e.currentTarget.parentElement?.querySelectorAll<HTMLElement>("button")[to ?? 0]?.focus();
+            }}
           >
             {k.text}
           </button>

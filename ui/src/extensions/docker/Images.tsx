@@ -7,6 +7,7 @@ import { otherTags, unusedOf, usedBy, usersOf, type Image } from "./imageList";
 import { fmtSize, type Container, type Df } from "./parse";
 import type { DockerCtx } from "./ui";
 import { MENU_ICON } from "../../app/menuIcons";
+import { Segmented } from "../../app/Segmented";
 
 /** How menus and dialogs name a row: its shown name, with the id for a dangling image ("<none> · 7d1e0f3a9b2c"). */
 const label = (i: Image) => (i.repo ? i.name : `${i.name} · ${i.id}`);
@@ -250,14 +251,16 @@ export function DockerBar({
   const [prune, setPrune] = useState(false);
   return (
     <div className="dk-listbar">
-      <div className="seg" role="group" aria-label="Docker list">
-        <button aria-pressed={tab === "containers"} onClick={() => onTab("containers")}>
-          Containers
-        </button>
-        <button aria-pressed={tab === "images"} onClick={() => onTab("images")}>
-          Images
-        </button>
-      </div>
+      <Segmented
+        mode="pressed"
+        aria-label="Docker list"
+        options={[
+          { value: "containers", label: "Containers" },
+          { value: "images", label: "Images" },
+        ]}
+        value={tab}
+        onChange={onTab}
+      />
       <span className="dk-grow" />
       {tab === "images" && images && (
         <button className="sp-btn" onClick={() => setPrune(true)}>

@@ -8,6 +8,7 @@ import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue }
 import { openVault, setSetup } from "./store";
 import "./vaults.css";
 import { WhoCanSee } from "./WhoCanSee";
+import { Segmented } from "../../app/Segmented";
 
 type Mode = "clone" | "create";
 type Failure = { msg: string; notEmpty: boolean };
@@ -206,23 +207,20 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
             )}
           </div>
         )}
-        <div className="seg" role="radiogroup" aria-label="Team vault">
-          {(["clone", "create"] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              role="radio"
-              aria-checked={mode === m}
-              disabled={busy}
-              onClick={() => {
-                setMode(m);
-                setFail(null);
-              }}
-            >
-              {m === "clone" ? "Clone existing" : "Create new"}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          mode="radio"
+          aria-label="Team vault"
+          options={[
+            { value: "clone", label: "Clone existing" },
+            { value: "create", label: "Create new" },
+          ]}
+          value={mode}
+          disabled={busy}
+          onChange={(m) => {
+            setMode(m);
+            setFail(null);
+          }}
+        />
         <p>
           {mode === "clone"
             ? "A team vault lives on a sync server your team shares. Hopkeel downloads it, checks who signed every change, and only then shows its hosts."

@@ -31,3 +31,16 @@ it("an identity's context menu offers Edit, which opens its editor (A-09)", asyn
   await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit…" }));
   expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
 });
+
+it("the_sub_tabs_take_home_and_end_as_well_as_the_arrows", async () => {
+  render(<Keychain />);
+  const tabs = screen.getAllByRole("tab");
+  tabs[0]?.focus();
+  await userEvent.keyboard("{End}");
+  expect(tabs[tabs.length - 1]).toHaveAttribute("aria-selected", "true");
+  expect(tabs[tabs.length - 1]).toHaveFocus();
+  await userEvent.keyboard("{Home}");
+  expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(tabs[tabs.length - 1]).toHaveFocus();
+});

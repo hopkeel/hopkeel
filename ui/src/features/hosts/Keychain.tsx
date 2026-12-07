@@ -9,6 +9,7 @@ import "./hosts.css";
 import { Icon } from "../../app/icons";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { MENU_ICON } from "../../app/menuIcons";
+import { rovingTo } from "../../app/Segmented";
 
 const SUBS = ["Identities", "Keys", "Known hosts"] as const;
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
@@ -47,11 +48,10 @@ export function Keychain() {
   }
 
   function onKey(e: KeyboardEvent) {
-    const i = SUBS.indexOf(sub);
-    const to = { ArrowRight: i + 1, ArrowLeft: i - 1 }[e.key];
-    if (to === undefined) return;
-    const next = SUBS[(to + SUBS.length) % SUBS.length];
+    const to = rovingTo(e.key, SUBS.indexOf(sub), SUBS.length);
+    const next = to === null ? undefined : SUBS[to];
     if (!next) return;
+    e.preventDefault();
     setSub(next);
     list.current?.querySelector<HTMLElement>(`[data-sub="${next}"]`)?.focus();
   }

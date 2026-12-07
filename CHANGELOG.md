@@ -22,6 +22,11 @@ All notable changes to Hopkeel are recorded here. The format follows
   key's, vault's, person's or device's name. Making a new recovery key asks for "new key", and
   starting your personal vault again asks for "start again". Hosts, folders, snippets, tunnels and
   known hosts keep the single confirm.
+- **Every segmented choice works from the keyboard.** Tab reaches the chosen segment, the arrow
+  keys move along (choosing as they go where it is a setting), and Home and End jump to the ends:
+  sign-in method, clone or create, key source, tunnel type, clipboard sharing, conflict picks and
+  the Keychain's sections now take them too. The Theme switch and the rail's Show filter look like
+  the other segmented controls, and a picked segment no longer turns bold.
 
 ### Fixed
 

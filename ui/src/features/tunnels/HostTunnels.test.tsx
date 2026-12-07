@@ -23,6 +23,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { HostTunnels } from "./HostTunnels";
+import { TunnelForm } from "./TunnelForm";
 import { useTunnels } from "./store";
 import { useHosts } from "../../state/hosts";
 
@@ -185,4 +186,25 @@ it("a tunnel row's context menu has its buttons' actions; an inherited row has n
   fireEvent.contextMenu(item("metrics") ?? document.body);
   await screen.findByRole("menu", { name: "Actions for tunnel metrics" });
   expect(names()).toEqual(["Start"]);
+});
+
+it("the_tunnel_type_radios_take_the_arrow_keys_home_and_end", async () => {
+  render(<TunnelForm hostId="h1" hostLabel="db" onDone={() => {}} />);
+  const type = screen.getByRole("radiogroup", { name: "Type" });
+  const local = within(type).getByRole("radio", { name: /^Local/ });
+  expect(
+    within(type)
+      .getAllByRole("radio")
+      .map((r) => r.tabIndex),
+  ).toEqual([0, -1, -1]);
+  local.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(within(type).getByRole("radio", { name: /^Remote/ })).toBeChecked();
+  expect(within(type).getByRole("radio", { name: /^Remote/ })).toHaveFocus();
+  await userEvent.keyboard("{End}");
+  expect(within(type).getByRole("radio", { name: "SOCKS proxy" })).toBeChecked();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(local).toBeChecked();
+  await userEvent.keyboard("{Home}");
+  expect(local).toHaveFocus();
 });

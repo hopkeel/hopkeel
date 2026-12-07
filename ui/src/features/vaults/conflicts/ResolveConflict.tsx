@@ -8,6 +8,7 @@ import { AutoRow, EarlierMine, FieldRow, fromOther, sideHeads, type Pick } from 
 import { keepUnchanged, keyOf, lead, outcome } from "./copy";
 import { announceResolved, loadConflicts, useConflicts } from "./store";
 import "./conflicts.css";
+import { Segmented } from "../../../app/Segmented";
 
 /** Resolve conflict (M3Conflicts): one conflicted file's fields beside both sides; Mine, Theirs or Edit per field, then
  * one signed change and a sync. Cancel and Escape change nothing; Tab stays inside while it is open. */
@@ -130,14 +131,17 @@ export function ResolveConflict({
         <>
           <p className="cf-lead">{lead(d)}</p>
           {!d.whole_file && (
-            <div className="seg cf-show" role="group" aria-label="Show">
-              <button type="button" aria-pressed={!whole} onClick={() => setWhole(false)}>
-                Conflicts only
-              </button>
-              <button type="button" aria-pressed={whole} onClick={() => setWhole(true)}>
-                Whole host
-              </button>
-            </div>
+            <Segmented
+              mode="pressed"
+              className="cf-show"
+              aria-label="Show"
+              options={[
+                { value: "conflicts", label: "Conflicts only" },
+                { value: "whole", label: "Whole host" },
+              ]}
+              value={whole ? "whole" : "conflicts"}
+              onChange={(v) => setWhole(v === "whole")}
+            />
           )}
           <section className="cf-sec" aria-label={`${d.host_label} fields`}>
             {rows.map(({ el }) =>

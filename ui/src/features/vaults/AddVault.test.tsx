@@ -219,3 +219,15 @@ it("setup_says_who_can_see_what", () => {
     r.unmount();
   }
 });
+
+it("the_clone_or_create_choice_takes_the_arrow_keys", async () => {
+  render(<AddVault mode="clone" onClose={() => {}} />);
+  const clone = screen.getByRole("radio", { name: "Clone existing" });
+  expect(screen.getByRole("radio", { name: "Create new" })).toHaveAttribute("tabindex", "-1");
+  clone.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(screen.getByRole("radio", { name: "Create new" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "Create new" })).toHaveFocus();
+  await userEvent.keyboard("{Home}");
+  expect(clone).toBeChecked();
+});

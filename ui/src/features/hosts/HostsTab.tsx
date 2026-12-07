@@ -40,6 +40,7 @@ import "./hosts.css";
 import { useRuns } from "../snippets/runs";
 import { IconButton } from "../../app/icons";
 import { openVault, showVault } from "../vaults/store";
+import { Segmented } from "../../app/Segmented";
 
 type Dlg =
   | { k: "view"; view: ViewForm | null }
@@ -460,10 +461,16 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
               )}
             </nav>
             <div className="toolbar" role="toolbar" aria-label="Hosts actions">
-              <div className="seg" role="group" aria-label="Layout">
-                <IconButton icon="list" label="List" aria-pressed={view === "list"} onClick={() => setView("list")} />
-                <IconButton icon="grid" label="Grid" aria-pressed={view === "grid"} onClick={() => setView("grid")} />
-              </div>
+              <Segmented
+                mode="pressed"
+                aria-label="Layout"
+                options={[
+                  { value: "list", label: "List", icon: "list" },
+                  { value: "grid", label: "Grid", icon: "grid" },
+                ]}
+                value={view}
+                onChange={setView}
+              />
               {sel.kind === "folder" && path.length > 0 && (
                 <>
                   <IconButton

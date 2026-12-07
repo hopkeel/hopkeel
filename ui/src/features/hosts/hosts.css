@@ -212,58 +212,9 @@ textarea {
   flex-wrap: wrap;
   align-items: center;
 }
-.seg {
-  display: inline-flex;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  overflow: hidden;
-}
-/* `.editor .seg label` outranks `.editor label` (a column), so a segment stays one row inside editors too. */
-.seg button,
-.seg label,
-.editor .seg label {
-  flex-direction: row;
-  height: 28px;
-  padding: 0 10px;
-  background: transparent;
-  color: var(--text-dim);
-  border: 0;
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.seg .ibtn {
-  width: 30px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-}
-.seg [aria-pressed="true"],
-.seg label[data-on="true"] {
-  /* The selected-row tint, not --line: in light, --line on white was hard to tell from the rest (owner
-     feedback 2026-12-07, Sealed token vs Git credential helper). */
-  background: var(--selected-bg);
-  color: var(--text);
-  /* An indicator line at >= 3:1 (the tint alone is too faint to be the only cue); no weight change, so the
-     segment doesn't change width when picked. */
-  box-shadow: inset 0 -2px 0 var(--selected-line);
-}
 /* Content width, not stretched across an editor's column. */
 .editor .seg {
   align-self: flex-start;
-}
-.seg input[type="radio"] {
-  position: absolute;
-  opacity: 0;
-  width: 1px;
-  height: 1px;
-}
-.seg label:focus-within {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
 }
 .filter {
   height: 34px;
@@ -650,12 +601,6 @@ textarea {
   border-radius: 6px;
   cursor: pointer;
   font: inherit;
-}
-.subtabs [aria-selected="true"] {
-  background: var(--selected-bg);
-  /* As .seg: the tint plus a >= 3:1 line; --line alone was too faint in light. */
-  box-shadow: inset 0 -2px 0 var(--selected-line);
-  color: var(--text);
 }
 /* One vault in view: which vault, said once and quietly, at the header's end. */
 .kc-in {

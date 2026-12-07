@@ -1,6 +1,7 @@
 import type { ConflictAutoDto, ConflictDto, ConflictFieldDto } from "../../../bindings";
 import { when } from "../changes/actions";
 import { keyOf, otherSide } from "./copy";
+import { Segmented } from "../../../app/Segmented";
 
 export type Pick = "mine" | "theirs" | "edit";
 
@@ -18,7 +19,6 @@ export function sideHeads(d: ConflictDto): readonly [string, string] {
   return [mine, `Theirs · ${who}${d.theirs_at === null ? "" : ` ${when(d.theirs_at)}`}`];
 }
 
-const STEP: Partial<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 const PICK_LABEL: Record<Pick, string> = { mine: "Mine", theirs: "Theirs", edit: "Edit" };
 
 /** "from Priya", "from laptop-2" or "from the server". */
@@ -70,30 +70,13 @@ export function FieldRow({
         </div>
       </div>
       <div className="cf-picks">
-        <div className="seg" role="radiogroup" aria-label={`Keep for ${f.label}`}>
-          {picks.map((p) => (
-            <button
-              key={p}
-              type="button"
-              role="radio"
-              aria-checked={pick === p}
-              // One Tab stop (A-03): the chosen one, else the first.
-              tabIndex={(pick ?? picks[0]) === p ? 0 : -1}
-              data-pick={p}
-              onClick={() => onPick(p)}
-              onKeyDown={(e) => {
-                const step = STEP[e.key];
-                if (!step) return;
-                e.preventDefault();
-                const next = picks[(picks.indexOf(p) + step + picks.length) % picks.length] ?? p;
-                onPick(next);
-                e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-pick="${next}"]`)?.focus();
-              }}
-            >
-              {PICK_LABEL[p]}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          mode="radio"
+          aria-label={`Keep for ${f.label}`}
+          options={picks.map((p) => ({ value: p, label: PICK_LABEL[p] }))}
+          value={pick}
+          onChange={onPick}
+        />
       </div>
       {pick === "edit" && (
         <input

@@ -13,6 +13,7 @@ import {
 import { useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { markEditorGone, reloadFailed, reloadLanded, useUi } from "../../state/ui";
 import { BlockedHint, SavedIn, Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
+import { Segmented } from "../../app/Segmented";
 
 const METHODS: [AuthType, string, string][] = [
   ["key", "SSH key", "Recommended"],
@@ -250,20 +251,17 @@ export function IdentityEditor({
         {auth === "key" && (
           <fieldset className="sub">
             <legend>Key</legend>
-            <div role="radiogroup" aria-label="Key source" className="seg">
-              {(
-                [
-                  ["generate", "Generate new"],
-                  ["saved", "Use a saved key"],
-                  ["import", "Import file or paste"],
-                ] as const
-              ).map(([m, t]) => (
-                <label key={m} data-on={keyMode === m}>
-                  <input type="radio" name="keymode" checked={keyMode === m} onChange={() => setKeyMode(m)} />
-                  {t}
-                </label>
-              ))}
-            </div>
+            <Segmented
+              mode="radio"
+              aria-label="Key source"
+              options={[
+                { value: "generate", label: "Generate new" },
+                { value: "saved", label: "Use a saved key" },
+                { value: "import", label: "Import file or paste" },
+              ]}
+              value={keyMode}
+              onChange={setKeyMode}
+            />
             {keyMode === "generate" && (
               <label>
                 Key type

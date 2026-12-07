@@ -2,9 +2,9 @@ import { useRef, useSyncExternalStore, type KeyboardEvent } from "react";
 import { setSetting, useSettings } from "../../state/tabs";
 import { onTheme, resolvedTheme } from "../../theme/theme";
 import { THEMES, THEME_IDS, type TermThemeSetting, type ThemeId } from "../terminal/themes";
+import { rovingTo } from "../../app/Segmented";
 
 const ORDER: readonly TermThemeSetting[] = ["follow", ...THEME_IDS];
-const STEP: Partial<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
 /** Settings › General › Terminal theme: a radio card per option, each previewing its real palette. */
 export function TermThemePicker({ labelledBy }: Readonly<{ labelledBy: string }>) {
@@ -20,9 +20,7 @@ export function TermThemePicker({ labelledBy }: Readonly<{ labelledBy: string }>
     cards.current[n]?.focus();
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    const at = ORDER.indexOf(value);
-    const step = STEP[e.key];
-    const to = step !== undefined ? at + step : e.key === "Home" ? 0 : e.key === "End" ? ORDER.length - 1 : null;
+    const to = rovingTo(e.key, ORDER.indexOf(value), ORDER.length);
     if (to === null) return;
     e.preventDefault();
     pick(to);

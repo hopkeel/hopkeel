@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import type { AuthDto } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { IconButton } from "../../app/icons";
+import { Segmented } from "../../app/Segmented";
 
 export type SignInChoice = "agent" | "identity" | "helper" | "token";
 export type SignInValue = { choice: SignInChoice; identity: string; token: string };
@@ -65,21 +66,15 @@ export function SignIn({
   const host = url.trim().match(/^(?:[a-z+]+:\/\/)?(?:[^@/]*@)?([^:/]+)/i)?.[1] ?? "the remote";
   return (
     <div className="v-signin">
-      <div className="seg" role="radiogroup" aria-label="Sign in with">
-        {CHOICES[isHttps(url) ? "https" : "ssh"]
+      <Segmented
+        mode="radio"
+        aria-label="Sign in with"
+        options={CHOICES[isHttps(url) ? "https" : "ssh"]
           .filter(([c]) => !noIdentity || c !== "identity")
-          .map(([c, label]) => (
-            <button
-              key={c}
-              type="button"
-              role="radio"
-              aria-checked={choice === c}
-              onClick={() => onChange({ ...value, choice: c })}
-            >
-              {label}
-            </button>
-          ))}
-      </div>
+          .map(([c, label]) => ({ value: c, label }))}
+        value={choice}
+        onChange={(c) => onChange({ ...value, choice: c })}
+      />
       {choice === "identity" && (
         <label>
           Identity

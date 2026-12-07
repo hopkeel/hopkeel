@@ -16,6 +16,7 @@ import { TerminalInput } from "./TerminalInput";
 import { Highlighting } from "./Highlighting";
 import { TermThemePicker } from "./TermThemePicker";
 import { TabsSetting } from "./TabsSetting";
+import { Segmented } from "../../app/Segmented";
 
 const SECTIONS = ["General", "Security", "Devices", "Extensions", "Vaults", "Remote desktop", "About"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -129,13 +130,13 @@ function General() {
         <h3>Appearance</h3>
         <div className="set-row">
           <span className="set-label">Theme</span>
-          <div className="set-seg" role="group" aria-label="Theme">
-            {THEMES.map(([id, label]) => (
-              <button key={id} aria-pressed={theme === id} onClick={() => setTheme(id)}>
-                {label}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            mode="pressed"
+            aria-label="Theme"
+            options={THEMES.map(([value, label]) => ({ value, label }))}
+            value={theme}
+            onChange={setTheme}
+          />
         </div>
         <TabsSetting />
       </div>

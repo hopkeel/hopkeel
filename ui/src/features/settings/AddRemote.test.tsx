@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -138,4 +138,14 @@ it("an_unreachable_server_or_a_moved_repository_shows_its_own_text", async () =>
     expect(alert).not.toHaveTextContent("Check the sync address");
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   }
+});
+
+it("the_sign_in_choice_takes_the_arrow_keys", async () => {
+  render(<AddRemote onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Sync address"), URL);
+  const group = screen.getByRole("radiogroup", { name: "Sign in with" });
+  within(group).getByRole("radio", { name: "SSH agent" }).focus();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(within(group).getByRole("radio", { name: "Identity from the Keychain" })).toBeChecked();
+  expect(within(group).getByRole("radio", { name: "Identity from the Keychain" })).toHaveFocus();
 });

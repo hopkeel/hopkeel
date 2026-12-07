@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
 import type { GuacClipboard } from "../../bindings";
+import { Segmented } from "../../app/Segmented";
 
 const CHOICES: readonly [GuacClipboard, string][] = [
   ["Off", "Off"],
@@ -7,7 +8,6 @@ const CHOICES: readonly [GuacClipboard, string][] = [
   ["ToRemote", "To the remote"],
   ["Both", "Both ways"],
 ];
-const STEP: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
 const NOTES: Readonly<Record<GuacClipboard, string>> = {
   Off: "Nothing is shared.",
@@ -51,31 +51,13 @@ export function ClipboardChoice({
         </span>
         <span className="set-note">{NOTES[shown]}</span>
       </div>
-      <div className="seg" role="radiogroup" aria-labelledby={id}>
-        {CHOICES.map(([c, label]) => (
-          <button
-            key={c}
-            type="button"
-            role="radio"
-            aria-checked={shown === c}
-            // One Tab stop (A-03): the chosen one.
-            tabIndex={shown === c ? 0 : -1}
-            data-pick={c}
-            onClick={() => pick(c)}
-            onKeyDown={(e) => {
-              const step = STEP[e.key];
-              if (!step) return;
-              e.preventDefault();
-              const at = CHOICES.findIndex(([x]) => x === c);
-              const next = CHOICES[(at + step + CHOICES.length) % CHOICES.length]?.[0] ?? c;
-              pick(next);
-              e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-pick="${next}"]`)?.focus();
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <Segmented
+        mode="radio"
+        aria-labelledby={id}
+        options={CHOICES.map(([c, label]) => ({ value: c, label }))}
+        value={shown}
+        onChange={pick}
+      />
     </div>
   );
 }

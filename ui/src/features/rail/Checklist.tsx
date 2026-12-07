@@ -3,6 +3,7 @@ import { useExtVersion } from "../../extensions/prefs";
 import { openExtensionSettings, setCardsOpen } from "../../state/ui";
 import { listRailCards, type RailCard } from "./cards";
 import { isHidden, orderedCards, resetCards, setHidden, useRailPrefs } from "./prefs";
+import { Segmented } from "../../app/Segmented";
 
 /** Six-dot drag handle, shared with the Cards… checklist rows. */
 export const GripIcon = () => (
@@ -119,13 +120,14 @@ export function Checklist({
         value={q}
         onChange={(e) => setQ(e.target.value)}
       />
-      <div role="group" aria-label="Show" className="pop-seg">
-        {SEGS.map(([id, label]) => (
-          <button key={id} aria-pressed={seg === id} onClick={() => setSeg(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <Segmented
+        mode="pressed"
+        className="pop-seg"
+        aria-label="Show"
+        options={SEGS.map(([value, label]) => ({ value, label }))}
+        value={seg}
+        onChange={setSeg}
+      />
       <div className="pop-list">
         {rows.map((g) => {
           const on = g.all.filter((c) => !isHidden(hiddenMap, c)).length;
