@@ -58,6 +58,7 @@ All notable changes to Hopkeel are recorded here. The format follows
 - **A refused send says why.** When the repository refuses a send (a protected branch, a server
   hook), Hopkeel now shows the server's own reason, such as "not allowed to push to protected
   branch", not only "pre-receive hook declined".
+- Resetting your passphrase with the recovery key now shows the same strength meter as setup and Change passphrase.
 - **The picked option is clear in the light theme.** In choices such as "Git credential helper"
   and "Sealed token", the selected one was hard to tell apart on a light background. It now has a
   tint and a line under it.

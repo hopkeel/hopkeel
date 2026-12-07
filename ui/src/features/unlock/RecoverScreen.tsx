@@ -3,7 +3,7 @@ import { isAppError } from "../../app/guards";
 import { commands, type DeviceDto, type Recovered } from "../../bindings";
 import { AskOtherDevice, ConfirmReplace, RecoverDone, UseOtherDevice } from "./RecoverSteps";
 import { GateMark } from "./GateMark";
-import { length, MIN } from "./passphrase";
+import { LABELS, length, MIN, StrengthMeter, strength } from "./passphrase";
 import "./unlock.css";
 
 const MESSAGES: Record<string, string> = {
@@ -149,6 +149,8 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
           New passphrase
           <input type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} />
         </label>
+        <StrengthMeter value={pass} />
+        <p aria-hidden="true">{pass ? LABELS[strength(pass)] : " "}</p>
         <label>
           Confirm new passphrase
           <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />

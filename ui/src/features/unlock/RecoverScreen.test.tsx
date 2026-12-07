@@ -159,3 +159,11 @@ it("the replace confirm focuses Cancel, not the danger button", async () => {
   await screen.findByRole("button", { name: "Replace history" });
   expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
 });
+
+it("the new passphrase shows the same strength meter as setup", async () => {
+  render(<RecoverScreen onUnlocked={() => {}} onCancel={() => {}} />);
+  const meter = screen.getByRole("meter", { name: "Passphrase strength" });
+  expect(meter).toHaveAttribute("aria-valuetext", "Empty");
+  await userEvent.type(screen.getByLabelText("New passphrase"), "short");
+  expect(meter).toHaveAttribute("aria-valuetext", "Too short");
+});
