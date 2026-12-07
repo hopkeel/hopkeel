@@ -166,7 +166,11 @@ it("history_rewritten_and_refused_are_keyed_action_items_deduped_and_resolved_on
     title: "3 of your changes weren't accepted in Platform team",
     actions: [{ label: "Details" }],
   });
-  onSyncEvent(ev({ state: { type: "PushFailed", reason: "the repository has changes you don't have yet" } }));
+  onSyncEvent(
+    ev({
+      state: { type: "PushFailed", reason: "the repository has changes you don't have yet", kind: "Ahead", said: null },
+    }),
+  );
   expect(items()).toEqual([]);
 });
 
