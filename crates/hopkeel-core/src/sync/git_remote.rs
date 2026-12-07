@@ -131,30 +131,46 @@ fn local_cas(path: &Path, old: Option<Oid>, new: Oid) -> Result<bool> {
 }
 
 /// `rejected` text from the server that means "fetch first".
-/// The most of a server's `remote:` text read during one push.
+/// The most of a server's `remote:` text kept from one push: the last of it, where a hook's reason comes.
 const SAID_BYTES: usize = 16 << 10;
 /// The most of it shown: a hook's reason is a line or two.
 const SAID_CHARS: usize = 400;
+/// The last lines of it shown.
+const SAID_LINES: usize = 6;
+/// git's own progress lines, which say nothing about a refusal.
+const PROGRESS: [&str; 11] = [
+    "Enumerating objects",
+    "Counting objects",
+    "Compressing objects",
+    "Writing objects",
+    "Delta compression",
+    "Total ",
+    "Resolving deltas",
+    "Receiving objects",
+    "Unpacking objects",
+    "Checking connectivity",
+    "Processing ",
+];
 
-/// What a server said during a push, for a person to read: progress lines ("Resolving deltas: 100%")
-/// dropped, terminal colours and control characters stripped, a password in a URL taken out, one line,
-/// at most [`SAID_CHARS`]. `None` when it said nothing else.
+/// What a server said during a push, for a person to read: git's progress lines dropped, terminal colours and
+/// control characters stripped, anything that looks like a secret hidden ([`redact`]), its last [`SAID_LINES`]
+/// lines on one line, at most [`SAID_CHARS`] (the end kept). `None` when it said nothing else.
 fn server_said(raw: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(raw);
     let mut lines: Vec<String> = Vec::new();
     for l in text.split(['\r', '\n']) {
-        let l = crate::change::summary::clean(&no_ansi(l));
-        let l = no_userinfo(l.trim());
-        let progress = l.contains("% (") || l.ends_with(", done.");
-        if !l.is_empty() && !progress && !lines.contains(&l) {
+        let l = redact(crate::change::summary::clean(&no_ansi(l)).trim());
+        if !l.is_empty() && !PROGRESS.iter().any(|p| l.starts_with(p)) && !lines.contains(&l) {
             lines.push(l);
         }
     }
-    let all = lines.join(" ");
-    let mut out: String = all.chars().take(SAID_CHARS).collect();
-    if out.len() < all.len() {
-        out.push('…');
-    }
+    let all = lines[lines.len().saturating_sub(SAID_LINES)..].join(" ");
+    let n = all.chars().count();
+    let out = if n > SAID_CHARS {
+        format!("…{}", all.chars().skip(n - SAID_CHARS).collect::<String>())
+    } else {
+        all
+    };
     (!out.is_empty()).then_some(out)
 }
 
@@ -179,22 +195,107 @@ fn no_ansi(s: &str) -> String {
     out
 }
 
-/// `s` with any `user:password@` after a `://` removed.
-fn no_userinfo(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find("://") {
-        out.push_str(&rest[..i + 3]);
-        rest = &rest[i + 3..];
-        let end = rest
-            .find(|c: char| c == '/' || c.is_whitespace())
-            .unwrap_or(rest.len());
-        if let Some(at) = rest[..end].rfind('@') {
-            rest = &rest[at + 1..];
-        }
+const HIDDEN: &str = "[hidden]";
+/// A query or `key=value` key that names a secret.
+const SECRET_KEYS: [&str; 8] = [
+    "token",
+    "pass",
+    "secret",
+    "key",
+    "auth",
+    "pwd",
+    "sig",
+    "credential",
+];
+/// Prefixes of well-known access tokens.
+const TOKEN_PREFIXES: [&str; 6] = ["glpat-", "ghp_", "gho_", "ghs_", "github_pat_", "xox"];
+
+/// `s` with anything that looks like a secret hidden, word by word: a URL's `user:password@` (with or without a
+/// scheme), the value of a `key=value` whose key names a secret (`private_token=`, `password=`), the word after
+/// `Bearer` or `Basic` (and after `token` when it looks like one), and a word with a well-known token prefix.
+fn redact(s: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for w in s.split_whitespace() {
+        let prev = out.last().map(|p| p.to_ascii_lowercase());
+        let tokenish = w.len() >= 16
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        let hide = match prev.as_deref() {
+            Some("bearer" | "basic") => true,
+            Some("token") => tokenish,
+            _ => TOKEN_PREFIXES.iter().any(|p| w.starts_with(p)),
+        };
+        out.push(if hide {
+            HIDDEN.to_owned()
+        } else {
+            no_secret_pairs(&no_userinfo(w))
+        });
     }
-    out.push_str(rest);
+    out.join(" ")
+}
+
+/// `w` with a `user:password@` taken out: after a `://`, from the authority (up to `/`, `?` or `#`); with no
+/// scheme, when a `:` comes before the first `@` and no `/` before it (`oauth2:TOKEN@host`, not `git@host:path`).
+fn no_userinfo(w: &str) -> String {
+    if let Some(i) = w.find("://") {
+        let (head, rest) = w.split_at(i + 3);
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        return match rest[..end].rfind('@') {
+            Some(at) => format!("{head}{}", &rest[at + 1..]),
+            None => w.to_owned(),
+        };
+    }
+    match w.find('@') {
+        Some(at) if w[..at].contains(':') && !w[..at].contains('/') => w[at + 1..].to_owned(),
+        _ => w.to_owned(),
+    }
+}
+
+/// `w` with the value of each `key=value` (split at `?`, `&` and `;`) hidden when the key names a secret.
+fn no_secret_pairs(w: &str) -> String {
+    let mut out = String::with_capacity(w.len());
+    for part in w.split_inclusive(['?', '&', ';']) {
+        let (body, sep) = match part.char_indices().last() {
+            Some((i, c)) if "?&;".contains(c) => (&part[..i], &part[i..]),
+            _ => (part, ""),
+        };
+        match body.split_once('=') {
+            Some((k, _))
+                if SECRET_KEYS
+                    .iter()
+                    .any(|s| k.to_ascii_lowercase().contains(s)) =>
+            {
+                out.push_str(k);
+                out.push('=');
+                out.push_str(HIDDEN);
+            }
+            _ => out.push_str(body),
+        }
+        out.push_str(sep);
+    }
     out
+}
+
+/// What one push did.
+#[derive(Debug, PartialEq, Eq)]
+enum Push {
+    Done,
+    /// The repository has changes this push didn't build on (libgit2's or the ref's own words).
+    Behind(String),
+    /// Refused for another reason; the text carries what the server said.
+    Refused(String),
+}
+
+/// A refusal in libgit2's or the ref's own words `m`, classified on those alone (a hook saying "only fast-forward
+/// allowed" is a refusal, not the repository being ahead); what the server `said` is added after.
+fn refusal(m: String, said: &[u8]) -> Push {
+    if behind(&m) {
+        return Push::Behind(m);
+    }
+    Push::Refused(match server_said(said) {
+        Some(r) => format!("{m}: the server said \"{r}\""),
+        None => m,
+    })
 }
 
 fn behind(msg: &str) -> bool {
@@ -238,7 +339,7 @@ impl GitRemote {
     /// Push `specs` over `remote` (connected or not); the server's per-ref refusal, if any. A refusal
     /// carries what the server said on the way (its `remote:` lines, e.g. a hook's reason), which
     /// libgit2 otherwise drops, leaving only "pre-receive hook declined".
-    fn push_on(remote: &mut Remote<'_>, specs: &[String]) -> Result<Option<String>> {
+    fn push_on(remote: &mut Remote<'_>, specs: &[String]) -> Result<Push> {
         let mut rejected = None;
         let mut said = Vec::new();
         let pushed = {
@@ -250,8 +351,10 @@ impl GitRemote {
                 Ok(())
             });
             cb.sideband_progress(|b| {
-                if said.len() < SAID_BYTES {
-                    said.extend_from_slice(b);
+                said.extend_from_slice(b);
+                // The tail is kept: a hook's reason comes after git's chatter.
+                if said.len() > 2 * SAID_BYTES {
+                    said.drain(..said.len() - SAID_BYTES);
                 }
                 true
             });
@@ -259,20 +362,19 @@ impl GitRemote {
             po.remote_callbacks(cb);
             remote.push(specs, Some(&mut po))
         };
-        let with = |m: String| match server_said(&said) {
-            Some(r) => format!("{m}: the server said \"{r}\""),
-            None => m,
-        };
         match pushed {
             // libgit2's own fast-forward check, whatever its wording.
             Err(e) if e.code() == ErrorCode::NotFastForward => {
-                Err(CoreError::Conflict("non-fast-forward".into()))
+                Ok(Push::Behind("non-fast-forward".into()))
             }
-            Err(e) => Err(match CoreError::from(e) {
-                CoreError::Store(m) => CoreError::Store(with(m)),
-                e => e,
-            }),
-            Ok(()) => Ok(rejected.map(with)),
+            Err(e) => match CoreError::from(e) {
+                CoreError::Store(m) => match refusal(m, &said) {
+                    Push::Refused(m) => Err(CoreError::Store(m)),
+                    p => Ok(p),
+                },
+                e => Err(e),
+            },
+            Ok(()) => Ok(rejected.map_or(Push::Done, |m| refusal(m, &said))),
         }
     }
 
@@ -390,8 +492,10 @@ impl GitRemote {
             if let Some(k) = &keep_spec {
                 let mut r = repo.remote_anonymous(url)?;
                 let refused = match Self::push_on(&mut r, std::slice::from_ref(k)) {
-                    Ok(None) => None,
-                    Ok(Some(m)) | Err(CoreError::Store(m)) | Err(CoreError::Conflict(m)) => Some(m),
+                    Ok(Push::Done) => None,
+                    Ok(Push::Refused(m) | Push::Behind(m))
+                    | Err(CoreError::Store(m))
+                    | Err(CoreError::Conflict(m)) => Some(m),
                     Err(e) => return Err(e),
                 };
                 if let Some(m) = refused {
@@ -433,7 +537,7 @@ impl GitRemote {
                 // Objects go over under a temporary ref; `main` then moves by compare-and-swap.
                 let tmp = format!("refs/hopkeel/push/{}", ulid::Ulid::generate());
                 let specs = vec![format!("+{head}:{tmp}")];
-                if let Some(m) = Self::push_on(&mut remote, &specs)? {
+                if let Push::Refused(m) | Push::Behind(m) = Self::push_on(&mut remote, &specs)? {
                     return Ok(PushOutcome::Rejected(m));
                 }
                 let moved = local_cas(path, tip, head);
@@ -447,21 +551,18 @@ impl GitRemote {
             }
             let spec = format!("{}{head}:{MAIN}", if force { "+" } else { "" });
             match Self::push_on(&mut remote, &[spec]) {
-                Err(CoreError::Store(m)) | Err(CoreError::Conflict(m)) if behind(&m) => {
-                    Ok(PushOutcome::RemoteAhead)
-                }
                 Err(e) => Err(e),
-                Ok(Some(m)) if behind(&m) => Ok(PushOutcome::RemoteAhead),
+                Ok(Push::Behind(_)) => Ok(PushOutcome::RemoteAhead),
                 // receive-pack reports a lost compare-and-swap only as "failed to update ref":
                 // the remote having moved since the check is what tells it apart.
-                Ok(Some(m)) => {
+                Ok(Push::Refused(m)) => {
                     if Self::main_now(url)? != tip {
                         Ok(PushOutcome::RemoteAhead)
                     } else {
                         Ok(PushOutcome::Rejected(m))
                     }
                 }
-                Ok(None) => Ok(PushOutcome::Pushed),
+                Ok(Push::Done) => Ok(PushOutcome::Pushed),
             }
         })?;
         if out == PushOutcome::Pushed {
@@ -508,10 +609,10 @@ impl GitRemote {
         let id = repo.commit(None, &sig, &sig, "hopkeel ref", &tree, &[])?;
         let spec = format!("+{id}:{name}");
         match self.call(|url| Self::push_on(&mut repo.remote_anonymous(url)?, &[spec]))? {
-            Some(m) => Err(CoreError::Conflict(format!(
+            Push::Refused(m) | Push::Behind(m) => Err(CoreError::Conflict(format!(
                 "the repository refused {name}: {m}"
             ))),
-            None => Ok(()),
+            Push::Done => Ok(()),
         }
     }
 
@@ -575,10 +676,10 @@ impl GitRemote {
         let (_scratch, repo) = Scratch::new()?;
         let spec = format!(":{name}");
         match self.call(|url| Self::push_on(&mut repo.remote_anonymous(url)?, &[spec]))? {
-            Some(m) => Err(CoreError::Conflict(format!(
+            Push::Refused(m) | Push::Behind(m) => Err(CoreError::Conflict(format!(
                 "the repository refused deleting {name}: {m}"
             ))),
-            None => Ok(()),
+            Push::Done => Ok(()),
         }
     }
 }
@@ -587,7 +688,7 @@ impl GitRemote {
 mod tests {
     use super::*;
 
-    /// A hook's reason is kept; progress, colours, control characters and a URL's password go.
+    /// A hook's reason is kept; git's progress, colours, control characters and a URL's password go.
     #[test]
     fn what_the_server_said_is_its_reason_only() {
         let raw = b"Resolving deltas:  50% (1/2)\rResolving deltas: 100% (2/2), done.\n\
@@ -602,8 +703,82 @@ mod tests {
             server_said(b"Counting objects: 100% (3/3), done.\r\n"),
             None
         );
+        assert_eq!(
+            server_said(b"coverage 80% (needs 90%)\n").as_deref(),
+            Some("coverage 80% (needs 90%)"),
+            "only git's own progress lines go"
+        );
         let long = server_said("x".repeat(2000).as_bytes()).unwrap();
         assert_eq!(long.chars().count(), SAID_CHARS + 1);
+        // After chatter, the reason (the end) is what's kept.
+        let mut chatty: Vec<u8> = (0..50)
+            .flat_map(|i| format!("note {i}\n").into_bytes())
+            .collect();
+        chatty.extend_from_slice(b"protected branch: main\n");
+        assert!(server_said(&chatty)
+            .unwrap()
+            .ends_with("protected branch: main"));
+    }
+
+    /// Secrets in what a server says are hidden in every shape it might send them.
+    #[test]
+    fn secrets_in_what_the_server_said_are_hidden() {
+        for (raw, want) in [
+            (
+                "see https://h/x?private_token=glpat-abc123&page=2",
+                "see https://h/x?private_token=[hidden]&page=2",
+            ),
+            (
+                "Authorization: Bearer abc.def.ghi",
+                "Authorization: Bearer [hidden]",
+            ),
+            (
+                "Authorization: Basic dXNlcjpwYXNz",
+                "Authorization: Basic [hidden]",
+            ),
+            (
+                "token 0123456789abcdef0123 rejected",
+                "token [hidden] rejected",
+            ),
+            ("your token has expired", "your token has expired"),
+            (
+                "pushing to oauth2:SECRET@git.example.com/p.git",
+                "pushing to git.example.com/p.git",
+            ),
+            (
+                "https://u:p@host/a and git@host:p.git",
+                "https://host/a and git@host:p.git",
+            ),
+            (
+                "https://host?email=a@b.example",
+                "https://host?email=a@b.example",
+            ),
+            ("used ghp_0123456789abcdef", "used [hidden]"),
+            ("password=hunter2;user=bob", "password=[hidden];user=bob"),
+        ] {
+            assert_eq!(redact(raw), want, "{raw}");
+        }
+    }
+
+    /// A refusal is classified on libgit2's or the ref's own words: a hook that mentions fast-forwards is still a
+    /// refusal (with its words), and the ref's own "fetch first" is the repository being ahead.
+    #[test]
+    fn a_hooks_words_never_make_a_refusal_look_like_the_repository_being_ahead() {
+        let hook = b"only fast-forward allowed; stale branches refused\n";
+        assert_eq!(
+            refusal("pre-receive hook declined".into(), hook),
+            Push::Refused(
+                "pre-receive hook declined: the server said \"only fast-forward allowed; stale branches refused\"".into()
+            )
+        );
+        assert_eq!(
+            refusal("fetch first".into(), b"protected\n"),
+            Push::Behind("fetch first".into())
+        );
+        assert_eq!(
+            refusal("hook declined".into(), b""),
+            Push::Refused("hook declined".into())
+        );
     }
 
     /// A bare local remote and a provider for it.
