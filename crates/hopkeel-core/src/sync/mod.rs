@@ -21,7 +21,7 @@ pub use git_remote::GitRemote;
 pub(crate) use git_remote::MAX_REF_BYTES;
 
 use crate::store::{ChangeId, VaultStore};
-use crate::Result;
+use crate::{CoreError, Result};
 use transport::TransportCtx;
 
 /// A hook run between a push's check of the remote and its send. For tests only.
@@ -52,6 +52,24 @@ pub const INCOMING: &str = "refs/hopkeel/incoming";
 /// Where a tip of refused changes that a push took off the remote is kept, on the remote and on
 /// the device that pushed: `<REFUSED_PREFIX><tip id>`. Never deleted by Hopkeel.
 pub const REFUSED_PREFIX: &str = "refs/hopkeel/refused/";
+
+/// Where `fetch_refs` lands remote refs for the moment it reads them.
+pub(crate) const FETCHED: &str = "refs/hopkeel/fetched/";
+
+/// `name` must be a valid ref under `refs/hopkeel/`, and not one Hopkeel keeps for itself.
+pub(crate) fn check_ref(name: &str) -> Result<()> {
+    let ok = name.starts_with("refs/hopkeel/")
+        && git2::Reference::is_valid_name(name)
+        && name != INCOMING
+        && !name.starts_with(FETCHED);
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidInput(format!(
+            "not a Hopkeel ref: {name:?}"
+        )))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]

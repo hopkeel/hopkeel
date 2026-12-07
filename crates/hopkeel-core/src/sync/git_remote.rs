@@ -4,18 +4,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use git2::{
-    AutotagOption, Direction, ErrorCode, FetchOptions, ObjectType, Oid, PushOptions, Reference,
-    Remote, RemoteCallbacks, Repository,
+    AutotagOption, Direction, ErrorCode, FetchOptions, ObjectType, Oid, PushOptions, Remote,
+    RemoteCallbacks, Repository,
 };
 
 use super::transport::{register_transports, with_ctx, RemoteUrl, TransportCtx};
-use super::{PushOutcome, SyncProvider, INCOMING};
+use super::{check_ref, PushOutcome, SyncProvider, FETCHED, INCOMING};
 use crate::store::{git_oid, ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 const MAIN: &str = "refs/heads/main";
-/// Where `fetch_refs` lands remote refs for the moment it reads them.
-const FETCHED: &str = "refs/hopkeel/fetched/";
 /// The one file in a `push_ref` payload commit (ruling S5).
 const DATA: &str = "data";
 
@@ -82,21 +80,6 @@ fn capped(over: &Cell<bool>, cap: u64, e: git2::Error) -> CoreError {
         CoreError::Remote(format!("the fetch exceeds {} KiB", cap >> 10))
     } else {
         e.into()
-    }
-}
-
-/// `name` must be a valid ref under `refs/hopkeel/`, and not one Hopkeel keeps for itself.
-fn check_ref(name: &str) -> Result<()> {
-    let ok = name.starts_with("refs/hopkeel/")
-        && Reference::is_valid_name(name)
-        && name != INCOMING
-        && !name.starts_with(FETCHED);
-    if ok {
-        Ok(())
-    } else {
-        Err(CoreError::InvalidInput(format!(
-            "not a Hopkeel ref: {name:?}"
-        )))
     }
 }
 
@@ -276,11 +259,7 @@ impl SyncProvider for GitRemote {
         lease: &ChangeId,
         keep: &str,
     ) -> Result<PushOutcome> {
-        if !keep.starts_with("refs/hopkeel/") || keep == INCOMING {
-            return Err(CoreError::InvalidInput(format!(
-                "not a Hopkeel ref: {keep:?}"
-            )));
-        }
+        check_ref(keep)?;
         self.push_with(s, head, Some(lease), Some(keep))
     }
 
@@ -641,6 +620,27 @@ mod tests {
             matches!(&e, CoreError::Remote(m) if m.contains("more than")),
             "{e}"
         );
+    }
+
+    /// `push_keeping` takes the same ref check as `push_ref`: never the fetch scratch space or an
+    /// invalid name, and nothing reaches the remote.
+    #[tokio::test]
+    async fn push_keeping_refuses_reserved_and_invalid_refs() {
+        let (tmp, bare, r) = local();
+        let tip = put(&bare, MAIN, "a", b"1");
+        let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
+        r.fetch(&mut s).unwrap();
+        let head = ChangeId(tip.to_string());
+        for bad in [
+            "refs/hopkeel/fetched/x",
+            "refs/hopkeel/incoming",
+            "refs/hopkeel/a b",
+            "refs/heads/keep",
+        ] {
+            let e = r.push_keeping(&s, &head, &head, bad);
+            assert!(matches!(e, Err(CoreError::InvalidInput(_))), "{bad}: {e:?}");
+        }
+        assert_eq!(bare.references().unwrap().count(), 1);
     }
 
     #[test]

@@ -2,7 +2,9 @@
 //! found by its path, that mem stores fetch from and push to. See `store::mem`.
 use std::path::Path;
 
-use super::{BeforePush, PushOutcome, RefPayload, SyncProvider, INCOMING, MAX_REF_BYTES};
+use super::{
+    check_ref, BeforePush, PushOutcome, RefPayload, SyncProvider, INCOMING, MAX_REF_BYTES,
+};
 use crate::store::mem::{self as store, lock, MemStore, Shared, Tree};
 use crate::store::{ChangeId, VaultStore};
 use crate::{CoreError, Result};
@@ -41,16 +43,6 @@ fn mismatch() -> CoreError {
 fn copy(from: &Shared, to: &Shared) {
     let commits = lock(from).commits.clone();
     lock(to).commits.extend(commits);
-}
-
-fn check_ref(name: &str) -> Result<()> {
-    if name.starts_with("refs/hopkeel/") && name != INCOMING {
-        Ok(())
-    } else {
-        Err(CoreError::InvalidInput(format!(
-            "not a Hopkeel ref: {name:?}"
-        )))
-    }
 }
 
 impl MemRemote {
