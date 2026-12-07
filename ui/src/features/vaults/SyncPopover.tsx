@@ -53,7 +53,7 @@ export function SyncPopover({
       : v.attention
         ? "Hopkeel needs your answer to reach the repository. Sync now asks."
         : v.state.type === "PushFailed"
-          ? `${v.state.reason}. ${WHY.PushFailed ?? ""}`
+          ? `${v.state.reason}. ${v.state.kind === "Ahead" ? (WHY.PushFailed ?? "") : "Your changes stay here until the server takes them."}`
           : WHY[v.state.type]?.split("{server}").join(serverName(v.remote));
   const time = lastAt
     ? new Date(lastAt * 1000).toLocaleTimeString([], {
