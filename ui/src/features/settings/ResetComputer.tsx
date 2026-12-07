@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { commands, type VaultOverviewDto, type VaultSummaryDto } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { errText, useHosts } from "../../state/hosts";
-import { requestEditor } from "../../state/ui";
+import { clearPagePrefs, takePagePrefs } from "../../state/pagePrefs";
+import { requestEditor, useUi } from "../../state/ui";
 import { Confirm } from "../hosts/common";
 
 /** One thing a reset would lose once its 7 days are up (board SafetyResetConfirm). */
@@ -11,6 +12,8 @@ export type Loss = {
   readonly name: string;
   readonly text: string;
   readonly act?: "backup" | "send";
+  /** The vault couldn't be read: the list may be missing something. */
+  readonly unknown?: boolean;
   readonly vaultId: string;
 };
 
@@ -31,7 +34,15 @@ export function lossesOf(rows: readonly { s: VaultSummaryDto; o: VaultOverviewDt
         act: "backup",
         vaultId: s.id,
       });
-    else if (o && o.unsynced > 0)
+    else if (!o)
+      out.push({
+        key: `${s.id}:unknown`,
+        name,
+        text: "couldn't be checked. It may hold changes that were never sent.",
+        unknown: true,
+        vaultId: s.id,
+      });
+    else if (o.unsynced > 0)
       out.push({ key: `${s.id}:unsent`, name, text: `has ${changes(o.unsynced)}.`, act: "send", vaultId: s.id });
     const adminDevices = o?.members.filter((m) => m.role === "admin").reduce((a, m) => a + m.devices, 0) ?? 0;
     if (s.role === "admin" && adminDevices === 1)
@@ -103,10 +114,14 @@ function ResetDialog({ onClose }: Readonly<{ onClose: () => void }>) {
       onClose={onClose}
       onConfirm={async () => {
         try {
-          await commands.resetComputer();
+          await commands.resetComputer(takePagePrefs());
         } catch (e) {
+          // A failed move still locked the app (nothing was lost): show the lock screen, not a dead Settings page.
+          const st = await commands.appStatus().catch(() => null);
+          if (st !== "Unlocked") useUi.getState().onLocked();
           return errText(e);
         }
+        clearPagePrefs();
         // Everything held in memory belongs to the data just set aside: start the page afresh.
         window.location.reload();
         return null;

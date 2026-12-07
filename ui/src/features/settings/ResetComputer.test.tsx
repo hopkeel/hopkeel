@@ -3,10 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../../bindings", () => ({
-  commands: { vaultOverview: vi.fn(), resetComputer: vi.fn(), syncNow: vi.fn() },
+  commands: { vaultOverview: vi.fn(), resetComputer: vi.fn(), syncNow: vi.fn(), appStatus: vi.fn() },
 }));
 import { commands, type VaultOverviewDto, type VaultSummaryDto } from "../../bindings";
 import { useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
 import { lossesOf, ResetSection } from "./ResetComputer";
 
 // why: only the fields lossesOf reads matter here; the rest of the DTO is irrelevant to it.
@@ -30,6 +31,10 @@ it("losses_name_only_what_this_computer_alone_holds", () => {
     "Ops team has 2 changes that were never sent.",
     "Ops team has no other admin device. Nobody could add people or devices to it.",
   ]);
+  // An overview that failed is said, never read as "nothing to lose".
+  expect(lossesOf([{ s: lab, o: null }]).map((x) => `${x.name} ${x.text}`)).toEqual([
+    "Lab couldn't be checked. It may hold changes that were never sent.",
+  ]);
   // Two admin devices, a personal vault with a repository and nothing unsent: nothing to lose.
   expect(
     lossesOf([
@@ -51,6 +56,8 @@ it("reset_lists_the_losses_needs_reset_typed_then_reloads", async () => {
   const reload = vi.fn();
   vi.stubGlobal("location", { ...window.location, reload });
   vi.mocked(commands.resetComputer).mockResolvedValue({ at: 1, until: 2 });
+  localStorage.setItem("hopkeel.theme", "dark");
+  localStorage.setItem("other", "kept");
   render(<ResetSection />);
   await userEvent.click(screen.getByRole("button", { name: "Reset this computer…" }));
   const dlg = await screen.findByRole("dialog", { name: "Reset this computer?" });
@@ -61,9 +68,12 @@ it("reset_lists_the_losses_needs_reset_typed_then_reloads", async () => {
   await userEvent.type(within(dlg).getByRole("textbox", { name: "To confirm, type reset" }), "reset");
   expect(commands.resetComputer).not.toHaveBeenCalled();
   await userEvent.click(go);
-  expect(commands.resetComputer).toHaveBeenCalledTimes(1);
+  expect(commands.resetComputer).toHaveBeenCalledWith('{"hopkeel.theme":"dark"}');
+  expect(localStorage.getItem("hopkeel.theme")).toBeNull();
+  expect(localStorage.getItem("other")).toBe("kept");
   expect(reload).toHaveBeenCalledTimes(1);
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 it("send_now_sends_and_checks_again", async () => {
@@ -76,4 +86,17 @@ it("send_now_sends_and_checks_again", async () => {
   expect(commands.syncNow).toHaveBeenCalledWith("t1");
   expect(await within(dlg).findByText(/has no repository/)).toBeInTheDocument();
   expect(within(dlg).queryByText(/never sent/)).toBeNull();
+});
+
+it("a_failed_reset_that_locked_the_app_goes_to_the_lock_screen", async () => {
+  const onLocked = vi.fn();
+  useUi.setState({ onLocked });
+  vi.mocked(commands.resetComputer).mockRejectedValue({ kind: "Io", message: "the folder is in use", details: null });
+  vi.mocked(commands.appStatus).mockResolvedValue("Locked");
+  render(<ResetSection />);
+  await userEvent.click(screen.getByRole("button", { name: "Reset this computer…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Reset this computer?" });
+  await userEvent.type(within(dlg).getByRole("textbox", { name: "To confirm, type reset" }), "reset");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Reset this computer" }));
+  expect(onLocked).toHaveBeenCalledTimes(1);
 });

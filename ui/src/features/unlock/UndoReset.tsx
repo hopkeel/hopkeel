@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type ResetDto } from "../../bindings";
 import { errText } from "../../state/hosts";
+import { restorePagePrefs } from "../../state/pagePrefs";
 
 const when = (secs: number) =>
   new Date(secs * 1000).toLocaleString(undefined, {
@@ -47,8 +48,11 @@ export function UndoReset() {
         onClick={() => {
           setBusy(true);
           commands.undoReset().then(
-            // The old data is back: start the page afresh, at its unlock screen.
-            () => window.location.reload(),
+            // The old data is back: its page settings too, then start afresh at the unlock screen.
+            (saved) => {
+              restorePagePrefs(saved);
+              window.location.reload();
+            },
             (e: unknown) => {
               setErr(errText(e));
               setBusy(false);

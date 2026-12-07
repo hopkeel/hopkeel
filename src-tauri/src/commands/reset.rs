@@ -2,7 +2,7 @@
 //! itself for 7 days, never deleted at once. Startup sweeps copies past their 7 days.
 use std::sync::Arc;
 
-use hopkeel_core::reset;
+use hopkeel_core::{reset, CoreError};
 use serde::Serialize;
 use specta::Type;
 use tauri::State;
@@ -11,6 +11,11 @@ use crate::commands::totp::unix_now;
 use crate::commands::vault::AppStatus;
 use crate::error::{AppError, Result};
 use crate::state::{blocking, guard, AppState};
+
+/// The webview's own settings (its `localStorage`), kept inside the folder set aside so Undo brings them back.
+const WEBVIEW_FILE: &str = "webview-storage.json";
+/// More than any real settings; refuses a runaway value rather than writing it.
+const WEBVIEW_MAX: usize = 8 << 20;
 
 /// A reset that can still be undone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -24,15 +29,25 @@ pub struct ResetDto {
 }
 
 impl AppState {
-    /// Locks, then sets the data folder aside. Only from an unlocked app: Settings is where it is offered.
-    pub async fn reset_computer(self: &Arc<Self>) -> Result<ResetDto> {
+    /// Locks, then sets the data folder aside with `webview` (the page's settings, a JSON object) inside it.
+    /// Only from an unlocked app: Settings is where it is offered. If the move fails the app stays locked and
+    /// nothing is lost.
+    pub async fn reset_computer(self: &Arc<Self>, webview: String) -> Result<ResetDto> {
+        if webview.len() > WEBVIEW_MAX
+            || serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&webview).is_err()
+        {
+            return Err(AppError::invalid(
+                "the page's settings aren't a JSON object",
+            ));
+        }
         if self.app_status() != AppStatus::Unlocked {
             return Err(AppError::new("Locked", "unlock Hopkeel to reset it"));
         }
         self.lock_app().await?;
-        blocking(self, |s| {
+        blocking(self, move |s| {
             let _writer = guard(&s.key_file_lock);
             let at = unix_now();
+            std::fs::write(s.paths.root.join(WEBVIEW_FILE), webview).map_err(CoreError::from)?;
             reset::set_aside(&s.paths.root, at)?;
             Ok(ResetDto {
                 at,
@@ -55,8 +70,9 @@ impl AppState {
         )
     }
 
-    /// Puts the newest reset back. Anything made since is set aside in turn.
-    pub fn undo_reset(&self) -> Result<()> {
+    /// Puts the newest reset back, and returns the page's settings saved with it (once: the file goes).
+    /// Anything made since is set aside in turn.
+    pub fn undo_reset(&self) -> Result<Option<String>> {
         let _writer = guard(&self.key_file_lock);
         if self.app_status() != AppStatus::Setup {
             return Err(AppError::new(
@@ -68,7 +84,10 @@ impl AppState {
         let s = reset::latest(&self.paths.root, now)?
             .ok_or_else(|| AppError::new("NotFound", "no reset to undo"))?;
         reset::undo(&self.paths.root, &s, now)?;
-        Ok(())
+        let file = self.paths.root.join(WEBVIEW_FILE);
+        let saved = std::fs::read_to_string(&file).ok();
+        let _ = std::fs::remove_file(&file);
+        Ok(saved)
     }
 }
 
@@ -77,11 +96,13 @@ impl AppState {
 pub async fn reset_computer(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
+    webview: String,
 ) -> Result<ResetDto> {
-    let r = state.inner().reset_computer().await?;
+    let r = state.inner().reset_computer(webview).await;
+    // Locked whether or not the move worked: the windows that need an unlocked app go either way.
     crate::commands::guac::close_signin_windows(&app);
     crate::commands::grab::release(&app);
-    Ok(r)
+    r
 }
 
 #[tauri::command]
@@ -92,53 +113,101 @@ pub async fn last_reset(state: State<'_, Arc<AppState>>) -> Result<Option<ResetD
 
 #[tauri::command]
 #[specta::specta]
-pub async fn undo_reset(state: State<'_, Arc<AppState>>) -> Result<()> {
+pub async fn undo_reset(state: State<'_, Arc<AppState>>) -> Result<Option<String>> {
     blocking(state.inner(), |s| s.undo_reset()).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::test_support::*;
+
+    /// Set up and unlocked, with its data folder one level down: a reset renames it inside the temp dir.
+    async fn unlocked() -> (tempfile::TempDir, Arc<AppState>) {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = AppState::new(d.path().join("hopkeel"));
+        s.paths.known_hosts = Some(d.path().join("known_hosts"));
+        s.paths.ssh_dir = d.path().join("ssh");
+        s.setup("correct horse battery".into(), "test".into())
+            .unwrap();
+        (d, Arc::new(s))
+    }
 
     #[tokio::test]
-    async fn reset_sets_everything_aside_and_undo_brings_it_back_locked() {
+    async fn reset_sets_everything_aside_and_undo_brings_it_back() {
         let (_d, s) = unlocked().await;
-        let s = Arc::new(s);
         let root = s.paths.root.clone();
-        let r = s.reset_computer().await.unwrap();
+        let page = r#"{"hopkeel.theme":"dark"}"#;
+        let r = s.reset_computer(page.into()).await.unwrap();
         assert_eq!(r.until - r.at, reset::KEEP_SECS);
         assert!(!root.exists(), "nothing is left where Hopkeel looks");
         assert_eq!(s.app_status(), AppStatus::Setup);
         assert_eq!(s.last_reset().unwrap(), Some(r));
-        s.undo_reset().unwrap();
+        assert_eq!(s.undo_reset().unwrap().as_deref(), Some(page));
+        assert!(!root.join(WEBVIEW_FILE).exists(), "handed back once");
         assert_eq!(
             s.app_status(),
             AppStatus::Locked,
             "the old device key is back"
         );
         assert_eq!(s.last_reset().unwrap(), None);
+        s.unlock("correct horse battery".into()).unwrap();
+        assert_eq!(
+            s.vault_info().unwrap().name,
+            "personal",
+            "the old vault opens"
+        );
     }
 
     #[tokio::test]
     async fn reset_needs_an_unlocked_app() {
         let (_d, s) = unlocked().await;
-        let s = Arc::new(s);
         s.lock().await.unwrap();
-        let e = s.reset_computer().await.unwrap_err();
+        let e = s.reset_computer("{}".into()).await.unwrap_err();
         assert_eq!(e.kind, "Locked");
         assert_eq!(s.app_status(), AppStatus::Locked, "nothing moved");
     }
 
     #[tokio::test]
+    async fn reset_refuses_page_settings_that_are_not_a_json_object() {
+        let (_d, s) = unlocked().await;
+        let e = s.reset_computer("[1]".into()).await.unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert_eq!(
+            s.app_status(),
+            AppStatus::Unlocked,
+            "refused before locking"
+        );
+    }
+
+    #[tokio::test]
     async fn undo_is_refused_once_hopkeel_is_set_up_again() {
         let (_d, s) = unlocked().await;
-        let s = Arc::new(s);
-        s.reset_computer().await.unwrap();
+        s.reset_computer("{}".into()).await.unwrap();
         s.setup("correct horse battery".into(), "dev".into())
             .unwrap();
         assert_eq!(s.last_reset().unwrap(), None, "not offered");
         let e = s.undo_reset().unwrap_err();
         assert_eq!(e.kind, "Conflict");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_move_leaves_the_data_where_it_was_and_the_app_locked() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, s) = unlocked().await;
+        let parent = s.paths.root.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = s.reset_computer("{}".into()).await;
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Run as root the folder is writable anyway and the move works: nothing to check then.
+        if r.is_err() {
+            assert!(s.paths.root.join("device").exists(), "nothing moved");
+            assert_eq!(
+                s.app_status(),
+                AppStatus::Locked,
+                "locked, never half-reset"
+            );
+            assert_eq!(s.last_reset().unwrap(), None);
+        }
     }
 }

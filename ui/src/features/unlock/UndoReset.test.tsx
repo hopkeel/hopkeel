@@ -10,12 +10,15 @@ it("undo_reset_shows_after_a_reset_and_puts_the_data_back", async () => {
   const reload = vi.fn();
   vi.stubGlobal("location", { ...window.location, reload });
   vi.mocked(commands.lastReset).mockResolvedValue({ at: 1_765_000_000, until: 1_765_604_800 });
-  vi.mocked(commands.undoReset).mockResolvedValue(null);
+  vi.mocked(commands.undoReset).mockResolvedValue('{"hopkeel.theme":"dark","evil":"x"}');
   render(<UndoReset />);
   expect(await screen.findByText(/^Hopkeel was reset on/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Undo reset" }));
   expect(commands.undoReset).toHaveBeenCalledTimes(1);
   expect(reload).toHaveBeenCalledTimes(1);
+  expect(localStorage.getItem("hopkeel.theme")).toBe("dark");
+  expect(localStorage.getItem("evil")).toBeNull(); // only Hopkeel's own keys come back
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
