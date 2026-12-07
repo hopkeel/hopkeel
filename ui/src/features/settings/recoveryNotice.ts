@@ -24,7 +24,7 @@ export function onRecoveryChanged(ev: RecoveryChangedEvent) {
     source: useHosts.getState().vaults.find((v) => v.id === ev.vault_id)?.name ?? "Your vault",
     glyph: "key",
     link: { tab: "tool:settings" },
-    place: "Settings › Devices",
+    place: "Settings › Security",
     actions: [
       { label: "Review devices", run: () => (done(), toDevices("devices")) },
       { label: "Make new key…", primary: true, dialog: true, run: () => (done(), toDevices("regenerate")) },

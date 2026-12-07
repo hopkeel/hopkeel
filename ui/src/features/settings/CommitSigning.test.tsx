@@ -9,6 +9,8 @@ vi.mock("../../bindings", () => ({
   commands: {
     passphraseAgeDays: async () => 3,
     twoStepStatus: async () => ({ on: false, set_up_at: null }),
+    myKeys: async () => ({ name: "Marco", devices: [], fingerprint: "", recovery: "SHA256:Rc7v" }),
+    pendingRecoveryUpdates: async () => [],
     commitSigning: () => info(),
   },
 }));

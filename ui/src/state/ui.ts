@@ -20,7 +20,8 @@ type Store = {
   /** Id of the tab whose rail has its Cards… checklist open (several rails stay mounted, only one may show it). */
   cardsOpen: string | null;
   /** A Settings section asked for from elsewhere; Settings shows and focuses it, then clears this. */
-  settingsFocus: "local" | "passphrase" | "extensions" | "vaults" | "devices" | "regenerate" | "tabs" | null;
+  settingsFocus:
+    "local" | "passphrase" | "security" | "extensions" | "vaults" | "devices" | "regenerate" | "tabs" | null;
   /** The extension whose page Settings › Extensions should open (a card's "Extension settings…"). */
   extensionFocus: string | null;
   /** The editor open in the side flyover (one for the whole window: it stays open across tab switches). */

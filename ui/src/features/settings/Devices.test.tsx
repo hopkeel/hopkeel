@@ -38,6 +38,15 @@ import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { Devices } from "./Devices";
+import { RecoverySection } from "./RecoveryKey";
+
+/** The recovery key moved to Security (F13); these tests drive it beside the devices list, as a revoke leads to it. */
+const WithRecovery = () => (
+  <>
+    <Devices />
+    <RecoverySection />
+  </>
+);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -113,7 +122,7 @@ it("revoking the device that set the recovery key leads straight into a new key"
     vaults: [row({ recovery_set_by_revoked: true })],
     rotate: [],
   });
-  render(<Devices />);
+  render(<WithRecovery />);
   const m = await menuOf("old-laptop");
   await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "old-laptop");
@@ -134,7 +143,7 @@ it("regenerate_shows_the_key_once_gated_by_saved_and_drops_it_on_done", async ()
     key_file_saved: true,
   });
   vi.mocked(commands.retryRecoveryUpdate).mockResolvedValueOnce(row({ vault_id: "t1", name: "Platform team" }));
-  render(<Devices />);
+  render(<WithRecovery />);
   await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
   const ask = screen.getByRole("dialog", { name: "Make a new recovery key?" });
   expect(ask).toHaveTextContent("once every vault is updated (2 vaults)");
@@ -164,7 +173,7 @@ it("regenerate while a vault is still on the old key warns first", async () => {
       details: null,
     })
     .mockResolvedValueOnce({ recovery_key: KEY, vaults: [], key_file_saved: true });
-  render(<Devices />);
+  render(<WithRecovery />);
   await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
@@ -179,13 +188,13 @@ it("a vault still on the previous recovery key offers Update recovery key in <va
     { id: "t1", name: "Platform team", url: "", auth_kind: "", ca_pem: null },
   ]);
   vi.mocked(commands.retryRecoveryUpdate).mockResolvedValueOnce(row({ vault_id: "t1", name: "Platform team" }));
-  render(<Devices />);
+  render(<WithRecovery />);
   await userEvent.click(await screen.findByRole("button", { name: "Update recovery key in Platform team" }));
   expect(commands.retryRecoveryUpdate).toHaveBeenCalledWith("t1");
 });
 
 it("Add device opens the flyover; a notice's Make new key… opens the confirm", async () => {
-  render(<Devices />);
+  render(<WithRecovery />);
   await userEvent.click(await screen.findByRole("button", { name: "Add device" }));
   expect(useUi.getState().editor).toEqual({ kind: "device" });
   useUi.setState({ settingsFocus: "regenerate" });
@@ -214,7 +223,7 @@ it("keyboard: Shift+F10 opens a device's menu; Escape closes Rename and Revoke w
 
 it("Escape never loses the shown-once key: it stays until I saved it is ticked", async () => {
   vi.mocked(commands.regenerateRecovery).mockResolvedValueOnce({ recovery_key: KEY, vaults: [], key_file_saved: true });
-  render(<Devices />);
+  render(<WithRecovery />);
   await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
@@ -236,7 +245,7 @@ function later<T>() {
 it("cancel or Escape while a new key is being made never loses it: the key still shows", async () => {
   const d = later<{ recovery_key: string; vaults: DeviceVaultDto[]; key_file_saved: boolean }>();
   vi.mocked(commands.regenerateRecovery).mockReturnValueOnce(d.p);
-  render(<Devices />);
+  render(<WithRecovery />);
   await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
@@ -287,7 +296,7 @@ it("revoke_confirm_shows_counts_and_what_to_rotate_before_revoking", async () =>
 it("the pending-key check says it is running, shows its error, and doesn't re-run on a dialog close", async () => {
   const d = later<never[]>();
   vi.mocked(commands.pendingRecoveryUpdates).mockReturnValueOnce(d.p);
-  const { unmount } = render(<Devices />);
+  const { unmount } = render(<WithRecovery />);
   expect(await screen.findByText("Checking your vaults…")).toBeInTheDocument();
   d.settle([]);
   await waitFor(() => expect(screen.queryByText("Checking your vaults…")).toBeNull());
@@ -303,7 +312,7 @@ it("the pending-key check says it is running, shows its error, and doesn't re-ru
     message: "offline",
     details: null,
   });
-  render(<Devices />);
+  render(<WithRecovery />);
   expect(await screen.findByText(/Couldn't check your vaults' recovery keys: offline/)).toBeInTheDocument();
 });
 

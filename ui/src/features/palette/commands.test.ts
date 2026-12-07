@@ -113,3 +113,34 @@ it("the terminal text menu's Copy, Paste, Select all and Clear are in the palett
   expect(did).toEqual(["copy", "paste", "selectAll", "clear"]);
   off();
 });
+
+it("each_team_vault_has_its_own_vault_and_member_commands_and_the_recovery_key_opens_security", async () => {
+  const { vaultSummary } = await import("../../test/fixtures");
+  useHosts.setState({
+    vaults: [
+      vaultSummary({ id: "p", name: "Personal", role: "owner" }),
+      vaultSummary({ id: "t1", name: "Platform team", role: "member" }),
+    ],
+  });
+  const c = listCommands();
+  const titles = c.filter((x) => x.group).map((x) => `${x.group}: ${x.title}`);
+  expect(titles).toEqual(
+    expect.arrayContaining([
+      "Vaults: Open Platform team",
+      "Vaults: Sync Platform team now",
+      "Vaults: Vault settings: Platform team",
+      "Members: Invite to Platform team…",
+      "Members: Members & access: Platform team",
+      "Devices and recovery: Add a device…",
+      "Devices and recovery: Recovery key…",
+      "Devices and recovery: Make a new recovery key…",
+    ]),
+  );
+  expect(titles.some((t) => t.includes("Personal"))).toBe(false);
+  const invite = c.find((x) => x.id === "members.invite.t1");
+  expect([invite?.disabled?.(), invite?.note?.()]).toEqual([true, "Only admins invite"]);
+  const openTool = vi.fn();
+  useUi.setState({ openTool, settingsFocus: null });
+  await c.find((x) => x.id === "recovery.key")?.run();
+  expect([openTool.mock.calls[0]?.[0], useUi.getState().settingsFocus]).toEqual(["tool:settings", "security"]);
+});

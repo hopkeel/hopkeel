@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { commands, type DeviceDto, type KeyBundleDto, type ListedVaultDto } from "../../bindings";
+import { commands, type DeviceDto } from "../../bindings";
 import { copyText } from "../../app/clipboard";
 import { Icon } from "../../app/icons";
 import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../app/ItemMenu";
@@ -7,7 +7,6 @@ import { errText, useHosts } from "../../state/hosts";
 import { requestEditor, useUi } from "../../state/ui";
 import { useShallow } from "zustand/react/shallow";
 import { andList, RenameDevice, RevokeDevice } from "./DeviceDialogs";
-import { Regenerate, UpdateRecovery } from "./Regenerate";
 import { NearbySetting } from "./NearbySetting";
 import "../vaults/members/members.css";
 import "./devices.css";
@@ -18,27 +17,20 @@ export const THIS_DEVICE = "This is the device you're using. Revoke it from anot
 const day = (secs: number) =>
   secs ? new Date(secs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—";
 
-type Open = { kind: "rename" | "revoke"; d: DeviceDto } | { kind: "regenerate" } | null;
+type Open = { kind: "rename" | "revoke"; d: DeviceDto } | null;
 
-/** Settings › Devices (M3Devices A, M3Recovery 5): this person's devices with their key fingerprints, Add device,
- * Share my keys…, each device's Rename…, Copy fingerprint and Revoke…, and the recovery key's Regenerate…. The list
- * and the recovery section load on mount; a change here remounts them (their `key`) to load again. */
+/** Settings › Devices (M3Devices A): this person's devices with their key fingerprints, Add device, Share my keys…,
+ * and each device's Rename…, Copy fingerprint and Revoke…. The recovery key is in Security (F13). The list loads on
+ * mount; a change here remounts it (its `key`) to load again. */
 export function Devices() {
   const [rev, setRev] = useState(0);
-  const [checkRev, setCheckRev] = useState(0);
   const [open, setOpen] = useState<Open>(null);
   const vaults = useHosts(useShallow((s) => s.vaults.map((v) => v.name)));
-  // A recovery-key notice's Make new key… asks for the confirm: open it (adjusted during render), then clear it.
-  const asked = useUi((s) =>
-    s.settingsFocus === "devices" || s.settingsFocus === "regenerate" ? s.settingsFocus : null,
-  );
-  if (asked === "regenerate" && open?.kind !== "regenerate") setOpen({ kind: "regenerate" });
+  const asked = useUi((s) => s.settingsFocus === "devices");
   useEffect(() => {
     if (asked) useUi.setState({ settingsFocus: null });
   }, [asked]);
   const reload = () => setRev((r) => r + 1);
-  // The recovery check syncs the personal vault first: only on open and after Regenerate or an update.
-  const recheck = () => setCheckRev((r) => r + 1);
   return (
     <section aria-label="Devices settings" className="set-page dv-page">
       <div className="set-head">
@@ -57,7 +49,6 @@ export function Devices() {
       </p>
       <DeviceTable key={rev} onOpen={setOpen} />
       <NearbySetting />
-      <RecoveryKey key={checkRev} onRegenerate={() => setOpen({ kind: "regenerate" })} onUpdated={recheck} />
       {open?.kind === "rename" && <RenameDevice device={open.d} onClose={() => setOpen(null)} onDone={reload} />}
       {open?.kind === "revoke" && (
         <RevokeDevice
@@ -65,17 +56,7 @@ export function Devices() {
           vaults={vaults}
           onClose={() => setOpen(null)}
           onDone={reload}
-          onRegenerate={() => setOpen({ kind: "regenerate" })}
-        />
-      )}
-      {open?.kind === "regenerate" && (
-        <Regenerate
-          vaults={vaults.length}
-          onClose={() => {
-            setOpen(null);
-            reload();
-            recheck();
-          }}
+          onRegenerate={() => useUi.setState({ settingsFocus: "regenerate" })}
         />
       )}
     </section>
@@ -210,65 +191,5 @@ function MissingVaults({ d, onAdded }: Readonly<{ d: DeviceDto; onAdded: () => P
         </span>
       )}
     </span>
-  );
-}
-
-/** The recovery key's row and the vaults still on the previous key, checked on mount: the check syncs the personal
- * vault first (another device may have made the key), so the page remounts this only after Regenerate or an update. */
-function RecoveryKey({ onRegenerate, onUpdated }: Readonly<{ onRegenerate: () => void; onUpdated: () => void }>) {
-  const [mine, setMine] = useState<KeyBundleDto | null>(null);
-  const [pending, setPending] = useState<ListedVaultDto[]>([]);
-  const [check, setCheck] = useState<"running" | "done" | { err: string }>("running");
-  useEffect(() => {
-    let live = true;
-    commands.myKeys().then(
-      (b) => live && setMine(b),
-      () => {}, // the fingerprint line stays empty; the page still works
-    );
-    commands.pendingRecoveryUpdates().then(
-      (p) => live && (setPending(p), setCheck("done")),
-      (e: unknown) => live && setCheck({ err: errText(e) }),
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  return (
-    <section aria-labelledby="dv-rk">
-      <h3 id="dv-rk">Recovery key</h3>
-      <div className="dv-rk">
-        <span className="dv-rk-t">
-          <span className="mono">{mine?.recovery ?? ""}</span>
-          <span className="set-note">
-            Reads everything your devices can, if you lose your passphrase or every device.
-          </span>
-        </span>
-        <button type="button" className="btn btn-sm" onClick={onRegenerate}>
-          Regenerate…
-        </button>
-      </div>
-      {check === "running" && (
-        <p role="status" className="set-note">
-          Checking your vaults…
-        </p>
-      )}
-      {typeof check === "object" && (
-        <p role="alert" className="err small">
-          Couldn't check your vaults' recovery keys: {check.err}
-        </p>
-      )}
-      {pending.length > 0 && (
-        <ul className="dv-rows" aria-label="Vaults on the old recovery key">
-          {pending.map((p) => (
-            <li key={p.id}>
-              <Icon name="alert" />
-              <span className="dv-rn">{p.name}</span>
-              <span className="dv-rd dim small">Still on your previous recovery key.</span>
-              <UpdateRecovery row={{ vault_id: p.id, name: p.name }} onDone={onUpdated} />
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
   );
 }

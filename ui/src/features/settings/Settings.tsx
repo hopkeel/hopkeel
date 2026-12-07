@@ -44,10 +44,11 @@ export function Settings() {
   const wanted = {
     local: "General",
     passphrase: "Security",
+    security: "Security",
     extensions: "Extensions",
     vaults: "Vaults",
     devices: "Devices",
-    regenerate: "Devices",
+    regenerate: "Security",
     tabs: "General",
   } as const;
   const want = focus ? wanted[focus] : null;

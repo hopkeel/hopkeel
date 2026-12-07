@@ -23,9 +23,12 @@ import { openSyncCenter } from "../vaults/center/store";
 import { changes } from "../vaults/center/words";
 import { runSyncNow, setPaused } from "../vaults/sync";
 import { canSync } from "../vaults/vaultActions";
+import { vaultCommands } from "./vaultCommands";
 
 export type Command = {
   id: string;
+  /** The palette heading it is listed under; "Actions" when left out. */
+  group?: "Vaults" | "Members" | "Devices and recovery";
   title: string;
   keywords: string[];
   shortcut?: string;
@@ -73,7 +76,7 @@ const pauseCommands = (): Command[] =>
       run: () => setPaused(v.id, true),
     }));
 export const listCommands = () =>
-  [...registry.values(), ...viewCommands(), ...pauseCommands()].filter((c) => !c.hidden?.());
+  [...registry.values(), ...viewCommands(), ...pauseCommands(), ...vaultCommands()].filter((c) => !c.hidden?.());
 
 /** Opens the rail if needed, then the Cards… checklist of the active tab, if that tab has a rail (Hosts or a session). */
 export const showCards = () => {
@@ -211,6 +214,44 @@ registerCommand({
   keywords: ["password", "passphrase", "security", "vault"],
   run: () => {
     useUi.setState({ settingsFocus: "passphrase" });
+    useUi.getState().openTool("tool:settings");
+  },
+});
+// F13: devices and the recovery key, from anywhere.
+registerCommand({
+  id: "device.add",
+  group: "Devices and recovery",
+  title: "Add a device…",
+  keywords: ["device", "computer", "pair", "laptop", "phone", "new"],
+  run: () => requestEditor({ kind: "device" }),
+});
+registerCommand({
+  id: "device.list",
+  group: "Devices and recovery",
+  title: "Devices",
+  keywords: ["device", "computer", "revoke", "rename", "fingerprint"],
+  run: () => {
+    useUi.setState({ settingsFocus: "devices" });
+    useUi.getState().openTool("tool:settings");
+  },
+});
+registerCommand({
+  id: "recovery.key",
+  group: "Devices and recovery",
+  title: "Recovery key…",
+  keywords: ["recovery", "key", "lost", "forgot", "passphrase", "security"],
+  run: () => {
+    useUi.setState({ settingsFocus: "security" });
+    useUi.getState().openTool("tool:settings");
+  },
+});
+registerCommand({
+  id: "recovery.regenerate",
+  group: "Devices and recovery",
+  title: "Make a new recovery key…",
+  keywords: ["recovery", "key", "regenerate", "new", "security"],
+  run: () => {
+    useUi.setState({ settingsFocus: "regenerate" });
     useUi.getState().openTool("tool:settings");
   },
 });

@@ -9,6 +9,8 @@ vi.mock("../../bindings", () => ({
     changePassphrase: (c: string, n: string) => change(c, n),
     passphraseAgeDays: () => age(),
     twoStepStatus: async () => ({ on: false, set_up_at: null }),
+    myKeys: async () => ({ name: "Marco", devices: [], fingerprint: "", recovery: "SHA256:Rc7v" }),
+    pendingRecoveryUpdates: async () => [],
     commitSigning: async () => ({ algorithm: "ed25519", fingerprint: "SHA256:x", vaults: [] }),
   },
 }));
@@ -147,4 +149,11 @@ it("a stale Last changed load does not overwrite the value after a change", asyn
   expect(await screen.findByText(/Last changed today\./)).toBeInTheDocument();
   await act(async () => resolveAge(40));
   expect(screen.getByText(/Last changed today\./)).toBeInTheDocument();
+});
+
+it("the_recovery_key_is_in_security", async () => {
+  render(<Settings />);
+  await userEvent.click(screen.getByRole("button", { name: "Security" }));
+  expect(await screen.findByRole("heading", { name: "Recovery key" })).toBeInTheDocument();
+  expect(await screen.findByText("SHA256:Rc7v")).toBeInTheDocument();
 });

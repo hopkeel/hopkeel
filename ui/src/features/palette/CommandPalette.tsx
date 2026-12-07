@@ -21,7 +21,7 @@ import "./palette.css";
 
 type Item = {
   id: string;
-  section: "Quick connect" | "Hosts" | "Actions" | "Other vaults";
+  section: "Quick connect" | "Hosts" | "Vaults" | "Members" | "Devices and recovery" | "Actions" | "Other vaults";
   label: string;
   shortcut?: string;
   disabled?: boolean;
@@ -58,7 +58,15 @@ const rank = <T,>(xs: T[], score: (x: T) => number | null) =>
     })
     .sort((a, b) => b.s - a.s);
 type Scored = { s: number; it: Item };
-const SECTIONS = ["Quick connect", "Hosts", "Actions", "Other vaults"] as const;
+const SECTIONS = [
+  "Quick connect",
+  "Hosts",
+  "Vaults",
+  "Members",
+  "Devices and recovery",
+  "Actions",
+  "Other vaults",
+] as const;
 /** An empty query lists at most this many hosts, so actions and snippets stay in the capped list. */
 const EMPTY_HOSTS = 30;
 /** ...and at most this many snippets, reserved room in the list. */
@@ -147,7 +155,7 @@ export function buildItems(
       s,
       it: {
         id: `cmd:${c.id}`,
-        section: "Actions",
+        section: c.group ?? "Actions",
         label: c.title,
         shortcut: c.shortcut,
         disabled: c.disabled?.(),
@@ -365,12 +373,14 @@ function PalettePopup({ open, onClose }: { open: boolean; onClose: () => void })
         onKeyDown={onKey}
       />
       <div id="palette-list" role="listbox" aria-label="Results">
-        {(["Quick connect", "Hosts", "Actions"] as const).map((sec) => {
+        {SECTIONS.filter((sec) => sec !== "Other vaults").map((sec) => {
           const rows = items.map((it, i) => ({ it, i })).filter((r) => r.it.section === sec);
+          // An id has no spaces: aria-labelledby reads a space as a list of ids.
+          const head = `pal-h-${sec.replace(/ /g, "-")}`;
           return (
             rows.length > 0 && (
-              <div key={sec} role="group" aria-labelledby={`pal-h-${sec}`}>
-                <div className="pal-head" id={`pal-h-${sec}`} role="presentation">
+              <div key={sec} role="group" aria-labelledby={head}>
+                <div className="pal-head" id={head} role="presentation">
                   {sec}
                 </div>
                 {rows.map(({ it, i }) => (

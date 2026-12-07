@@ -3,9 +3,10 @@ import { commands } from "../../bindings";
 import { useUi } from "../../state/ui";
 import { ChangePassphraseDialog } from "./ChangePassphraseDialog";
 import { CommitSigning } from "./CommitSigning";
+import { RecoverySection } from "./RecoveryKey";
 import { TwoStep } from "./TwoStep";
 
-/** Settings › Security: the vault passphrase, two-step unlock and commit signing. */
+/** Settings › Security: the vault passphrase, the recovery key, two-step unlock and commit signing. */
 export function Security() {
   const [open, setOpen] = useState(false);
   // `n` makes a repeated message a new node in the status region, so it is announced again.
@@ -53,6 +54,7 @@ export function Security() {
           </button>
         </div>
       </div>
+      <RecoverySection />
       <TwoStep onToast={setToast} />
       <CommitSigning onToast={setToast} />
       {open && (
