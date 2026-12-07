@@ -299,9 +299,12 @@ pub fn swap(root: &Path, now: u64) -> Result<Backup> {
         let kept = staged.join(DIR).join(before_at.to_string());
         std::fs::rename(root, &kept)?;
         // Marked before the last rename, so a restore `recover` finishes keeps it marked.
-        let mut f = std::fs::File::create(kept.join(BEFORE_RESTORE))?;
-        std::io::Write::write_all(&mut f, n.to_string().as_bytes())?;
-        f.sync_all()?;
+        // Closed before the rename: Windows won't move a folder with a file open in it.
+        {
+            let mut f = std::fs::File::create(kept.join(BEFORE_RESTORE))?;
+            std::io::Write::write_all(&mut f, n.to_string().as_bytes())?;
+            f.sync_all()?;
+        }
         std::fs::rename(&staged, root)?;
         Ok(())
     };
