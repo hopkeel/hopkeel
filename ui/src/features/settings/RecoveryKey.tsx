@@ -66,11 +66,12 @@ function RecoveryKey({ onRegenerate, onUpdated }: Readonly<{ onRegenerate: () =>
         <span className="dv-rk-t">
           <span className="mono">{mine?.recovery ?? ""}</span>
           <span className="set-note">
-            Reads everything your devices can, if you lose your passphrase or every device.
+            Opens your vaults if you forget your passphrase or lose every device. A new one replaces it in each vault;
+            the old one stops working once every vault is updated.
           </span>
         </span>
         <button type="button" className="btn btn-sm" onClick={onRegenerate}>
-          Regenerate…
+          Make a new recovery key…
         </button>
       </div>
       {check === "running" && (

@@ -144,7 +144,7 @@ it("regenerate_shows_the_key_once_gated_by_saved_and_drops_it_on_done", async ()
   });
   vi.mocked(commands.retryRecoveryUpdate).mockResolvedValueOnce(row({ vault_id: "t1", name: "Platform team" }));
   render(<WithRecovery />);
-  await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Make a new recovery key…" }));
   const ask = screen.getByRole("dialog", { name: "Make a new recovery key?" });
   expect(ask).toHaveTextContent("once every vault is updated (2 vaults)");
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
@@ -174,7 +174,7 @@ it("regenerate while a vault is still on the old key warns first", async () => {
     })
     .mockResolvedValueOnce({ recovery_key: KEY, vaults: [], key_file_saved: true });
   render(<WithRecovery />);
-  await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Make a new recovery key…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Platform team still has your last key.");
@@ -224,7 +224,7 @@ it("keyboard: Shift+F10 opens a device's menu; Escape closes Rename and Revoke w
 it("Escape never loses the shown-once key: it stays until I saved it is ticked", async () => {
   vi.mocked(commands.regenerateRecovery).mockResolvedValueOnce({ recovery_key: KEY, vaults: [], key_file_saved: true });
   render(<WithRecovery />);
-  await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Make a new recovery key…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
   const once = await screen.findByRole("dialog", { name: "Your new recovery key" });
@@ -246,7 +246,7 @@ it("cancel or Escape while a new key is being made never loses it: the key still
   const d = later<{ recovery_key: string; vaults: DeviceVaultDto[]; key_file_saved: boolean }>();
   vi.mocked(commands.regenerateRecovery).mockReturnValueOnce(d.p);
   render(<WithRecovery />);
-  await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Make a new recovery key…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
   expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();

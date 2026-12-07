@@ -109,3 +109,22 @@ it("a query finds remote desktop connections by their plain name and opens one",
   hit?.run();
   expect(Object.values(useSessions.getState().sessions)[0]?.target.remote?.connectionId).toBe("1");
 });
+
+it("team_vault_commands_wait_for_a_query_and_never_beat_settings_or_invite", async () => {
+  await import("./commands");
+  const { useHosts } = await import("../../state/hosts");
+  const { vaultSummary } = await import("../../test/fixtures");
+  useHosts.setState({
+    vaults: [
+      vaultSummary({ id: "p", name: "Personal", role: "owner" }),
+      vaultSummary({ id: "t1" }),
+      vaultSummary({ id: "t2", name: "Ops" }),
+    ],
+  });
+  expect(buildItems("", [], []).some((i) => i.section !== "Actions")).toBe(false);
+  expect(buildItems("settings", [], [])[0]?.label).toBe("Settings");
+  const invite = buildItems("invite", [], []).map((i) => i.section);
+  expect(invite.indexOf("Members")).toBeGreaterThan(-1);
+  expect(invite.indexOf("Members")).toBeLessThan(invite.indexOf("Vaults"));
+  expect(buildItems("recovery", [], [])[0]?.label).toBe("Recovery key…");
+});

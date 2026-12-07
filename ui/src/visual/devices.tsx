@@ -120,7 +120,7 @@ function devicesScene(scene: string): Scene {
   // The recovery key is in Security (F13); the scene names stay.
   if (scene === "devices-regen" || scene === "devices-regen-once")
     return security((ready) =>
-      click(".set-page button", "Regenerate", () => {
+      click(".set-page button", "Make a new recovery key", () => {
         if (scene === "devices-regen") return done("[role=dialog] .callout", ready)();
         when<HTMLInputElement>("[role=dialog] .typed input", (i) => {
           type(i, "new key");

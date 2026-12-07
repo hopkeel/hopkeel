@@ -58,13 +58,14 @@ const rank = <T,>(xs: T[], score: (x: T) => number | null) =>
     })
     .sort((a, b) => b.s - a.s);
 type Scored = { s: number; it: Item };
+// The F13 groups come after Actions, so "settings" still runs Settings; Members leads them ("invite" is an invite).
 const SECTIONS = [
   "Quick connect",
   "Hosts",
-  "Vaults",
-  "Members",
-  "Devices and recovery",
   "Actions",
+  "Members",
+  "Vaults",
+  "Devices and recovery",
   "Other vaults",
 ] as const;
 /** An empty query lists at most this many hosts, so actions and snippets stay in the capped list. */
@@ -180,7 +181,10 @@ export function buildItems(
   const room = Math.max(0, CAP - Math.min(snippetItems.length, EMPTY_SNIPPETS));
   const picked = q
     ? [...hostItems, ...remoteItems, ...splitItems, ...actions, ...snippetItems].sort((a, b) => b.s - a.s)
-    : [...hostItems.slice(0, EMPTY_HOSTS), ...actions].slice(0, room).concat(snippetItems.slice(0, EMPTY_SNIPPETS));
+    : // With no query the grouped commands (one set per team vault) wait to be typed for; the plain actions show.
+      [...hostItems.slice(0, EMPTY_HOSTS), ...actions.filter(({ it }) => it.section === "Actions")]
+        .slice(0, room)
+        .concat(snippetItems.slice(0, EMPTY_SNIPPETS));
   const items: Item[] = picked.map((r) => r.it);
   if (
     q &&
