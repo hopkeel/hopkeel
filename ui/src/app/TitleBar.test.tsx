@@ -194,3 +194,11 @@ it("P66: Views and Rail are 30 px icon-only toggles with their tooltips", () => 
     expect(b.querySelector("svg")).toHaveAttribute("width", "16");
   }
 });
+
+it("a_settings_button_is_always_in_the_title_bar_and_opens_settings", async () => {
+  render(<Shell />);
+  const gear = screen.getByRole("button", { name: /^Settings/ });
+  expect(gear).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(gear);
+  expect(useUi.getState().active).toBe("tool:settings");
+});

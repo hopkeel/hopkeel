@@ -17,6 +17,7 @@ import { TunnelsTab } from "../features/tunnels/TunnelsTab";
 import { guardExternalDrops } from "../features/hosts/HostTable";
 import { OPEN_DIALOG } from "../features/prompts/dialog";
 import { PromptHost } from "../features/prompts/PromptHost";
+import { MenuSettings } from "./MenuSettings";
 import { BroadcastDialog } from "../features/panes/Broadcast";
 import { PasteDialog } from "../features/terminal/PasteDialog";
 import { SessionPanels, SplitStatus } from "../features/split/SessionPanels";
@@ -449,6 +450,7 @@ export function App() {
     body = (
       <>
         <Shell onOpenPalette={() => setPalette(true)} />
+        <MenuSettings />
         {/* Mounted closed too, so its close can play (it shrinks back into the pill). */}
         <CommandPalette open={palette} onClose={() => setPalette(false)} />
         <WorkingOverlay />

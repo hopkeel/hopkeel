@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const appStatus = vi.fn(),
   setup = vi.fn();
 vi.mock("../bindings", () => ({
+  MENU_SETTINGS_EVENT: "menu-settings",
   LINK_EVENT: "deep-link",
   commands: {
     localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),

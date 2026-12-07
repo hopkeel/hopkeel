@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("../bindings", () => ({
+  MENU_SETTINGS_EVENT: "menu-settings",
   commands: {
     localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
     appStatus: async () => "Locked",

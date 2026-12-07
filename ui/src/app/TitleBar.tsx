@@ -8,6 +8,7 @@ import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSid
 import { IS_MAC } from "./platform";
 import { WindowButtons } from "./WindowButtons";
 import { Icon, IconButton } from "./icons";
+import { keyOf } from "./shortcuts";
 
 /**
  * The window's own frame: mark, `children` (the tabs), `right` (search, bell, views, rail), then the window buttons.
@@ -68,7 +69,7 @@ export function SearchPill({ onOpenPalette }: { onOpenPalette?: () => void }) {
 }
 
 /** Right side of the bar: the palette pill (tabs on top; on the left it is centred, outside), the Sync center button,
- * the notification bell, and the views and rail toggles. */
+ * the notification bell, Settings (F5: always in sight), and the views and rail toggles. */
 export function BarActions({ onOpenPalette, pill = true }: { onOpenPalette?: () => void; pill?: boolean }) {
   const railOpen = useRailShown();
   const editorOpen = useUi((s) => s.editor !== null);
@@ -83,6 +84,15 @@ export function BarActions({ onOpenPalette, pill = true }: { onOpenPalette?: () 
       {pill && <SearchPill onOpenPalette={onOpenPalette} />}
       <SyncButton />
       <Bell />
+      <IconButton
+        icon="settings"
+        label="Settings"
+        shortcut={keyOf("Settings")}
+        bar
+        className="bar-btn"
+        aria-pressed={active === "tool:settings"}
+        onClick={() => useUi.getState().openTool("tool:settings")}
+      />
       <IconButton
         icon="panelSplit"
         label="Views"

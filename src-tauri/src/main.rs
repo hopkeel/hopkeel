@@ -238,6 +238,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<links::LinkEvent>()
         .typ::<guac::GuacEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
+        .constant("MENU_SETTINGS_EVENT", menu::MENU_SETTINGS_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
         .constant("VAULT_EVENT", vaults::VAULT_EVENT)
         .constant("VAULT_SETUP_STEPS", vaults::STEPS)
@@ -284,7 +285,9 @@ fn main() {
     let forwarded = state.clone();
     let app = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let app = app.menu(menu::app_menu);
+    let app = app
+        .menu(menu::app_menu)
+        .on_menu_event(|h, e| menu::on_menu(h, e.id().as_ref()));
     #[expect(
         clippy::expect_used,
         reason = "startup: if the Tauri runtime cannot start there is no app, and the panic says why"

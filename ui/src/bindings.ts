@@ -429,6 +429,8 @@ export const JOIN_EVENT = "join-request" as const;
 
 export const LINK_EVENT = "deep-link" as const;
 
+export const MENU_SETTINGS_EVENT = "menu-settings" as const;
+
 export const NEARBY_EVENT = "nearby" as const;
 
 export const PAIRING_EVENT = "pairing" as const;
