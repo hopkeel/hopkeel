@@ -347,7 +347,7 @@ fn event(
                     format!("{name}: the repository's history was rewritten")
                 }
                 SyncStateDto::LocalChangesRefused { reason, .. } => format!("{name}: {reason}"),
-                SyncStateDto::PushFailed { reason } => {
+                SyncStateDto::PushFailed { reason, .. } => {
                     format!("Couldn't send to {name}: {reason}")
                 }
                 _ => String::new(),

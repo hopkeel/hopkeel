@@ -19,7 +19,9 @@ use hopkeel_core::store::{self as history, ChangeId, VaultStore};
 use hopkeel_core::sync::transport::{
     dial_strict, ApprovedSlot, Credential, HttpsCtx, RemoteUrl, TransportCtx,
 };
-use hopkeel_core::sync::{self as engine, review, PushOutcome, SyncProvider, SyncState};
+use hopkeel_core::sync::{
+    self as engine, review, FailKind, PushFailure, PushOutcome, SyncProvider, SyncState,
+};
 use hopkeel_core::vault::paths::SECRETS_DIR;
 use hopkeel_core::vault::{TeamListing, Vault};
 use hopkeel_core::verify::TeamView;
@@ -72,6 +74,32 @@ pub enum VaultRole {
     Member,
 }
 
+/// Mirrors core's `FailKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum FailKindDto {
+    Ahead,
+    Protected,
+    NoWrite,
+    ForcePush,
+    PushRule,
+    TooLarge,
+    Other,
+}
+
+impl From<FailKind> for FailKindDto {
+    fn from(k: FailKind) -> Self {
+        match k {
+            FailKind::Ahead => Self::Ahead,
+            FailKind::Protected => Self::Protected,
+            FailKind::NoWrite => Self::NoWrite,
+            FailKind::ForcePush => Self::ForcePush,
+            FailKind::PushRule => Self::PushRule,
+            FailKind::TooLarge => Self::TooLarge,
+            FailKind::Other => Self::Other,
+        }
+    }
+}
+
 /// Mirrors core's `SyncState`, plus what the app knows on top of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "type")]
@@ -84,7 +112,12 @@ pub enum SyncStateDto {
         incoming: u32,
     },
     PushFailed {
+        /// libgit2's or the ref's reason, with what the server said after it.
         reason: String,
+        /// What the refusal was, for the plain-words card (T9d B2).
+        kind: FailKindDto,
+        /// The server's own words alone (cleaned, secrets hidden), when it said any.
+        said: Option<String>,
     },
     WaitingForReview {
         unverified: u32,
@@ -129,8 +162,10 @@ impl From<&SyncState> for SyncStateDto {
             SyncState::Behind { incoming } => Self::Behind {
                 incoming: n(*incoming),
             },
-            SyncState::PushFailed(reason) => Self::PushFailed {
-                reason: reason.clone(),
+            SyncState::PushFailed(f) => Self::PushFailed {
+                reason: f.to_string(),
+                kind: f.kind.into(),
+                said: f.said.clone(),
             },
             SyncState::WaitingForReview { unverified } => Self::WaitingForReview {
                 unverified: n(*unverified),
@@ -1868,7 +1903,7 @@ impl AppState {
                 Ok(history::open(&s.paths.vault).and_then(|st| r.push(&*st, &head, None)))
             })
             .await;
-            let failed = |out: &mut engine::SyncOutcome, m: String| {
+            let failed = |out: &mut engine::SyncOutcome, m: PushFailure| {
                 out.pushed = 0;
                 if matches!(out.state, SyncState::UpToDate | SyncState::Conflicts { .. }) {
                     out.state = SyncState::PushFailed(m);
@@ -1876,9 +1911,7 @@ impl AppState {
             };
             match pushed {
                 Ok(Ok(PushOutcome::Pushed)) => {}
-                Ok(Ok(PushOutcome::RemoteAhead)) => {
-                    failed(out, "the repository has changes you don't have yet".into())
-                }
+                Ok(Ok(PushOutcome::RemoteAhead)) => failed(out, PushFailure::ahead()),
                 Ok(Ok(PushOutcome::Rejected(m))) => failed(out, m),
                 Ok(Err(e)) if net_down(&e) => {
                     out.state = SyncState::Offline { queued: out.pushed };
@@ -1948,7 +1981,7 @@ impl AppState {
                     "the repository changed meanwhile: sync, then look again",
                 ))
             }
-            PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
+            PushOutcome::Rejected(f) => return Err(AppError::new("PushFailed", f.to_string())),
         }
         blocking(self, move |s| {
             s.with(|u| {
@@ -2316,7 +2349,7 @@ fn engine_round<P: SyncProvider + ?Sized>(
                     "the repository changed meanwhile: sync, then look again",
                 ))
             }
-            PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
+            PushOutcome::Rejected(f) => return Err(AppError::new("PushFailed", f.to_string())),
         }
     }
     // "Ask before sending changes" as this device has it now (owner R2).
@@ -4097,7 +4130,10 @@ pub(crate) mod tests {
         );
         let e = setup_push_error(Err(hopkeel_core::CoreError::Timeout)).unwrap_err();
         assert_eq!(e.kind, "Offline");
-        let e = setup_push_error(Ok(PushOutcome::Rejected("hook declined".into()))).unwrap_err();
+        let e = setup_push_error(Ok(PushOutcome::Rejected(PushFailure::other(
+            "hook declined",
+        ))))
+        .unwrap_err();
         assert_eq!(
             e.message,
             "The server refused the change: hook declined. Nothing was sent."

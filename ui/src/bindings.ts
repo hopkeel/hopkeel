@@ -975,6 +975,9 @@ export type ExportReportDto = {
 	warnings: ExportNoteDto[],
 };
 
+/**  Mirrors core's `FailKind`. */
+export type FailKindDto = "Ahead" | "Protected" | "NoWrite" | "ForcePush" | "PushRule" | "TooLarge" | "Other";
+
 export type FieldDiffDto = {
 	/**  What the file is, e.g. "prod/api-1". */
 	host: string,
@@ -2221,7 +2224,13 @@ export type SyncSettings = {
 };
 
 /**  Mirrors core's `SyncState`, plus what the app knows on top of it. */
-export type SyncStateDto = { type: "UpToDate" } | { type: "Offline"; queued: number } | { type: "Behind"; incoming: number } | { type: "PushFailed"; reason: string } | { type: "WaitingForReview"; unverified: number } | 
+export type SyncStateDto = { type: "UpToDate" } | { type: "Offline"; queued: number } | { type: "Behind"; incoming: number } | { type: "PushFailed"; 
+/**  libgit2's or the ref's reason, with what the server said after it. */
+reason: string; 
+/**  What the refusal was, for the plain-words card (T9d B2). */
+kind: FailKindDto; 
+/**  The server's own words alone (cleaned, secrets hidden), when it said any. */
+said: string | null } | { type: "WaitingForReview"; unverified: number } | 
 /**
  *  A team vault refused incoming changes and nothing past them applies yet (see core's
  *  `SyncState::ChangesRefused`).

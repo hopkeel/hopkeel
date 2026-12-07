@@ -19,11 +19,9 @@ it("footer_row_shape_and_text_per_state", () => {
   expect(quiet({ type: "UpToDate" }, { running: true })).toEqual(["sync", "Syncing…", "get, verify, send"]);
   expect(quiet({ type: "Offline", queued: 2 })).toEqual(["off", "Offline", "2 queued"]);
   expect(quiet({ type: "Behind", incoming: 3 })).toEqual(["behind", "3 incoming", "next sync"]);
-  expect(quiet({ type: "PushFailed", reason: "the repository has changes you don't have yet" })).toEqual([
-    "fail",
-    "Sending failed",
-    "the repository has changes you don't have yet",
-  ]);
+  expect(
+    quiet({ type: "PushFailed", reason: "the repository has changes you don't have yet", kind: "Ahead", said: null }),
+  ).toEqual(["fail", "Sending failed", "the repository has changes you don't have yet"]);
   expect(quiet({ type: "LocalOnly" })).toEqual(["loc", "Local only", null]);
   expect(quiet({ type: "Paused" })).toEqual(["paused", "Paused", "edits wait on this computer"]);
   expect(quiet({ type: "NotSynced" })[1]).toBe("Not synced yet");

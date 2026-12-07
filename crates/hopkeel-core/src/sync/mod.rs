@@ -77,8 +77,63 @@ pub enum PushOutcome {
     Pushed,
     /// The remote has changes this push did not build on (or the lease no longer holds).
     RemoteAhead,
-    /// The remote refused the update; the text is the server's reason.
-    Rejected(String),
+    /// The remote refused the update.
+    Rejected(PushFailure),
+}
+
+/// Why a push didn't land, as far as Hopkeel can tell (owner T9d B2): the UI words each kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailKind {
+    /// The repository has changes this push didn't build on: the next round takes them, then sends.
+    Ahead,
+    /// A protected branch this account may not push to.
+    Protected,
+    /// The account can read the repository but not change it.
+    NoWrite,
+    /// Replacing the branch's history (restoring an earlier version) is turned off.
+    ForcePush,
+    /// A rule on who made the changes (author or committer email).
+    PushRule,
+    /// A file is larger than the server allows.
+    TooLarge,
+    /// Not recognised: the server's own words say why.
+    Other,
+}
+
+/// A push that didn't land: its kind, libgit2's or the ref's own reason, and what the server said (cleaned, any
+/// secret hidden), kept apart so the UI can show each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushFailure {
+    pub kind: FailKind,
+    pub reason: String,
+    pub said: Option<String>,
+}
+
+impl PushFailure {
+    pub fn ahead() -> Self {
+        PushFailure {
+            kind: FailKind::Ahead,
+            reason: "the repository has changes you don't have yet".into(),
+            said: None,
+        }
+    }
+
+    pub fn other(reason: impl Into<String>) -> Self {
+        PushFailure {
+            kind: FailKind::Other,
+            reason: reason.into(),
+            said: None,
+        }
+    }
+}
+
+impl std::fmt::Display for PushFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.said {
+            Some(r) => write!(f, "{}: the server said \"{r}\"", self.reason),
+            None => f.write_str(&self.reason),
+        }
+    }
 }
 
 /// A remote holding a vault's history. Every method blocks on the network: call it from
