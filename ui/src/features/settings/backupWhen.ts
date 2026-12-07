@@ -13,6 +13,16 @@ export function backupDay(at: number, now: Date = new Date()): string {
   return `${name}, ${date}`;
 }
 
+/** The first backup dated after today (a clock that was wrong when it was made), if any. */
+export function datedAhead(list: readonly { at: number }[], now: Date = new Date()): number | null {
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  return list.find((b) => b.at * 1000 >= tomorrow)?.at ?? null;
+}
+
+/** "5 Dec 2027": with the year, for a date that may be far off. */
+export const backupFullDate = (at: number): string =>
+  new Date(at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+
 /** "09:14". */
 export const backupTime = (at: number): string =>
   new Date(at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });

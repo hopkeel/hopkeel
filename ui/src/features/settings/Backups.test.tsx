@@ -116,3 +116,16 @@ it("a_slow_unlock_making_the_days_backup_says_backing_up", async () => {
   expect(await screen.findByText("Backing up…", {}, { timeout: 2500 })).toBeInTheDocument();
   done("Unlocked");
 });
+
+it("a_backup_dated_after_today_asks_to_check_the_clock", async () => {
+  const later = Math.floor(Date.now() / 1000) + 400 * 86_400;
+  vi.mocked(commands.listBackups).mockResolvedValue([{ at: later }, { at: SUN }]);
+  render(<Backups />);
+  expect(await screen.findByRole("note")).toHaveTextContent(/later than today: check this computer's clock/);
+});
+
+it("no_clock_note_when_every_backup_is_today_or_before", async () => {
+  render(<Backups />);
+  await screen.findByRole("list", { name: "Backups" });
+  expect(screen.queryByRole("note")).toBeNull();
+});

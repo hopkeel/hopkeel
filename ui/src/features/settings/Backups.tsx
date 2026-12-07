@@ -3,7 +3,7 @@ import { commands, type BackupDto } from "../../bindings";
 import { errText } from "../../state/hosts";
 import { requestEditor, useUi } from "../../state/ui";
 import { Confirm } from "../hosts/common";
-import { backupDate, backupDay, backupTime, markRestored } from "./backupWhen";
+import { backupDate, backupDay, backupFullDate, backupTime, datedAhead, markRestored } from "./backupWhen";
 import { LossList, useLosses, type Loss } from "./ResetComputer";
 
 /** The backups, newest first; null while loading. `again` reloads after Back up now. */
@@ -37,6 +37,7 @@ export function Backups() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<BackupDto | null>(null);
+  const ahead = list && datedAhead(list);
   return (
     <section aria-label="Backups" className="set-page">
       <h2>Backups</h2>
@@ -84,6 +85,11 @@ export function Backups() {
         {err && (
           <p role="alert" className="err">
             {err}
+          </p>
+        )}
+        {ahead && (
+          <p className="dim" role="note">
+            A backup is dated {backupFullDate(ahead)}, later than today: check this computer&apos;s clock.
           </p>
         )}
         {list?.length === 0 && <p className="dim">No backups yet. The first is made the next time you unlock.</p>}
