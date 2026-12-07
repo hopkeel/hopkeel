@@ -131,6 +131,72 @@ fn local_cas(path: &Path, old: Option<Oid>, new: Oid) -> Result<bool> {
 }
 
 /// `rejected` text from the server that means "fetch first".
+/// The most of a server's `remote:` text read during one push.
+const SAID_BYTES: usize = 16 << 10;
+/// The most of it shown: a hook's reason is a line or two.
+const SAID_CHARS: usize = 400;
+
+/// What a server said during a push, for a person to read: progress lines ("Resolving deltas: 100%")
+/// dropped, terminal colours and control characters stripped, a password in a URL taken out, one line,
+/// at most [`SAID_CHARS`]. `None` when it said nothing else.
+fn server_said(raw: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(raw);
+    let mut lines: Vec<String> = Vec::new();
+    for l in text.split(['\r', '\n']) {
+        let l = crate::change::summary::clean(&no_ansi(l));
+        let l = no_userinfo(l.trim());
+        let progress = l.contains("% (") || l.ends_with(", done.");
+        if !l.is_empty() && !progress && !lines.contains(&l) {
+            lines.push(l);
+        }
+    }
+    let all = lines.join(" ");
+    let mut out: String = all.chars().take(SAID_CHARS).collect();
+    if out.len() < all.len() {
+        out.push('…');
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// `s` without terminal escape sequences (`ESC [ … letter`); a lone ESC goes too.
+fn no_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if it.peek() == Some(&'[') {
+            it.next();
+            for c in it.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `s` with any `user:password@` after a `://` removed.
+fn no_userinfo(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        out.push_str(&rest[..i + 3]);
+        rest = &rest[i + 3..];
+        let end = rest
+            .find(|c: char| c == '/' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        if let Some(at) = rest[..end].rfind('@') {
+            rest = &rest[at + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn behind(msg: &str) -> bool {
     [
         "fast-forward",
@@ -169,10 +235,13 @@ impl GitRemote {
         f(&url).map_err(|e| guard.take_failure().unwrap_or(e))
     }
 
-    /// Push `specs` over `remote` (connected or not); the server's per-ref refusal, if any.
+    /// Push `specs` over `remote` (connected or not); the server's per-ref refusal, if any. A refusal
+    /// carries what the server said on the way (its `remote:` lines, e.g. a hook's reason), which
+    /// libgit2 otherwise drops, leaving only "pre-receive hook declined".
     fn push_on(remote: &mut Remote<'_>, specs: &[String]) -> Result<Option<String>> {
         let mut rejected = None;
-        {
+        let mut said = Vec::new();
+        let pushed = {
             let mut cb = RemoteCallbacks::new();
             cb.push_update_reference(|_, status| {
                 if let Some(m) = status {
@@ -180,17 +249,31 @@ impl GitRemote {
                 }
                 Ok(())
             });
+            cb.sideband_progress(|b| {
+                if said.len() < SAID_BYTES {
+                    said.extend_from_slice(b);
+                }
+                true
+            });
             let mut po = PushOptions::new();
             po.remote_callbacks(cb);
-            match remote.push(specs, Some(&mut po)) {
-                // libgit2's own fast-forward check, whatever its wording.
-                Err(e) if e.code() == ErrorCode::NotFastForward => {
-                    return Err(CoreError::Conflict("non-fast-forward".into()))
-                }
-                r => r?,
+            remote.push(specs, Some(&mut po))
+        };
+        let with = |m: String| match server_said(&said) {
+            Some(r) => format!("{m}: the server said \"{r}\""),
+            None => m,
+        };
+        match pushed {
+            // libgit2's own fast-forward check, whatever its wording.
+            Err(e) if e.code() == ErrorCode::NotFastForward => {
+                Err(CoreError::Conflict("non-fast-forward".into()))
             }
+            Err(e) => Err(match CoreError::from(e) {
+                CoreError::Store(m) => CoreError::Store(with(m)),
+                e => e,
+            }),
+            Ok(()) => Ok(rejected.map(with)),
         }
-        Ok(rejected)
     }
 
     /// The remote's `main` as advertised now, over a fresh connection.
@@ -503,6 +586,25 @@ impl GitRemote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hook's reason is kept; progress, colours, control characters and a URL's password go.
+    #[test]
+    fn what_the_server_said_is_its_reason_only() {
+        let raw = b"Resolving deltas:  50% (1/2)\rResolving deltas: 100% (2/2), done.\n\
+            \x1b[31mGitLab:\x1b[0m You are not allowed to push code to protected branches.\n\
+            see https://bob:hunter2@git.example.com/help\x07\n";
+        let said = server_said(raw).unwrap();
+        assert_eq!(
+            said,
+            "GitLab: You are not allowed to push code to protected branches. see https://git.example.com/help"
+        );
+        assert_eq!(
+            server_said(b"Counting objects: 100% (3/3), done.\r\n"),
+            None
+        );
+        let long = server_said("x".repeat(2000).as_bytes()).unwrap();
+        assert_eq!(long.chars().count(), SAID_CHARS + 1);
+    }
 
     /// A bare local remote and a provider for it.
     fn local() -> (tempfile::TempDir, Repository, GitRemote) {
