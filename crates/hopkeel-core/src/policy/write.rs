@@ -37,16 +37,24 @@ pub fn may_write(
     after: &dyn Tree,
     retired: &dyn Fn(&str) -> Result<bool>,
 ) -> Result<bool> {
-    // A test build's folder access files: nobody writes them, admins included (one such write
-    // would turn the vault read-only for everyone, review M7). An admin may delete them, which
-    // makes the vault standard, once its format names major 2 (SEC-09: a build that refuses the
-    // deletion stops at the bump and opens the vault read-only).
+    // A test build's folder access files. Before the format names major 2 an admin may create
+    // or edit them, as those builds did: a fresh clone verifies that history from the anchor, and
+    // refusing it refused everything after it (owner, 2026-12-06; this reopens review M7 for
+    // admins, who can already remove every other member). From major 2 nobody writes them, and
+    // an admin may only delete them, which makes the vault standard (SEC-09: a build that refuses
+    // the deletion stops at the bump and opens the vault read-only). An unreadable vault.toml
+    // allows neither.
     if path == ACCESS_FILE || path == RULES_FILE {
         let admin = p.member(signer.id).is_some_and(|m| m.role == Role::Admin);
+        let Some(major) = format_major_at(before)? else {
+            return Ok(false);
+        };
         return Ok(admin
-            && after.read(path)?.is_none()
-            && before.read(path)?.is_some()
-            && format_major_at(before)?.is_some_and(|m| m >= STANDARD_FROM_MAJOR));
+            && if after.read(path)?.is_some() {
+                major < STANDARD_FROM_MAJOR
+            } else {
+                major >= STANDARD_FROM_MAJOR && before.read(path)?.is_some()
+            });
     }
     match p.member(signer.id).map(|m| m.role) {
         Some(Role::Admin) => return Ok(true),
@@ -500,24 +508,40 @@ mod tests {
         assert!(may(&w, &w.admin, &path, None));
     }
 
-    /// Review M7: nobody writes a test build's folder access files, admins included: one such
-    /// write would turn the vault read-only for everyone. Creating, editing and deleting are all
-    /// refused while the format is major 1.
+    /// While the format is major 1, an admin may create and edit a test build's folder access
+    /// files, as those builds did (owner, 2026-12-06: a fresh clone must verify that history).
+    /// A member may not, nobody deletes them before the bump, and with no readable vault.toml
+    /// nobody writes them at all.
     #[test]
-    fn nobody_writes_the_old_folder_access_files() {
+    fn before_the_bump_only_an_admin_writes_the_old_folder_access_files() {
         let mut w = World::new();
         for path in [ACCESS_FILE, RULES_FILE] {
             for who in [&w.admin, &w.prod] {
-                assert!(!may(&w, who, path, Some(b"x".to_vec())), "create {path}");
-                assert!(!may(&w, who, path, None), "{path}");
+                assert!(
+                    !may(&w, who, path, Some(b"x".to_vec())),
+                    "no vault.toml {path}"
+                );
             }
+        }
+        w.tree
+            .insert(META_FILE.into(), b"format_version = \"1.0\"\n".to_vec());
+        for path in [ACCESS_FILE, RULES_FILE] {
+            assert!(
+                may(&w, &w.admin, path, Some(b"x".to_vec())),
+                "admin create {path}"
+            );
+            assert!(
+                !may(&w, &w.prod, path, Some(b"x".to_vec())),
+                "member create {path}"
+            );
         }
         w.tree.insert(ACCESS_FILE.into(), b"[[grant]]\n".to_vec());
         w.tree
             .insert(RULES_FILE.into(), b"admin_only_secrets = true\n".to_vec());
-        w.tree
-            .insert(META_FILE.into(), b"format_version = \"1.0\"\n".to_vec());
         for path in [ACCESS_FILE, RULES_FILE] {
+            let edited = Some(touched(&w, path));
+            assert!(may(&w, &w.admin, path, edited.clone()), "admin edit {path}");
+            assert!(!may(&w, &w.prod, path, edited), "member edit {path}");
             assert!(
                 !may(&w, &w.admin, path, None),
                 "delete before the bump {path}"

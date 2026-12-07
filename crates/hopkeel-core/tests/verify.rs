@@ -2708,3 +2708,34 @@ fn the_old_folder_access_files_go_only_after_the_bump() {
     assert_eq!(t.trusted_head, Some(next), "{a:?}");
     assert!(reason_of(&a, &after).is_some(), "{a:?}");
 }
+
+/// A fresh clone of a vault a test build wrote the admin-only rule into after the anchor (owner,
+/// 2026-12-06): the admin's rule change, the edits made while it stood, the bump and the
+/// deletion all verify from the anchor, so a new device can join. A member writing the rule at
+/// 1.0, and anyone writing it back after the bump, are still refused.
+#[test]
+fn a_fresh_clone_verifies_a_test_builds_rule_written_after_the_anchor() {
+    let w = W::with_root(&[(META, Some(meta("1.0")))]);
+    let rule = || Some(b"admin_only_secrets = true\n".to_vec());
+
+    refused(&w, &w.change(&w.prod, &w.team, &[(OLD_RULES, rule())]));
+
+    let rules = w.change(&w.admin, &w.team, &[(OLD_RULES, rule())]);
+    let edit = w.change(
+        &w.admin,
+        &rules,
+        &[(WEB, Some(edited_web(&w, &rules, "web-2")))],
+    );
+    let bump = w.change(&w.admin, &edit, &[(META, Some(meta("2.0")))]);
+    let standard = w.change(&w.admin, &bump, &[(OLD_RULES, None)]);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &standard);
+    assert!(a.unverified.is_empty(), "{a:?}");
+    assert_eq!(a.verified, vec![rules, edit, bump, standard.clone()]);
+    assert_eq!(t.trusted_head, Some(standard.clone()));
+
+    let back = w.change(&w.admin, &standard, &[(OLD_RULES, rule())]);
+    let a = w.adv(&mut t, &back);
+    assert!(reason_of(&a, &back).is_some(), "{a:?}");
+    assert_eq!(t.trusted_head, Some(standard));
+}
