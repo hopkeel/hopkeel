@@ -6,7 +6,7 @@
 //! Every copy is named by the clock. The daily copy is skipped only when one is dated today or tomorrow, so a copy
 //! dated far ahead by a wrong clock never stops it, and the prune counts such a copy as the oldest, so it goes once
 //! seven real ones are newer; a prune never drops the copy just made. Back up now replaces the day's earlier Back up
-//! now.
+//! now. The copy a restore keeps of what was there is marked, and prune never counts or deletes the newest one.
 //!
 //! Restore swaps the data folder for a backup with renames only, staged beside it in `<root>.restoring`:
 //! 1. the backup is copied to `<root>.restoring-partial`, renamed to `<root>.restoring` once whole;
@@ -26,6 +26,15 @@ const DIR: &str = "backups";
 const PARTIAL: &str = ".partial-";
 /// Inside a copy made by Back up now. Left out when a backup is restored.
 const MANUAL: &str = ".manual";
+/// Inside the copy a restore keeps of what was there, holding the restore's number (1, 2, …). Prune never counts
+/// or deletes the newest such copy, whatever its date: it holds data that exists nowhere else.
+const BEFORE_RESTORE: &str = ".before-restore";
+
+/// The restore number in `b`, if it is a restore's copy of what was there.
+fn restore_no(b: &Backup) -> Option<u64> {
+    let t = std::fs::read_to_string(b.path.join(BEFORE_RESTORE)).ok()?;
+    Some(t.trim().parse().unwrap_or(0))
+}
 
 /// One backup and when it was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +165,7 @@ pub fn take(root: &Path, now: u64, manual: bool) -> Result<Backup> {
     let at = free_at(root, now);
     let partial = dir(root).join(format!("{PARTIAL}{at}"));
     let _ = std::fs::remove_dir_all(&partial);
-    let copied = copy_tree(root, &partial, &[DIR]).and_then(|()| {
+    let copied = copy_tree(root, &partial, &[DIR, BEFORE_RESTORE]).and_then(|()| {
         if manual {
             std::fs::File::create(partial.join(MANUAL))?.sync_all()?;
         }
@@ -190,6 +199,19 @@ pub fn prune(root: &Path, keep: Option<u64>, now: u64) -> Result<usize> {
     }
     let mut gone = 0;
     let mut all = list(root)?;
+    // The newest restore's copy of what was there is kept and not counted; older ones go.
+    let newest_restore = all
+        .iter()
+        .filter_map(|b| restore_no(b).map(|n| (n, b.at)))
+        .max();
+    all.retain(|b| match restore_no(b) {
+        None => true,
+        Some(n) if Some((n, b.at)) == newest_restore => false,
+        Some(_) => {
+            gone += usize::from(std::fs::remove_dir_all(&b.path).is_ok());
+            false
+        }
+    });
     let ahead = now.saturating_add(TODAYISH);
     // Newest first, with copies dated ahead after the rest (`list` is newest first; the sort is stable).
     all.sort_by_key(|b| b.at > ahead);
@@ -257,7 +279,7 @@ pub fn stage(root: &Path, at: u64) -> Result<()> {
             "a restore is already under way".to_owned(),
         ));
     }
-    if let Err(e) = copy_tree(&chosen.path, &partial, &[MANUAL]) {
+    if let Err(e) = copy_tree(&chosen.path, &partial, &[MANUAL, BEFORE_RESTORE]) {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
     }
@@ -271,9 +293,15 @@ pub fn stage(root: &Path, at: u64) -> Result<()> {
 pub fn swap(root: &Path, now: u64) -> Result<Backup> {
     let staged = beside(root, ".restoring")?;
     let before_at = free_at(root, now);
+    let n = list(root)?.iter().filter_map(restore_no).max().unwrap_or(0) + 1;
     let moved = || -> Result<()> {
         std::fs::rename(dir(root), staged.join(DIR))?;
-        std::fs::rename(root, staged.join(DIR).join(before_at.to_string()))?;
+        let kept = staged.join(DIR).join(before_at.to_string());
+        std::fs::rename(root, &kept)?;
+        // Marked before the last rename, so a restore `recover` finishes keeps it marked.
+        let mut f = std::fs::File::create(kept.join(BEFORE_RESTORE))?;
+        std::io::Write::write_all(&mut f, n.to_string().as_bytes())?;
+        f.sync_all()?;
         std::fs::rename(&staged, root)?;
         Ok(())
     };
@@ -408,7 +436,8 @@ mod tests {
             );
         }
         let at: Vec<u64> = list(&r).unwrap().iter().map(|b| b.at).collect();
-        assert_eq!(at.len(), KEEP);
+        assert_eq!(at.len(), KEEP + 1, "seven and the restore's copy");
+        assert!(at.contains(&before.at));
         assert!(
             !at.contains(&ahead),
             "gone once seven real copies are newer"
@@ -442,6 +471,46 @@ mod tests {
         let before = restore(&r, T + 2 * DAY, back + 5).unwrap();
         assert_eq!(before.at, back + 5);
         assert!(list(&r).unwrap().contains(&before));
+    }
+
+    /// The copy a restore keeps of what was there survives every later prune, with the clock far ahead or set
+    /// back at the restore; the next restore's copy replaces it.
+    #[test]
+    fn a_restores_copy_of_what_was_there_outlives_the_prunes_whatever_the_clock() {
+        for at_restore in [T + 400 * DAY, T - 10 * DAY] {
+            let tmp = tempfile::tempdir().unwrap();
+            let r = root(&tmp, "k");
+            for d in 0..KEEP as u64 {
+                daily(&r, T + d * DAY, T + d * DAY - 3600).unwrap();
+            }
+            std::fs::write(r.join("vault.txt"), "only here").unwrap();
+            let before = restore(&r, T + 3 * DAY, at_restore).unwrap();
+            assert!(
+                !r.join(BEFORE_RESTORE).exists(),
+                "the marker stays in the copy"
+            );
+            for d in 7..30 {
+                daily(&r, T + d * DAY, T + d * DAY - 3600).unwrap();
+                manual(&r, T + d * DAY + 60, T + d * DAY - 3600).unwrap();
+            }
+            let all = list(&r).unwrap();
+            assert!(all.contains(&before), "kept at {at_restore}");
+            assert_eq!(read(&before.path.join("vault.txt")), "only here");
+            assert_eq!(all.len(), KEEP + 1, "not counted among the seven");
+            let again = restore(&r, T + 29 * DAY, T + 30 * DAY).unwrap();
+            daily(&r, T + 31 * DAY, T + 31 * DAY - 3600).unwrap();
+            let all = list(&r).unwrap();
+            assert!(
+                all.contains(&again) && !all.contains(&before),
+                "the newer restore's copy replaces it"
+            );
+            let restored_twice = restore(&r, again.at, T + 32 * DAY).unwrap();
+            assert!(
+                !r.join(BEFORE_RESTORE).exists(),
+                "restoring the copy leaves its marker behind"
+            );
+            assert!(restored_twice.path.join(BEFORE_RESTORE).is_file());
+        }
     }
 
     /// Back up now clicked again and again keeps one manual copy a day, so the daily ones stay.
