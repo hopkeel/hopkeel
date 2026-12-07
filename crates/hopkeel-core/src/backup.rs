@@ -3,10 +3,10 @@
 //! everything but `backups/` itself, keys as they are on disk (locked by the passphrase). Every file and folder of a
 //! copy is on disk (fsync) before the rename that gives it its name.
 //!
-//! The daily copy is named by the clock and skipped only when one is dated today or tomorrow, so a copy dated far
-//! ahead by a wrong clock never stops it; the prune that follows never drops the copy just made. Back up now and a
-//! restore's copy of what was there are named after the newest, so no prune drops them first. Back up now replaces
-//! the day's earlier Back up now.
+//! Every copy is named by the clock. The daily copy is skipped only when one is dated today or tomorrow, so a copy
+//! dated far ahead by a wrong clock never stops it, and the prune counts such a copy as the oldest, so it goes once
+//! seven real ones are newer; a prune never drops the copy just made. Back up now replaces the day's earlier Back up
+//! now.
 //!
 //! Restore swaps the data folder for a backup with renames only, staged beside it in `<root>.restoring`:
 //! 1. the backup is copied to `<root>.restoring-partial`, renamed to `<root>.restoring` once whole;
@@ -135,12 +135,7 @@ fn make_dir(root: &Path) -> Result<()> {
     new_dir(&d)
 }
 
-/// The name for a copy that must be the newest: `now`, or one past the newest if that is later (a clock set back).
-fn next_at(root: &Path, now: u64) -> Result<u64> {
-    Ok(list(root)?.first().map_or(now, |b| now.max(b.at + 1)))
-}
-
-/// The first free name from `now` on: the daily copy's, dated by the clock even when a copy is dated later.
+/// The first free name from `now` on: a copy is dated by the clock, even when another is dated later.
 fn free_at(root: &Path, now: u64) -> u64 {
     let mut at = now;
     while dir(root).join(at.to_string()).exists() {
@@ -149,7 +144,7 @@ fn free_at(root: &Path, now: u64) -> u64 {
     at
 }
 
-/// A backup of `root` now. `manual` (Back up now) is named the newest (see [`next_at`]); the daily copy by the clock.
+/// A backup of `root` now, named by the clock ([`free_at`]); `manual` for Back up now.
 pub fn take(root: &Path, now: u64, manual: bool) -> Result<Backup> {
     if !root.is_dir() {
         return Err(CoreError::NotFound(format!(
@@ -158,11 +153,7 @@ pub fn take(root: &Path, now: u64, manual: bool) -> Result<Backup> {
         )));
     }
     make_dir(root)?;
-    let at = if manual {
-        next_at(root, now)?
-    } else {
-        free_at(root, now)
-    };
+    let at = free_at(root, now);
     let partial = dir(root).join(format!("{PARTIAL}{at}"));
     let _ = std::fs::remove_dir_all(&partial);
     let copied = copy_tree(root, &partial, &[DIR]).and_then(|()| {
@@ -183,8 +174,10 @@ pub fn take(root: &Path, now: u64, manual: bool) -> Result<Backup> {
 }
 
 /// Deletes all but the newest [`KEEP`] backups, never `keep` (the copy just made), and any copy cut short; returns
-/// how many backups went. One that can't be deleted is left for next time.
-pub fn prune(root: &Path, keep: Option<u64>) -> Result<usize> {
+/// how many backups went. A copy dated after tomorrow (a clock that was ahead) counts as older than every other, so
+/// it goes first instead of holding a place until the clock reaches it. One that can't be deleted is left for next
+/// time.
+pub fn prune(root: &Path, keep: Option<u64>, now: u64) -> Result<usize> {
     if let Ok(entries) = std::fs::read_dir(dir(root)) {
         for e in entries.flatten() {
             if e.file_name()
@@ -196,7 +189,10 @@ pub fn prune(root: &Path, keep: Option<u64>) -> Result<usize> {
         }
     }
     let mut gone = 0;
-    let all = list(root)?;
+    let mut all = list(root)?;
+    let ahead = now.saturating_add(TODAYISH);
+    // Newest first, with copies dated ahead after the rest (`list` is newest first; the sort is stable).
+    all.sort_by_key(|b| b.at > ahead);
     let mut kept = 0;
     for b in all {
         if Some(b.at) == keep || kept < KEEP - usize::from(keep.is_some()) {
@@ -222,7 +218,7 @@ pub fn daily(root: &Path, now: u64, day_start: u64) -> Result<Option<Backup>> {
         return Ok(None);
     }
     let b = take(root, now, false)?;
-    prune(root, Some(b.at))?;
+    prune(root, Some(b.at), now)?;
     Ok(Some(b))
 }
 
@@ -231,11 +227,12 @@ pub fn daily(root: &Path, now: u64, day_start: u64) -> Result<Option<Backup>> {
 pub fn manual(root: &Path, now: u64, day_start: u64) -> Result<Backup> {
     let b = take(root, now, true)?;
     for old in list(root)? {
-        if old.at != b.at && old.at >= day_start && old.path.join(MANUAL).is_file() {
+        let today = day_start..day_start.saturating_add(TODAYISH);
+        if old.at != b.at && today.contains(&old.at) && old.path.join(MANUAL).is_file() {
             let _ = std::fs::remove_dir_all(&old.path);
         }
     }
-    prune(root, Some(b.at))?;
+    prune(root, Some(b.at), now)?;
     Ok(b)
 }
 
@@ -273,7 +270,7 @@ pub fn stage(root: &Path, at: u64) -> Result<()> {
 /// and drops what was staged.
 pub fn swap(root: &Path, now: u64) -> Result<Backup> {
     let staged = beside(root, ".restoring")?;
-    let before_at = next_at(root, now)?;
+    let before_at = free_at(root, now);
     let moved = || -> Result<()> {
         std::fs::rename(dir(root), staged.join(DIR))?;
         std::fs::rename(root, staged.join(DIR).join(before_at.to_string()))?;
@@ -367,15 +364,15 @@ mod tests {
         assert_eq!(left, (3..=9).rev().map(|d| T + d * DAY).collect::<Vec<_>>());
     }
 
-    /// A copy dated 400 days ahead (one unlock with a clock a year wrong) never stops the daily copy: each day still
-    /// gets one, once, and the prune keeps both it and today's.
+    /// A copy dated 400 days ahead (one unlock with a clock a year wrong) never stops the daily copy, Back up now and
+    /// a restore's copy are dated by the clock, not after it, and it goes once seven real copies are newer.
     #[test]
-    fn a_copy_dated_far_ahead_doesnt_stop_the_daily_copy() {
+    fn a_copy_dated_far_ahead_doesnt_stop_the_daily_copy_and_goes_in_a_week() {
         let tmp = tempfile::tempdir().unwrap();
         let r = root(&tmp, "k");
         let ahead = T + 400 * DAY;
         assert!(daily(&r, ahead, ahead - 3600).unwrap().is_some());
-        for d in 0..10 {
+        for d in 0..3 {
             let start = T + d * DAY - 3600;
             assert!(daily(&r, T + d * DAY, start).unwrap().is_some(), "day {d}");
             assert_eq!(
@@ -384,13 +381,43 @@ mod tests {
                 "once a day"
             );
         }
+        let start = T + 2 * DAY - 3600;
+        let m = manual(&r, T + 2 * DAY + 90, start).unwrap();
+        assert_eq!(m.at, T + 2 * DAY + 90, "named by the clock");
+        assert_eq!(
+            manual(&r, T + 2 * DAY + 95, start).unwrap().at,
+            T + 2 * DAY + 95
+        );
+        assert!(
+            !list(&r).unwrap().contains(&m),
+            "replaced, not kept beside it"
+        );
+        let before = restore(&r, T + DAY, T + 2 * DAY + 100).unwrap();
+        assert_eq!(before.at, T + 2 * DAY + 100);
+        let at: Vec<u64> = list(&r).unwrap().iter().map(|b| b.at).collect();
+        assert!(
+            at.contains(&ahead),
+            "kept while there are fewer than seven others"
+        );
+        for d in 3..10 {
+            assert!(
+                daily(&r, T + d * DAY, T + d * DAY - 3600)
+                    .unwrap()
+                    .is_some(),
+                "day {d}"
+            );
+        }
         let at: Vec<u64> = list(&r).unwrap().iter().map(|b| b.at).collect();
         assert_eq!(at.len(), KEEP);
-        assert_eq!((at[0], at[1]), (ahead, T + 9 * DAY), "both kept");
+        assert!(
+            !at.contains(&ahead),
+            "gone once seven real copies are newer"
+        );
+        assert_eq!(at[0], T + 9 * DAY);
     }
 
     /// Seven backups and then the clock set back 10 days: the daily copy is made once and kept (not made and pruned
-    /// at each unlock), and a copy made by Back up now or kept by a restore is named newest.
+    /// at each unlock), Back up now is kept, and the copies dated later go one at a time, oldest first.
     #[test]
     fn a_clock_set_back_keeps_every_new_copy() {
         let tmp = tempfile::tempdir().unwrap();
@@ -403,14 +430,18 @@ mod tests {
         assert_eq!(made.at, back);
         assert_eq!(daily(&r, back + 60, back - 3600).unwrap(), None);
         assert!(list(&r).unwrap().contains(&made), "the prune kept it");
-        let newest = T + 6 * DAY;
         let m = manual(&r, back, back - 3600).unwrap();
-        assert_eq!(m.at, newest + 1);
-        assert_eq!(list(&r).unwrap().first(), Some(&m));
-        let before = restore(&r, T + 2 * DAY, back + 5).unwrap();
-        assert_eq!(before.at, newest + 2);
+        assert_eq!(m.at, back + 1, "the clock's second, taken: the next one");
         let at: Vec<u64> = list(&r).unwrap().iter().map(|b| b.at).collect();
-        assert!(at.starts_with(&[newest + 2, newest + 1]) && at.contains(&(T + 2 * DAY)));
+        assert!(at.contains(&m.at) && at.contains(&made.at));
+        assert_eq!(at.len(), KEEP);
+        assert!(
+            !at.contains(&T) && at.contains(&(T + 6 * DAY)),
+            "the oldest of those dated later went"
+        );
+        let before = restore(&r, T + 2 * DAY, back + 5).unwrap();
+        assert_eq!(before.at, back + 5);
+        assert!(list(&r).unwrap().contains(&before));
     }
 
     /// Back up now clicked again and again keeps one manual copy a day, so the daily ones stay.
@@ -487,7 +518,7 @@ mod tests {
             take(&r, T + d, false).unwrap();
         }
         std::fs::create_dir(dir(&r).join(format!("{PARTIAL}{T}"))).unwrap();
-        assert_eq!(prune(&r, None).unwrap(), 1);
+        assert_eq!(prune(&r, None, T).unwrap(), 1);
         assert_eq!(list(&r).unwrap().len(), KEEP);
         assert_eq!(std::fs::read_dir(dir(&r)).unwrap().count(), KEEP);
     }
