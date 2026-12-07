@@ -1,3 +1,21 @@
+/* Everything clickable shows the hand, app-wide (owner feedback 2026-12-07: many custom buttons showed the arrow).
+   :where() keeps this at zero specificity, so a component's own cursor (grab, resize, not-allowed) still wins. */
+:where(
+  button,
+  [role="button"],
+  [role="radio"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="menuitemradio"],
+  [role="menuitemcheckbox"],
+  [role="option"],
+  summary,
+  select,
+  label:has(> input[type="checkbox"], > input[type="radio"])
+):not(:disabled, [aria-disabled="true"], [data-disabled]) {
+  cursor: pointer;
+}
+
 /* Shared button style (prompts, unlock, terminal). */
 .btn {
   height: 38px;

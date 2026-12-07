@@ -23,6 +23,13 @@ All notable changes to Hopkeel are recorded here. The format follows
   starting your personal vault again asks for "start again". Hosts, folders, snippets, tunnels and
   known hosts keep the single confirm.
 
+### Fixed
+
+- **The picked option is clear in the light theme.** In choices such as "Git credential helper"
+  and "Sealed token", the selected one was hard to tell apart on a light background. It now has a
+  tint and a line under it.
+- **Everything you can click shows the hand cursor.** Many buttons showed the arrow instead.
+
 ## [0.1.3] - 2026-12-07
 
 ### Security

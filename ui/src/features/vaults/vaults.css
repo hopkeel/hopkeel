@@ -1,7 +1,12 @@
 /* Team vaults: the Add flyover, the Hosts nav sections and the Vault tab. Tokens only (light and dark). */
 .seg [role="radio"][aria-checked="true"] {
-  background: var(--line);
+  /* The selected-row tint, not --line: in light, --line on white was hard to tell from the rest (owner
+     feedback 2026-12-07, Sealed token vs Git credential helper). */
+  background: var(--selected-bg);
   color: var(--text);
+  /* An indicator line at >= 3:1 (the tint alone is too faint to be the only cue); no weight change, so the
+     segment doesn't change width when picked. */
+  box-shadow: inset 0 -2px 0 var(--selected-line);
 }
 .seg [role="radio"]:disabled {
   opacity: 0.5;
