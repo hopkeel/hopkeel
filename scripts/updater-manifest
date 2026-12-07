@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Usage: scripts/updater-manifest <tag> <dir> <owner/repo>
 # Prints the Tauri updater manifest (latest.json / beta.json) for the signed bundles in <dir>,
-# with download URLs on the GitHub release <tag>. Exits 2 if <dir> holds no signed bundle.
+# with download URLs on the GitHub release <tag>; its notes are $NOTES when set (the release
+# workflow passes scripts/release-notes), else a link to the release page. Exits 2 if <dir> holds
+# no signed bundle.
 set -euo pipefail
 tag="${1:?usage: updater-manifest <tag> <dir> <owner/repo>}"
 dir="${2:?}"
@@ -32,5 +34,5 @@ if [[ "$platforms" == '{}' ]]; then
   exit 2
 fi
 jq -n --arg v "${tag#v}" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson p "$platforms" \
-  --arg n "See https://github.com/$repo/releases/tag/$tag" \
+  --arg n "${NOTES:-See https://github.com/$repo/releases/tag/$tag}" \
   '{version: $v, notes: $n, pub_date: $d, platforms: $p}'

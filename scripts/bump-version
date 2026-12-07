@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: scripts/bump-version <version>      e.g. 0.2.0 or 0.2.0-beta.1
 # Sets the app version everywhere it lives, then checks the result with scripts/check-version:
-#   src-tauri/Cargo.toml, crates/*/Cargo.toml, src-tauri/tauri.conf.json, ui/package.json, Cargo.lock.
+#   src-tauri/Cargo.toml, crates/*/Cargo.toml, src-tauri/tauri.conf.json, ui/package.json, Cargo.lock;
+# and moves CHANGELOG.md's Unreleased entries under the new version.
 # The root Cargo.toml has no [workspace.package] version, so it is left alone.
 # HOPKEEL_ROOT overrides the repo root (used by scripts/test-release-scripts).
 set -euo pipefail
@@ -31,5 +32,15 @@ done
 # Cargo.lock: the three workspace packages. Same result as `cargo update --workspace`, with no
 # network or full checkout needed.
 perl -0pi -e 's/(\nname = "hopkeel(?:-core|-git-transport)?"\nversion = ")[^"]*"/${1}$ENV{V}"/g' "$root/Cargo.lock"
+
+# CHANGELOG.md: the Unreleased entries become this version's section, unless it has one already.
+log="$root/CHANGELOG.md"
+if [[ -f "$log" ]] && ! grep -q "^## \[$version\]" "$log"; then
+  D="$(date -u +%Y-%m-%d)" perl -0pi -e '
+    s/^## \[Unreleased\]\n((?:(?!^## ).*\n)*)/my $b = $1; $b =~ m{\S} ? "## [Unreleased]\n\n## [$ENV{V}] - $ENV{D}\n$b" : $&/me
+  ' "$log"
+  grep -q "^## \[$version\]" "$log" ||
+    echo "warning: no Unreleased entries in CHANGELOG.md: add $version's notes before tagging" >&2
+fi
 
 "$here/check-version" "v$version"

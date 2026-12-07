@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Self-check for bump-version, check-version (on a scratch copy of the version files) and
-# updater-manifest (on fake bundles).
+# Self-check for bump-version, check-version and release-notes (on a scratch copy of the version
+# files and CHANGELOG.md) and updater-manifest (on fake bundles).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/.." && pwd)"
@@ -8,7 +8,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 for f in Cargo.lock src-tauri/Cargo.toml src-tauri/tauri.conf.json ui/package.json \
-  crates/hopkeel-core/Cargo.toml crates/hopkeel-git-transport/Cargo.toml; do
+  crates/hopkeel-core/Cargo.toml crates/hopkeel-git-transport/Cargo.toml CHANGELOG.md; do
   mkdir -p "$tmp/$(dirname "$f")"
   cp "$repo/$f" "$tmp/$f"
 done
@@ -46,6 +46,35 @@ expect_fail "$here/bump-version" 1.2.3-rc.1
 expect_fail "$here/bump-version" 01.2.3
 cmp -s "$repo/ui/package.json" "$tmp/ui/package.json" || fail "a rejected bump edited files"
 
+# release-notes: the tag's section, each entry on one line; none or an empty one fails.
+"$here/release-notes" "v$current" >/dev/null || fail "no notes for v$current"
+expect_fail "$here/release-notes" v9.9.9
+cat >"$tmp/CHANGELOG.md" <<'MD'
+# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- **Thing.** It works
+  now.
+
+## [1.0.0] - 2026-01-01
+
+## [0.9.0] - 2025-12-01
+
+- Old.
+MD
+expect_fail "$here/release-notes" v1.0.0
+"$here/bump-version" 1.1.0 >/dev/null || fail "bump to 1.1.0"
+[[ "$("$here/release-notes" v1.1.0)" == $'### Fixed\n\n- **Thing.** It works now.' ]] ||
+  fail "release-notes v1.1.0: $("$here/release-notes" v1.1.0)"
+[[ "$(awk '/^## /' "$tmp/CHANGELOG.md" | head -2 | cut -c1-12)" == $'## [Unreleas\n## [1.1.0] -' ]] ||
+  fail "bump-version did not move the Unreleased entries"
+cp "$tmp/CHANGELOG.md" "$tmp/before.md"
+"$here/bump-version" 1.1.0 >/dev/null || fail "bump to 1.1.0 again"
+cmp -s "$tmp/before.md" "$tmp/CHANGELOG.md" || fail "a second bump to 1.1.0 moved the notes again"
+
 unset HOPKEEL_ROOT
 
 # updater-manifest: unsigned bundles are skipped, NSIS beats MSI, one Mac bundle fills both keys.
@@ -64,5 +93,8 @@ jq -e '.version == "1.0.0"
   and .platforms["windows-x86_64"].signature == "sig-Hopkeel_1.0.0_x64-setup.exe"
   and .platforms["darwin-aarch64"] == .platforms["darwin-x86_64"]' <<<"$m" >/dev/null ||
   fail "updater manifest: $m"
+
+m="$(NOTES='- **Thing.** Fixed.' "$here/updater-manifest" v1.0.0 "$b" o/r)"
+jq -e '.notes == "- **Thing.** Fixed."' <<<"$m" >/dev/null || fail "manifest notes: $m"
 
 echo "ok: release scripts"

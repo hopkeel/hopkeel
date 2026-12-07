@@ -54,9 +54,9 @@ rejects commits without a sign-off; to add one to commits you already made, run
 ## Pull requests
 
 - Keep each pull request to one change, and say what changes for someone using Hopkeel.
-- Add a line under Unreleased in [`CHANGELOG.md`](CHANGELOG.md) for anything a user would notice.
-- Label it `feature`, `bug`, `change`, `security` or `dependencies`: the release notes are
-  generated from pull request titles, grouped by these labels.
+- Add a line under Unreleased in [`CHANGELOG.md`](CHANGELOG.md) for anything a user would notice,
+  under Added, Changed, Fixed or Security, in plain words for someone using Hopkeel. The release
+  page and the app's update notes are taken from it.
 - Report security problems privately, as described in [`SECURITY.md`](SECURITY.md).
 
 ## Releases
@@ -65,12 +65,13 @@ Releases are made by the maintainer.
 
 1. Set the version everywhere it lives with `scripts/bump-version X.Y.Z` (or `X.Y.Z-beta.N`). It
    updates `src-tauri/Cargo.toml`, the `crates/*/Cargo.toml` manifests,
-   `src-tauri/tauri.conf.json`, `ui/package.json` and `Cargo.lock`, then runs
-   `scripts/check-version`. Move the Unreleased notes in `CHANGELOG.md` under the new version,
-   and merge both to `main`.
+   `src-tauri/tauri.conf.json`, `ui/package.json` and `Cargo.lock`, moves the Unreleased notes
+   in `CHANGELOG.md` under the new version, then runs `scripts/check-version`. Merge both to
+   `main`.
 2. Tag a commit on `main` with `vX.Y.Z-beta.N` for a beta or `vX.Y.Z` for a stable release, and
    push the tag. A tag on a commit that is not in `main` fails the release workflow.
-3. The `release` workflow fails unless the tag matches every app version. It then builds Linux
+3. The `release` workflow fails unless the tag matches every app version and `CHANGELOG.md` has
+   notes for it (`scripts/release-notes`). The release page shows those notes. It then builds Linux
    (AppImage, deb, rpm), macOS (universal dmg) and Windows (msi, nsis) bundles and attaches
    `SHA256SUMS`. When the updater key pair is configured (the `TAURI_SIGNING_PRIVATE_KEY` secret
    and the `TAURI_UPDATER_PUBKEY` variable), it also signs the updater bundles and writes the
@@ -79,6 +80,6 @@ Releases are made by the maintainer.
    - A stable tag creates a draft release with `latest.json`. The maintainer publishes it after
      the desktop checklist, and `latest.json` goes live then.
 
-`scripts/test-release-scripts` checks the version and manifest scripts; CI runs it.
+`scripts/test-release-scripts` checks the version, notes and manifest scripts; CI runs it.
 
-macOS and Windows builds are not code-signed yet, and the release notes say so.
+macOS and Windows builds are not code-signed yet, and the release page says so.

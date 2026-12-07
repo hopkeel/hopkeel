@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Usage: scripts/release-notes <tag>      e.g. v0.2.0 or v0.2.0-beta.1
+# Prints the CHANGELOG.md section for <tag> (the lines under "## [X.Y.Z] - date", up to the next
+# "## " heading), trimmed. Fails when the section is missing or empty: every release says what
+# changed (owner, 2026-12-07). Each entry comes out on one line.
+# HOPKEEL_ROOT overrides the repo root (used by scripts/test-release-scripts).
+set -euo pipefail
+root="${HOPKEEL_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+tag="${1:?usage: scripts/release-notes <tag>}"
+want="${tag#v}"
+notes="$(awk -v h="## [$want]" '
+  index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ") { on = 1; next }
+  on && /^## / { exit }
+  on { print }
+' "$root/CHANGELOG.md" |
+  # A wrapped entry's continuation lines (indented two spaces) join their line: release pages
+  # show every line break.
+  awk '/^  [^ ]/ && prev != "" { sub(/^  /, " "); printf "%s", $0; next }
+       { if (NR > 1) printf "\n"; printf "%s", $0; prev = $0 } END { printf "\n" }' |
+  sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}')"
+if [[ -z "${notes//[[:space:]]/}" ]]; then
+  echo "error: CHANGELOG.md has no notes under '## [$want]'. Move the Unreleased entries there (scripts/bump-version does) and commit before tagging." >&2
+  exit 1
+fi
+printf '%s\n' "$notes"
