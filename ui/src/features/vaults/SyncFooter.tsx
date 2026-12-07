@@ -3,6 +3,7 @@ import type { VaultSummaryDto } from "../../bindings";
 import { ItemMenu, isMenuKey, useItemMenu } from "../../app/ItemMenu";
 import { Icon } from "../../app/icons";
 import { useHosts } from "../../state/hosts";
+import { requestEditor } from "../../state/ui";
 import { Confirm } from "../hosts/common";
 import { dropConflicts, loadConflicts, openResolve, useConflicts } from "./conflicts/store";
 import { Dot } from "./Dot";
@@ -91,6 +92,7 @@ export function SyncFooter() {
     else if (b === "signin") void runSyncNow(v.id);
     else if (b === "discard") setAsk({ id: v.id, kind: "discard" });
     else if (b === "token") openVault(v.id, "settings");
+    else if (b === "backup") requestEditor({ kind: "remote" });
     else setPop({ id: v.id, el });
   };
   return (

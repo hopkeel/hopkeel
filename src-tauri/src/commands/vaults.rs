@@ -1351,14 +1351,26 @@ impl AppState {
         let remote = Arc::<dyn SyncProvider>::from(engine::remote(ctx, None));
         let r = remote.clone();
         let tip = blocking(self, move |s| {
-            let tip = r.tip().map_err(net_error)?;
-            if let Some(t) = &tip {
-                let store = history::open(&s.paths.vault)?;
+            let mut tip = r.tip().map_err(net_error)?;
+            if let Some(t) = tip.clone() {
+                let mut store = history::open(&s.paths.vault)?;
                 let mine = match store.head()? {
-                    // A commit this repository lacks is foreign history.
-                    Some(h) => match store.is_ancestor(t, &h) {
+                    Some(h) => match store.is_ancestor(&t, &h) {
                         Ok(m) => m,
-                        Err(hopkeel_core::CoreError::NotFound(_)) => false,
+                        // A tip this copy lacks: this vault's history with newer changes (a copy
+                        // restored from before the remote was set) is fetched, and the first sync
+                        // below verifies them. Any other history is foreign.
+                        Err(hopkeel_core::CoreError::NotFound(_)) => {
+                            tip = r.fetch(&mut *store).map_err(net_error)?;
+                            let ahead = match &tip {
+                                Some(t) => store.is_ancestor(&h, t)?,
+                                None => false,
+                            };
+                            if !ahead {
+                                store.set_ref(hopkeel_core::sync::INCOMING, None)?;
+                            }
+                            ahead
+                        }
                         Err(e) => return Err(e.into()),
                     },
                     None => false,
@@ -3470,6 +3482,16 @@ pub(crate) mod tests {
         let e = s.set_personal_remote(emitter(), f).await.unwrap_err();
         assert_eq!(e.kind, "NotEmpty", "{e:?}");
         assert_eq!(e.message, "That address must be empty");
+        // The foreign history it fetched to check is not kept as incoming.
+        assert!(s
+            .with(|u| Ok(u
+                .vaults
+                .personal()
+                .store()
+                .unwrap()
+                .get_ref(hopkeel_core::sync::INCOMING)?))
+            .unwrap()
+            .is_none());
         let listed = s.list_vaults().unwrap();
         assert_eq!(listed[0].remote, None);
         assert_eq!(listed[0].state, SyncStateDto::LocalOnly);
@@ -3480,6 +3502,56 @@ pub(crate) mod tests {
             .get(pid)
             .is_none());
         assert!(!s.paths.trust.join(format!("{pid}.toml")).exists());
+    }
+
+    /// A copy restored from before the remote was set relinks to it: the remote holds this
+    /// vault's history plus newer changes of this person, which come in verified (owner,
+    /// 2026-12-06, after restoring a backup).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn personal_remote_relinks_a_repo_that_is_ahead() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let pid = parse_id(&pv(&s)).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        s.remove_personal_remote(true).unwrap();
+        // Another copy of this vault signs a change and pushes it while this one is unlinked.
+        let other = tempfile::tempdir().unwrap();
+        let dir = other.path().join("c");
+        let ok = std::process::Command::new("git")
+            .args(["clone", "-q", &url])
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let keys = s.with(|u| Ok(u.keys.clone())).unwrap();
+        let signer: Arc<dyn Signer + Send + Sync> = keys;
+        Vault::open(&dir, Some(signer))
+            .unwrap()
+            .rename("Elsewhere")
+            .unwrap();
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["push", "-q", "origin", "HEAD:main"])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+        assert_eq!(
+            s.with(|u| Ok(u.vaults.personal().name().to_owned()))
+                .unwrap(),
+            "Elsewhere"
+        );
+        let me = &s.list_vaults().unwrap()[0];
+        assert_eq!(
+            (me.remote.as_deref(), &me.state, me.read_only),
+            (Some(url.as_str()), &SyncStateDto::UpToDate, false)
+        );
+        assert!(Registry::load(&s.paths.registry)
+            .unwrap()
+            .get(pid)
+            .is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]

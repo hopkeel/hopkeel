@@ -3,7 +3,7 @@ import type { VaultSummaryDto } from "../../bindings";
 /** The shape of a row's status mark (A-07: always beside its text). */
 export type Dot = "ok" | "sync" | "off" | "behind" | "fail" | "loc" | "paused";
 export type LoudButton = {
-  id: "review" | "refused" | "resolve" | "whatnow" | "details" | "discard" | "signin" | "token";
+  id: "review" | "refused" | "resolve" | "whatnow" | "details" | "discard" | "signin" | "token" | "backup";
   label: string;
 };
 /** A footer row: quiet (one line of shape + text) or loud (a status box with its buttons, M3SyncStatus / M3SyncStates). */
@@ -141,6 +141,15 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
         detail: s.reason,
       };
     case "LocalOnly":
+      // The personal vault with no remote has no copy anywhere else (owner, 2026-12-06).
+      if (v.role === "owner")
+        return {
+          kind: "loud",
+          tone: "warn",
+          title: "Only on this computer",
+          detail: "Lose this computer and the vault is gone",
+          buttons: [{ id: "backup", label: "Back up…" }],
+        };
       return { kind: "quiet", dot: "loc", label: "Local only" };
     case "Paused":
       return {

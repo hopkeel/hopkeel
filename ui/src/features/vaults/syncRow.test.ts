@@ -103,3 +103,13 @@ it("a_team_vaults_refused_changes_are_loud_and_open_the_sync_center", () => {
     buttons: [{ id: "refused", label: "Show" }],
   });
 });
+
+it("a_personal_vault_with_no_remote_warns_it_is_only_on_this_computer", () => {
+  expect(footerRow(v({ type: "LocalOnly" }, null, { role: "owner", remote: null }), { now: NOW })).toEqual({
+    kind: "loud",
+    tone: "warn",
+    title: "Only on this computer",
+    detail: "Lose this computer and the vault is gone",
+    buttons: [{ id: "backup", label: "Back up…" }],
+  });
+});

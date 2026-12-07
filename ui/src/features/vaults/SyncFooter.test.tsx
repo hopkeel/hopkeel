@@ -67,20 +67,22 @@ beforeEach(() => {
   useVaultTab.setState({ tab: { id: "", section: "overview" } });
 });
 
-it("the_footer_shows_only_the_open_vaults_sync_state", () => {
+it("the_footer_shows_only_the_open_vaults_sync_state", async () => {
   show({ type: "Offline", queued: 2 });
   const foot = screen.getByRole("group", { name: "Sync" });
   const rows = within(foot).getAllByRole("button");
   expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual(["Platform team sync: Offline, 2 queued"]);
   expect(rows[0]?.querySelector(".sdot")).toHaveClass("off");
   expect(within(rows[0] as HTMLElement).getByText("Offline")).toBeInTheDocument();
-  // Personal in view: its row alone.
+  // Personal in view: its row alone, warning it has no copy anywhere else.
   act(() => useHosts.setState({ navVault: null }));
-  expect(
-    within(foot)
-      .getAllByRole("button")
-      .map((r) => r.getAttribute("aria-label")),
-  ).toEqual(["Personal sync: Local only"]);
+  const box = within(foot)
+    .getAllByRole("status")
+    .find((el) => el.classList.contains("v-loud")) as HTMLElement;
+  expect(within(box).getByText("Only on this computer")).toBeInTheDocument();
+  expect(screen.queryByText("Platform team")).toBeNull();
+  await userEvent.click(within(box).getByRole("button", { name: "Back up…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "remote" });
 });
 
 it("ready_to_send_line_opens_the_sync_center_and_changes_came_in_opens_activity", async () => {
