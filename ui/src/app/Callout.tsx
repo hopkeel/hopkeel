@@ -16,6 +16,7 @@ export function Callout({
   /** `div` or `section` when the note holds blocks (a list, buttons in a column). */
   as?: "p" | "div" | "section";
   className?: string;
+  id?: string;
   role?: "alert" | "status" | "note";
   "aria-label"?: string;
   children: ReactNode;

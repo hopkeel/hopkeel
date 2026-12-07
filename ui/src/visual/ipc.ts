@@ -978,6 +978,7 @@ const M_RESULTS: Record<string, unknown> = {
       ...(SIMPLE ? [member("m-ana", "Ana", "member", 3, "SHA256:Tq8v Nn3k 2HsW 9cLp")] : []),
     ],
     can_edit: !MEMBER,
+    blocked: MEMBER ? { type: "NotAdmin", admins: ["Priya"] } : null,
   },
   list_invites: SCENE.startsWith("approve-confirm")
     ? [{ id: "i1", vault_id: "t1", created: 0, expires: 0, state: "pending", requests: [] }]

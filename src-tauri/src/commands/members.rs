@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::path::{Path, PathBuf};
 
 use hopkeel_core::change::Signer;
+use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::keybundle::{self, KeyBundle};
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::{Device, Member, Role, RotateItem};
@@ -21,7 +22,7 @@ use ssh_key::HashAlg;
 use tauri::{AppHandle, State};
 
 use super::session::AppEmitter;
-use super::vaults::{SyncStateDto, VaultRole};
+use super::vaults::{read_only_reason, ReadOnlyReason, SyncStateDto, VaultRole};
 use crate::error::{AppError, Result};
 use crate::state::{blocking, guard, parse_id, AppState, Emitter, Unlocked};
 
@@ -228,6 +229,21 @@ pub struct MembersDto {
     pub members: Vec<MemberRowDto>,
     /// This device may change members (an admin under the trusted policy).
     pub can_edit: bool,
+    /// Why it may not, when `can_edit` is false (F3: the actions stay, greyed with this reason).
+    pub blocked: Option<EditBlock>,
+}
+
+/// Why this device can't change members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "type")]
+pub enum EditBlock {
+    /// The vault is read-only here (newer format, folder access, a recovered device, not a member).
+    ReadOnly { reason: ReadOnlyReason },
+    /// This person is in the vault but this computer isn't one of their devices yet; `devices` are the ones that
+    /// are (named, so the user knows where to add it).
+    DeviceNotAdded { admin: bool, devices: Vec<String> },
+    /// This person isn't an admin; `admins` are the people who are.
+    NotAdmin { admins: Vec<String> },
 }
 
 /// What an access change re-encrypted.
@@ -361,6 +377,46 @@ pub(crate) fn load_bundle(path: &Path) -> Result<KeyBundle> {
     Ok(KeyBundle::parse(&text)?)
 }
 
+/// Why this device can't change `v`'s members, judged by the policy [`Vault::check_admin`] uses.
+fn edit_block(v: &Vault, keys: &KeyStore, keys_dir: &Path) -> EditBlock {
+    let p = v.admin_policy();
+    let me = p.member(keys.person());
+    let reason = v
+        .read_only()
+        .then(|| read_only_reason(v, keys, keys_dir, false));
+    match (me, reason) {
+        // A newer format, folder access or a recovered device: their own words come first.
+        (
+            _,
+            Some(
+                r @ (ReadOnlyReason::NewerFormat
+                | ReadOnlyReason::FolderAccess { .. }
+                | ReadOnlyReason::Recovered { .. }),
+            ),
+        ) => EditBlock::ReadOnly { reason: r },
+        (Some(m), _) if p.device_by_key(&keys.public_key()).is_none() => {
+            EditBlock::DeviceNotAdded {
+                admin: m.role == Role::Admin,
+                devices: m
+                    .devices
+                    .iter()
+                    .map(|d| d.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .collect(),
+            }
+        }
+        (_, Some(r)) => EditBlock::ReadOnly { reason: r },
+        _ => EditBlock::NotAdmin {
+            admins: p
+                .members
+                .iter()
+                .filter(|m| m.role == Role::Admin)
+                .map(|m| m.name.clone())
+                .collect(),
+        },
+    }
+}
+
 fn team_vault(u: &mut Unlocked, id: EntityId) -> Result<&mut Vault> {
     let v = u.vaults.vault_mut(id)?;
     if !v.is_team() {
@@ -374,7 +430,8 @@ impl AppState {
         let id = parse_id(vault_id)?;
         self.with(|u| {
             let me = u.keys.person();
-            let v = team_vault(u, id)?;
+            team_vault(u, id)?;
+            let v = u.vaults.vault(id)?;
             let p = v.policy();
             let mut members: Vec<MemberRowDto> = p
                 .members
@@ -394,9 +451,12 @@ impl AppState {
                 })
                 .collect();
             members.sort_by_key(|m| m.name.to_lowercase());
+            let can_edit = !v.read_only() && v.check_admin().is_ok();
+            let blocked = (!can_edit).then(|| edit_block(v, &u.keys, &self.paths.keys));
             Ok(MembersDto {
                 members,
-                can_edit: !v.read_only() && v.check_admin().is_ok(),
+                can_edit,
+                blocked,
             })
         })
     }
@@ -816,6 +876,15 @@ mod tests {
             row.read_only_reason,
             Some(super::super::vaults::ReadOnlyReason::Recovered { .. })
         ));
+        assert!(
+            matches!(
+                b.list_members(&v.id).unwrap().blocked,
+                Some(EditBlock::ReadOnly {
+                    reason: ReadOnlyReason::Recovered { .. }
+                })
+            ),
+            "a recovered device says so, not 'not added'"
+        );
         b.export_my_keys(&file, None).unwrap();
         // Ben himself can't run it (not an admin).
         assert_eq!(
@@ -894,6 +963,15 @@ mod tests {
             Some(super::super::vaults::ReadOnlyReason::NotAMember),
             "{row:?}"
         );
+        // Ben is still in the vault, on another device: the members page names it.
+        let third_name = third.devices[0].name.clone();
+        assert_eq!(
+            b.list_members(&v.id).unwrap().blocked,
+            Some(EditBlock::DeviceNotAdded {
+                admin: false,
+                devices: vec![third_name]
+            })
+        );
     }
 
     /// Ana (admin) adds Ben from the key file Ben saved; Ben clones and is a real member who is
@@ -933,6 +1011,7 @@ mod tests {
         );
         let listed = a.list_members(&v.id).unwrap();
         assert!(listed.can_edit);
+        assert_eq!(listed.blocked, None);
         assert_eq!(listed.members.len(), 2);
         let m = listed
             .members
@@ -961,7 +1040,15 @@ mod tests {
         .unwrap();
         let e = b.push_my_version(emitter(), &v.id, true).await.unwrap_err();
         assert_eq!(e.kind, "Forbidden", "{e:?}");
-        assert!(!b.list_members(&v.id).unwrap().can_edit);
+        let listed_b = b.list_members(&v.id).unwrap();
+        assert!(!listed_b.can_edit);
+        let admins: Vec<String> = listed
+            .members
+            .iter()
+            .filter(|m| m.role == VaultRole::Admin)
+            .map(|m| m.name.clone())
+            .collect();
+        assert_eq!(listed_b.blocked, Some(EditBlock::NotAdmin { admins }));
         let admin = a.with(|u| Ok(u.keys.person())).unwrap().to_string();
         let e = b
             .set_member_role(&v.id, &admin, MemberRole::Member)

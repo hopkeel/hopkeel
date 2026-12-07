@@ -560,6 +560,33 @@ fn replace_pending(v: &Vault) -> bool {
         .any(|(_, kept)| matches!(st.merge_base(&tip, kept), Ok(Some(_))))
 }
 
+/// Why `v` (read-only) can't be changed here.
+pub(crate) fn read_only_reason(
+    v: &Vault,
+    keys: &KeyStore,
+    keys_dir: &Path,
+    personal: bool,
+) -> ReadOnlyReason {
+    let me = keys.person();
+    if v.newer_format() {
+        ReadOnlyReason::NewerFormat
+    } else if v.folder_access() {
+        ReadOnlyReason::FolderAccess {
+            message: hopkeel_core::vault::FOLDER_ACCESS_VAULT.into(),
+        }
+    } else if !personal
+        && v.policy().member(me).is_some()
+        && v.policy().device_by_key(&keys.public_key()).is_none()
+        && KeyStore::recovered_pending(keys_dir, v.id())
+    {
+        ReadOnlyReason::Recovered {
+            message: RECOVERED.into(),
+        }
+    } else {
+        ReadOnlyReason::NotAMember
+    }
+}
+
 fn summary(
     u: &Unlocked,
     o: &OpenVault,
@@ -585,26 +612,9 @@ fn summary(
         (Some(l), _) => (&l.state).into(),
         (None, _) => SyncStateDto::NotSynced,
     };
-    let read_only_reason = v.read_only().then(|| {
-        let me = u.keys.person();
-        if v.newer_format() {
-            ReadOnlyReason::NewerFormat
-        } else if v.folder_access() {
-            ReadOnlyReason::FolderAccess {
-                message: hopkeel_core::vault::FOLDER_ACCESS_VAULT.into(),
-            }
-        } else if !personal
-            && v.policy().member(me).is_some()
-            && v.policy().device_by_key(&u.keys.public_key()).is_none()
-            && KeyStore::recovered_pending(keys_dir, v.id())
-        {
-            ReadOnlyReason::Recovered {
-                message: RECOVERED.into(),
-            }
-        } else {
-            ReadOnlyReason::NotAMember
-        }
-    });
+    let read_only_reason = v
+        .read_only()
+        .then(|| read_only_reason(v, &u.keys, keys_dir, personal));
     VaultSummaryDto {
         // Filled in by `list_vaults`, outside the state lock (`outbox::Counts`).
         ready_to_send: 0,

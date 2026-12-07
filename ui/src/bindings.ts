@@ -867,6 +867,18 @@ export type EarlierMineDto = {
 	fields: EarlierFieldDto[],
 };
 
+/**  Why this device can't change members. */
+export type EditBlock = 
+/**  The vault is read-only here (newer format, folder access, a recovered device, not a member). */
+{ type: "ReadOnly"; reason: ReadOnlyReason } | 
+/**
+ *  This person is in the vault but this computer isn't one of their devices yet; `devices` are the ones that
+ *  are (named, so the user knows where to add it).
+ */
+{ type: "DeviceNotAdded"; admin: boolean; devices: string[] } | 
+/**  This person isn't an admin; `admins` are the people who are. */
+{ type: "NotAdmin"; admins: string[] };
+
 export type EditEvent = 
 /**  A change reached the server; `at` is seconds since the Unix epoch. */
 { type: "Uploaded"; data: {
@@ -1494,6 +1506,8 @@ export type MembersDto = {
 	members: MemberRowDto[],
 	/**  This device may change members (an admin under the trusted policy). */
 	can_edit: boolean,
+	/**  Why it may not, when `can_edit` is false (F3: the actions stay, greyed with this reason). */
+	blocked: EditBlock | null,
 };
 
 export type MismatchDetails = {

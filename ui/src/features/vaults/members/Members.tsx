@@ -7,7 +7,9 @@ import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../../app/It
 import { errText } from "../../../state/hosts";
 import { requestEditor } from "../../../state/ui";
 import { Confirm } from "../../hosts/common";
+import { Callout } from "../../../app/Callout";
 import { NoticeRow } from "../NoticeRow";
+import { blockText } from "./editBlock";
 import { WhoCanSee } from "../WhoCanSee";
 import { CredentialsToRotate } from "./CredentialsToRotate";
 import { ReencryptCard } from "./ReencryptCard";
@@ -23,8 +25,8 @@ const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "
 const day = (secs: number) => new Date(secs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 /** Vault › Members & access (board M3SimpleTeam 1–2): who is in the vault. Two roles: admins add and remove people
- * and make admins; every member sees and changes everything. An admin gets Invite person, Add from key file and each
- * person's ⋯ menu; anyone else sees the same list, read-only. */
+ * and make admins; every member sees and changes everything. Everyone sees Invite person, Add from key file and each
+ * person's ⋯ menu; where this computer can't change members they are greyed, with why beside them (F3). */
 export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const rev = useMembersRev((s) => s.rev);
   const [data, setData] = useState<{ m: MembersDto; invites: InviteDto[] } | null>(null);
@@ -50,6 +52,9 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   }, [vault.id, stamp]);
 
   const admin = !!data?.m.can_edit;
+  // F3: the actions stay, greyed, with why (never just gone).
+  const why = data?.m.blocked ? blockText(data.m.blocked) : null;
+  const off = admin ? {} : { disabled: why ?? "Only admins change members." };
   const setRole = (p: MemberRowDto, role: "admin" | "member") =>
     void commands.setMemberRole(vault.id, p.id, role).then(
       () => (setErr(null), bumpMembers()),
@@ -57,8 +62,8 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
     );
   const items = (p: MemberRowDto): MenuItem[] => [
     p.role === "admin"
-      ? { id: "role", label: "Make member", icon: MENU_ICON.none, onClick: () => setRole(p, "member") }
-      : { id: "role", label: "Make admin", icon: MENU_ICON.none, onClick: () => setRole(p, "admin") },
+      ? { id: "role", label: "Make member", icon: MENU_ICON.none, onClick: () => setRole(p, "member"), ...off }
+      : { id: "role", label: "Make admin", icon: MENU_ICON.none, onClick: () => setRole(p, "admin"), ...off },
     ...(p.you
       ? []
       : [
@@ -67,6 +72,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
             label: "Replace devices from key file…",
             icon: MENU_ICON.none,
             onClick: () => requestEditor({ kind: "replace", vaultId: vault.id, person: p.id, name: p.name }),
+            ...off,
           },
         ]),
     {
@@ -85,6 +91,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
             danger: true,
             sep: true,
             onClick: () => setRemoving(p),
+            ...off,
           },
         ]),
   ];
@@ -97,25 +104,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       <p className="m-lead dim">
         Everyone in this vault can see and change every host, key and password. Admins also add and remove people.
       </p>
-      {admin && (
-        <div className="m-acts">
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={() => requestEditor({ kind: "invite", vaultId: vault.id })}
-          >
-            <Icon name="add" />
-            Invite person
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => requestEditor({ kind: "person", vaultId: vault.id })}
-          >
-            Add from key file…
-          </button>
-        </div>
-      )}
+      {data && <MemberActions vaultId={vault.id} why={admin ? null : why} />}
       {admin && data && <OneAdmin members={data.m.members} />}
       <ReencryptCard vaultId={vault.id} />
       <CredentialsToRotate vault={vault} />
@@ -132,19 +121,17 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
               <th>Person</th>
               <th>Devices</th>
               <th>Role</th>
-              {admin && (
-                <th>
-                  <span className="v-sronly">Actions</span>
-                </th>
-              )}
+              <th>
+                <span className="v-sronly">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {data.m.members.map((p) => (
               <tr
                 key={p.id}
-                onContextMenu={admin ? menu.onContextMenu(p.id) : undefined}
-                onKeyDown={admin ? (e) => isMenuKey(e) && menu.onKey(p.id, e) : undefined}
+                onContextMenu={menu.onContextMenu(p.id)}
+                onKeyDown={(e) => isMenuKey(e) && menu.onKey(p.id, e)}
               >
                 <td className="m-name">{p.you ? "You" : p.name}</td>
                 <td className="dim">{p.devices === 1 ? "1 device" : `${p.devices} devices`}</td>
@@ -153,16 +140,9 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
                     {ROLE[p.role] ?? p.role}
                   </span>
                 </td>
-                {admin && (
-                  <td className="m-act">
-                    <ItemMenu
-                      m={menu}
-                      id={p.id}
-                      items={items(p)}
-                      label={`More actions for ${p.you ? "you" : p.name}`}
-                    />
-                  </td>
-                )}
+                <td className="m-act">
+                  <ItemMenu m={menu} id={p.id} items={items(p)} label={`More actions for ${p.you ? "you" : p.name}`} />
+                </td>
               </tr>
             ))}
           </tbody>
@@ -224,6 +204,41 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         />
       )}
     </div>
+  );
+}
+
+/** Invite person and Add from key file; greyed with `why` beside them when this computer can't use them. */
+function MemberActions({ vaultId, why }: Readonly<{ vaultId: string; why: string | null }>) {
+  const describe = why ? { "aria-describedby": "m-why" } : {};
+  return (
+    <>
+      <div className="m-acts">
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          disabled={!!why}
+          {...describe}
+          onClick={() => requestEditor({ kind: "invite", vaultId })}
+        >
+          <Icon name="add" />
+          Invite person
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={!!why}
+          {...describe}
+          onClick={() => requestEditor({ kind: "person", vaultId })}
+        >
+          Add from key file…
+        </button>
+      </div>
+      {why && (
+        <Callout id="m-why" icon="info">
+          {why}
+        </Callout>
+      )}
+    </>
   );
 }
 

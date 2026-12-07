@@ -849,6 +849,11 @@ impl Vault {
         &self.policy
     }
 
+    /// The policy member changes are judged by: the trusted head's, else the working tree's ([`Vault::check_admin`]).
+    pub fn admin_policy(&self) -> &Policy {
+        self.trusted.as_ref().unwrap_or(&self.policy)
+    }
+
     /// Re-read members and access from the working tree. Never fails: a problem becomes a load
     /// error, replacing the previous policy load's errors.
     fn refresh_policy(&mut self) {

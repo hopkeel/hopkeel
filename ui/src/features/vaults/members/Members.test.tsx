@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type * as Common from "../../hosts/common";
-import type { MembersDto, MemberRowDto } from "../../../bindings";
+import type { EditBlock, MembersDto, MemberRowDto } from "../../../bindings";
 
 const clip = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("../../../app/clipboard", () => ({ copyText: clip.copyText }));
@@ -50,6 +50,7 @@ import { useHosts } from "../../../state/hosts";
 import { useUi } from "../../../state/ui";
 import { AddPerson } from "./AddPerson";
 import { Invite } from "./Invite";
+import { blockText } from "./editBlock";
 import { Members } from "./Members";
 import { onReencrypt } from "./reencrypt";
 import { ReplaceDevices } from "./ReplaceDevices";
@@ -74,9 +75,10 @@ const MARCO = row({
   fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r",
   fingerprints: ["SHA256:Pq6s Jd0w 3nLx Bv7r"],
 });
-const members = (can_edit: boolean): MembersDto => ({
+const members = (can_edit: boolean, blocked: EditBlock | null = null): MembersDto => ({
   members: [row({}), row({ id: "y", name: "You", you: true }), MARCO],
   can_edit,
+  blocked: can_edit ? null : (blocked ?? { type: "NotAdmin", admins: ["Priya"] }),
 });
 
 beforeEach(() => {
@@ -109,13 +111,44 @@ it("members_page_admin_sees_actions_member_sees_a_read_only_list", async () => {
   expect(screen.getByRole("button", { name: "More actions for Marco" })).toBeInTheDocument();
   unmount();
 
-  // A member: the same list, every action hidden (not greyed).
+  // A member: the same list and actions, greyed, with why beside them (F3: never just gone).
   vi.mocked(commands.listMembers).mockResolvedValue(members(false));
   render(<Members vault={{ ...vault, role: "member" }} />);
   await screen.findByRole("table", { name: "Members" });
-  expect(screen.queryByRole("button", { name: "Invite person" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Add from key file…" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /More actions/ })).toBeNull();
+  const invite = screen.getByRole("button", { name: "Invite person" });
+  expect(invite).toBeDisabled();
+  expect(invite).toHaveAccessibleDescription("Only admins invite and change members. Admins here: Priya.");
+  expect(screen.getByRole("button", { name: "Add from key file…" })).toBeDisabled();
+  await userEvent.setup().click(screen.getByRole("button", { name: "More actions for Marco" }));
+  expect(await screen.findByRole("menuitem", { name: "Make admin" })).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("menuitem", { name: "Remove from vault…" })).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("menuitem", { name: "Copy device fingerprints" })).not.toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+});
+
+it("each_reason_members_cant_be_changed_is_said_plainly", () => {
+  const cases: [EditBlock, string][] = [
+    [
+      { type: "NotAdmin", admins: ["Priya", "Marco", "Ana"] },
+      "Only admins invite and change members. Admins here: Priya, Marco and Ana.",
+    ],
+    [
+      { type: "DeviceNotAdded", admin: true, devices: ["work-laptop"] },
+      "This computer isn't an admin device yet. Add it from Settings › Devices on work-laptop.",
+    ],
+    [
+      { type: "DeviceNotAdded", admin: false, devices: [] },
+      "This computer isn't added to this vault yet. Add it from Settings › Devices on your other device.",
+    ],
+    [
+      { type: "ReadOnly", reason: { type: "Recovered", message: "This device was recovered." } },
+      "Read-only: This device was recovered.",
+    ],
+    [{ type: "ReadOnly", reason: { type: "NotAMember" } }, "Read-only: this computer isn't a member of this vault."],
+  ];
+  for (const [b, text] of cases) expect(blockText(b)).toBe(text);
 });
 
 /** Board M3SimpleTeam 2: a person's menu has only what a minimal vault needs. */

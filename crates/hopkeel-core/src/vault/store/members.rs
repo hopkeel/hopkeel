@@ -277,7 +277,7 @@ impl Vault {
                 "only a team vault has members".into(),
             ));
         }
-        let policy = self.trusted.as_ref().unwrap_or(&self.policy);
+        let policy = self.admin_policy();
         match &self.signer {
             Some(s) if is_admin(policy, &**s) => Ok(()),
             _ => Err(CoreError::Forbidden(

@@ -7,7 +7,7 @@ vi.mock("../../bindings", () => ({
   commands: {
     vaultOverview: vi.fn(),
     rotationLists: vi.fn(async () => []),
-    listMembers: vi.fn(async () => ({ members: [], can_edit: false })),
+    listMembers: vi.fn(async () => ({ members: [], can_edit: false, blocked: null })),
     vaultSettings: vi.fn(),
     putVaultSettings: vi.fn(async () => null),
     removeVault: vi.fn(async () => null),
