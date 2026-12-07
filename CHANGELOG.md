@@ -14,6 +14,8 @@ All notable changes to Hopkeel are recorded here. The format follows
   and email set, every change Hopkeel saved recorded them, along with your time zone, and anyone
   who could read the vault's repository could see them. Changes are now recorded as "Hopkeel" in
   UTC. Changes already in a repository keep what they recorded.
+- **Updated the JSON library** to a version with fixes for two published problems (RUSTSEC-2026-0649
+  and RUSTSEC-2026-0650), which affect reading JSON from a server.
 
 ### Fixed
 
