@@ -6,7 +6,7 @@
 //! Every copy is named by the clock. The daily copy is skipped only when one is dated today or tomorrow, so a copy
 //! dated far ahead by a wrong clock never stops it, and the prune counts such a copy as the oldest, so it goes once
 //! seven real ones are newer; a prune never drops the copy just made. Back up now replaces the day's earlier Back up
-//! now. The copy a restore keeps of what was there is marked, and prune never counts or deletes the newest one.
+//! now. The copy a restore keeps of what was there is marked, and prune never counts or deletes the newest three.
 //!
 //! Restore swaps the data folder for a backup with renames only, staged beside it in `<root>.restoring`:
 //! 1. the backup is copied to `<root>.restoring-partial`, renamed to `<root>.restoring` once whole;
@@ -27,8 +27,12 @@ const PARTIAL: &str = ".partial-";
 /// Inside a copy made by Back up now. Left out when a backup is restored.
 const MANUAL: &str = ".manual";
 /// Inside the copy a restore keeps of what was there, holding the restore's number (1, 2, …). Prune never counts
-/// or deletes the newest such copy, whatever its date: it holds data that exists nowhere else.
+/// or deletes the newest [`KEEP_RESTORES`] such copies, whatever their dates: they hold data that may exist nowhere
+/// else.
 const BEFORE_RESTORE: &str = ".before-restore";
+/// How many restores' copies of what was there are kept: picking the wrong backup twice and then the right one
+/// still leaves what you had before the first.
+const KEEP_RESTORES: usize = 3;
 
 /// The restore number in `b`, if it is a restore's copy of what was there.
 fn restore_no(b: &Backup) -> Option<u64> {
@@ -200,13 +204,16 @@ pub fn prune(root: &Path, keep: Option<u64>, now: u64) -> Result<usize> {
     let mut gone = 0;
     let mut all = list(root)?;
     // The newest restore's copy of what was there is kept and not counted; older ones go.
-    let newest_restore = all
+    // The newest restores' copies of what was there are kept and not counted; older ones go.
+    let mut marked: Vec<(u64, u64)> = all
         .iter()
         .filter_map(|b| restore_no(b).map(|n| (n, b.at)))
-        .max();
+        .collect();
+    marked.sort_unstable_by(|x, y| y.cmp(x));
+    marked.truncate(KEEP_RESTORES);
     all.retain(|b| match restore_no(b) {
         None => true,
-        Some(n) if Some((n, b.at)) == newest_restore => false,
+        Some(n) if marked.contains(&(n, b.at)) => false,
         Some(_) => {
             gone += usize::from(std::fs::remove_dir_all(&b.path).is_ok());
             false
@@ -477,7 +484,7 @@ mod tests {
     }
 
     /// The copy a restore keeps of what was there survives every later prune, with the clock far ahead or set
-    /// back at the restore; the next restore's copy replaces it.
+    /// back at the restore, until three newer restores have kept theirs.
     #[test]
     fn a_restores_copy_of_what_was_there_outlives_the_prunes_whatever_the_clock() {
         for at_restore in [T + 400 * DAY, T - 10 * DAY] {
@@ -500,14 +507,23 @@ mod tests {
             assert!(all.contains(&before), "kept at {at_restore}");
             assert_eq!(read(&before.path.join("vault.txt")), "only here");
             assert_eq!(all.len(), KEEP + 1, "not counted among the seven");
+            // The wrong backup picked twice, then the right one: what was there before the first is still kept.
             let again = restore(&r, T + 29 * DAY, T + 30 * DAY).unwrap();
+            let third = restore(&r, T + 28 * DAY, T + 30 * DAY + 5).unwrap();
             daily(&r, T + 31 * DAY, T + 31 * DAY - 3600).unwrap();
             let all = list(&r).unwrap();
             assert!(
-                all.contains(&again) && !all.contains(&before),
-                "the newer restore's copy replaces it"
+                [&before, &again, &third].iter().all(|b| all.contains(b)),
+                "the last {KEEP_RESTORES} restores' copies are kept"
             );
-            let restored_twice = restore(&r, again.at, T + 32 * DAY).unwrap();
+            assert_eq!(all.len(), KEEP + KEEP_RESTORES);
+            restore(&r, T + 27 * DAY, T + 31 * DAY + 10).unwrap();
+            daily(&r, T + 32 * DAY, T + 32 * DAY - 3600).unwrap();
+            assert!(
+                !list(&r).unwrap().contains(&before),
+                "a fourth restore's copy replaces the oldest"
+            );
+            let restored_twice = restore(&r, again.at, T + 33 * DAY).unwrap();
             assert!(
                 !r.join(BEFORE_RESTORE).exists(),
                 "restoring the copy leaves its marker behind"
