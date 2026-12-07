@@ -29,22 +29,9 @@ import { SyncFooter } from "./SyncFooter";
 import { cameIn, useSync } from "./sync";
 import { useSyncCenter } from "./center/store";
 import { useVaultTab } from "./store";
+import { vaultSummary } from "../../test/fixtures";
 
-const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
-  id: "t1",
-  name: "Platform team",
-  remote: "git@git.example.com:platform/hopkeel-vault.git",
-  role: "admin",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-  ...over,
-});
+const vault = (over: Partial<VaultSummaryDto> = {}) => vaultSummary(over);
 const personal = vault({
   id: "p",
   name: "Personal",

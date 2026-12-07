@@ -4,18 +4,9 @@ import { host } from "../extensions/testManifest";
 import { useHosts } from "../state/hosts";
 import { useUi } from "../state/ui";
 import { refItems, sessionEditItems } from "./editTargets";
+import { vaultSummary } from "../test/fixtures";
 
-const vault = (id: string, p: Partial<VaultSummaryDto> = {}) =>
-  // why: only id, role and read_only matter to these predicates
-  ({
-    id,
-    name: id,
-    role: "owner",
-    read_only: false,
-    state: { type: "UpToDate" },
-    joining: null,
-    ...p,
-  }) as VaultSummaryDto;
+const vault = (id: string, p: Partial<VaultSummaryDto> = {}) => vaultSummary({ id, name: id, role: "owner", ...p });
 const ident = (id: string, vault_id = "v"): IdentitySummary => ({
   id,
   label: id,

@@ -9,11 +9,11 @@ import { commands, type VaultOverviewDto, type VaultSummaryDto } from "../../bin
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { lossesOf, ResetSection } from "./ResetComputer";
+import { vaultSummary } from "../../test/fixtures";
 
-// why: only the fields lossesOf reads matter here; the rest of the DTO is irrelevant to it.
 const sum = (p: Partial<VaultSummaryDto>) =>
-  ({ id: "v", name: "Ops team", remote: "git@x:v", role: "member", ...p }) as VaultSummaryDto;
-// why: as above, for the overview.
+  vaultSummary({ id: "v", name: "Ops team", remote: "git@x:v", role: "member", ...p });
+// why: only the fields lossesOf reads matter here; the rest of the overview is irrelevant to it.
 const ov = (p: Partial<VaultOverviewDto>) => ({ unsynced: 0, members: [], ...p }) as VaultOverviewDto;
 
 const personal = sum({ id: "p", name: "personal", role: "owner", remote: null });

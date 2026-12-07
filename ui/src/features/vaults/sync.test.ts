@@ -23,22 +23,9 @@ import { useUi } from "../../state/ui";
 import { useNotices } from "../notify/store";
 import { forgetReview, onSyncEvent, runSyncNow, useSync } from "./sync";
 import { pushSyncSettings, setSyncSettings, useSyncSettings } from "./syncSettings";
+import { vaultSummary } from "../../test/fixtures";
 
-const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
-  id: "t1",
-  name: "Platform team",
-  remote: "git@x:p/v.git",
-  role: "admin",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-  ...over,
-});
+const team = (over: Partial<VaultSummaryDto> = {}) => vaultSummary({ remote: "git@x:p/v.git", ...over });
 const ev = (over: Partial<SyncEvent>): SyncEvent => ({
   vault_id: "t1",
   state: { type: "UpToDate" },

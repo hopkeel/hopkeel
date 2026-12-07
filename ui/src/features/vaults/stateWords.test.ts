@@ -2,22 +2,18 @@
 import { expect, it } from "vitest";
 import type { SyncStateDto, VaultSummaryDto } from "../../bindings";
 import { stateWords } from "./VaultMenu";
+import { vaultSummary } from "../../test/fixtures";
 
-const v = (state: SyncStateDto, over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
-  id: "t2",
-  name: "Infra Team",
-  remote: "git@git.example.com:infra/v.git",
-  role: "member",
-  state,
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 2,
-  helper_sign_in: false,
-  ...over,
-});
+const v = (state: SyncStateDto, over: Partial<VaultSummaryDto> = {}) =>
+  vaultSummary({
+    id: "t2",
+    name: "Infra Team",
+    remote: "git@git.example.com:infra/v.git",
+    role: "member",
+    state,
+    ready_to_send: 2,
+    ...over,
+  });
 
 it("a_vault_out_of_view_keeps_its_loud_state_over_ready_to_send", () => {
   expect(stateWords(v({ type: "UpToDate" }))).toBe("2 to send");

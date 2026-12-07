@@ -23,6 +23,7 @@ import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSettings } from "../../state/tabs";
 import { VaultSettings } from "./VaultSettings";
+import { vaultSummary } from "../../test/fixtures";
 
 const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
   id: "t1",
@@ -38,21 +39,7 @@ const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
   ...over,
 });
 const vault = (over: Partial<VaultSummaryDto> = {}) =>
-  ({
-    id: "t1",
-    name: "ARIA Team Vault",
-    remote: "git@gitlab.example.com:aria/vault.git",
-    role: "admin",
-    state: { type: "UpToDate" },
-    unverified: 0,
-    conflicts: 0,
-    read_only: false,
-    attention: null,
-    joining: null,
-    ready_to_send: 0,
-    helper_sign_in: false,
-    ...over,
-  }) satisfies VaultSummaryDto;
+  vaultSummary({ name: "ARIA Team Vault", remote: "git@gitlab.example.com:aria/vault.git", ...over });
 
 beforeEach(() => {
   vi.clearAllMocks();

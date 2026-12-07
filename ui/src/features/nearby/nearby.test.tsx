@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { NearbyChange, NearbyScreen, PairingRequestDto, VaultSummaryDto } from "../../bindings";
+import type { NearbyChange, NearbyScreen, PairingRequestDto } from "../../bindings";
 
 // Every listener a name has (the screen's own and the nearby one), so a test can say what the backend emits.
 const ev = vi.hoisted(() => ({ handlers: new Map<string, Set<(e: { payload: unknown }) => void>>() }));
@@ -40,6 +40,7 @@ import { NearbySetting } from "../settings/NearbySetting";
 import { JoinVault, openJoin } from "../vaults/join/JoinVault";
 import { receivedNearby, setNearbySetting, useNearby } from "./useNearby";
 import { NearbyNotice, NearbySection } from "./NearbySection";
+import { vaultSummary } from "../../test/fixtures";
 
 /** Invite's session alone, with its notice and section (its flyover is tested in Members.test). */
 function InviteNearby() {
@@ -60,20 +61,12 @@ const REQ: PairingRequestDto = {
   os: "Linux",
   fingerprint: "SHA256:c4Nf 7hQa Rt2m Vx8e",
 };
-const team: VaultSummaryDto = {
-  id: "t1",
-  name: "Platform team",
+const team = vaultSummary({
   remote: "git@git.example.com:platform/v.git",
   role: "member",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
   read_only: true,
-  attention: null,
   joining: "waiting",
-  ready_to_send: 0,
-  helper_sign_in: false,
-};
+});
 
 /** The backend says `change` as `session`'s. */
 const emit = (session: number, change: NearbyChange) =>

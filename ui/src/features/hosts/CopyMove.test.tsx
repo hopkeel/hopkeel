@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { CopyToVaultDto, CopyToVaultForm, PendingMoveDto, VaultSummaryDto } from "../../bindings";
+import type { CopyToVaultDto, CopyToVaultForm, PendingMoveDto } from "../../bindings";
 
 // Owner redesign R3 (board OwnerCopyMove): copy and move between vaults.
 
@@ -20,20 +20,7 @@ const host = (id: string, label: string, vault_id: string, folder: string[]) => 
   auth: null,
   terminal: null,
 });
-const TEAM: VaultSummaryDto = {
-  id: "t1",
-  name: "ARIA Team Vault",
-  remote: "git@git.example.com:p/v.git",
-  role: "admin",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-};
+const TEAM = vaultSummary({ name: "ARIA Team Vault", remote: "git@git.example.com:p/v.git" });
 const DTO: CopyToVaultDto = {
   hosts: 1,
   identities: 1,
@@ -110,6 +97,7 @@ import { useHosts } from "../../state/hosts";
 import { showEditor, useUi } from "../../state/ui";
 import { showVault } from "../vaults/store";
 import { movesHost, useMoves } from "../../state/moves";
+import { vaultSummary } from "../../test/fixtures";
 
 beforeEach(() => {
   vi.clearAllMocks();

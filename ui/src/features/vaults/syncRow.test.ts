@@ -1,23 +1,10 @@
 import { expect, it } from "vitest";
 import type { SyncAttention, SyncStateDto, VaultSummaryDto } from "../../bindings";
 import { footerRow } from "./syncRow";
+import { vaultSummary } from "../../test/fixtures";
 
 const v = (state: SyncStateDto, attention: SyncAttention | null = null, over: Partial<VaultSummaryDto> = {}) =>
-  ({
-    id: "t1",
-    name: "Platform team",
-    remote: "git@git.example.com:p/v.git",
-    role: "admin",
-    state,
-    unverified: 0,
-    conflicts: 0,
-    read_only: false,
-    attention,
-    joining: null,
-    ready_to_send: 0,
-    helper_sign_in: false,
-    ...over,
-  }) satisfies VaultSummaryDto;
+  vaultSummary({ remote: "git@git.example.com:p/v.git", state, attention, ...over });
 const NOW = 1_000_000_000_000;
 const at = (m: number) => NOW / 1000 - m * 60;
 

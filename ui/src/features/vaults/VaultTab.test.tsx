@@ -28,22 +28,9 @@ import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { useVaultTab } from "./store";
 import { VaultTab } from "./VaultTab";
+import { vaultSummary } from "../../test/fixtures";
 
-const summary = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
-  id: "t1",
-  name: "Platform team",
-  remote: "git@git.example.com:platform/hopkeel-vault.git",
-  role: "admin",
-  state: { type: "UpToDate" },
-  unverified: 2,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-  ...over,
-});
+const summary = (over: Partial<VaultSummaryDto> = {}) => vaultSummary({ unverified: 2, ...over });
 const overview = (over: Partial<VaultOverviewDto> = {}): VaultOverviewDto => ({
   summary: summary(),
   trusted_head: { id: "e03aa91", by: "Priya", time: 1_700_000_000 },

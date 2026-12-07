@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type * as Common from "../../hosts/common";
-import type { MembersDto, MemberRowDto, VaultSummaryDto } from "../../../bindings";
+import type { MembersDto, MemberRowDto } from "../../../bindings";
 
 const clip = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("../../../app/clipboard", () => ({ copyText: clip.copyText }));
@@ -53,21 +53,9 @@ import { Invite } from "./Invite";
 import { Members } from "./Members";
 import { onReencrypt } from "./reencrypt";
 import { ReplaceDevices } from "./ReplaceDevices";
+import { vaultSummary } from "../../../test/fixtures";
 
-const vault: VaultSummaryDto = {
-  id: "t1",
-  name: "Platform team",
-  remote: "git@git.example.com:platform/hopkeel-vault.git",
-  role: "admin",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-};
+const vault = vaultSummary();
 const row = (over: Partial<MemberRowDto>): MemberRowDto => ({
   id: "p",
   name: "Priya",

@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { RotationItemDto, RotationListDto, VaultSummaryDto } from "../../../bindings";
+import type { RotationItemDto, RotationListDto } from "../../../bindings";
 
 const { commands, channels } = vi.hoisted(() => ({
   channels: [] as { onmessage: (m: unknown) => void }[],
@@ -32,21 +32,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { CredentialsToRotate } from "./CredentialsToRotate";
 import { useMembersRev } from "./Members";
+import { vaultSummary } from "../../../test/fixtures";
 
-const vault: VaultSummaryDto = {
-  id: "t1",
-  name: "ARIA Team Vault",
-  remote: "git@git.example.com:aria/hopkeel-vault.git",
-  role: "admin",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-};
+const vault = vaultSummary({ name: "ARIA Team Vault", remote: "git@git.example.com:aria/hopkeel-vault.git" });
 const item = (over: Partial<RotationItemDto>): RotationItemDto => ({
   secret: "s",
   label: "x",

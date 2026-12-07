@@ -1,7 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { VaultSummaryDto } from "../../bindings";
 
 vi.mock("../../bindings", () => ({
   commands: {
@@ -25,21 +24,9 @@ import { useUi } from "../../state/ui";
 import { useVaultTab } from "../vaults/store";
 import { SYNC_KEY, useSyncSettings } from "../vaults/syncSettings";
 import { Vaults } from "./Vaults";
+import { vaultSummary } from "../../test/fixtures";
 
-const team: VaultSummaryDto = {
-  id: "t1",
-  name: "Platform team",
-  remote: "git@git.example.com:platform/hopkeel-vault.git",
-  role: "admin",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-};
+const team = vaultSummary();
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();

@@ -5,22 +5,10 @@ import type { VaultSummaryDto } from "../../bindings";
 import { createBlock, createVaultId, useHosts } from "../../state/hosts";
 import { listCommands } from "../palette/commands";
 import { useUi } from "../../state/ui";
+import { vaultSummary } from "../../test/fixtures";
 
-const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
-  id: "t1",
-  name: "Team",
-  remote: null,
-  role: "member",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-  ...over,
-});
+const team = (over: Partial<VaultSummaryDto> = {}) =>
+  vaultSummary({ name: "Team", remote: null, role: "member", ...over });
 beforeEach(() => useHosts.setState({ vault: null, vaults: [], navVault: null }));
 
 it("a create never depends on an unloaded vault: it waits with the reason", () => {

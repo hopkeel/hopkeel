@@ -38,23 +38,17 @@ import { JoinHost, onJoin } from "./JoinHost";
 import { JoinVault, openJoin, peekJoinPrefill } from "./JoinVault";
 import { EditorFlyover } from "../../hosts/EditorFlyover";
 import { receivedNearby } from "../../nearby/useNearby";
+import { vaultSummary } from "../../../test/fixtures";
 
 const TEXT = "hopkeel://join?v=1&url=git%40git.example.com%3Aplatform%2Fv.git&admin=SHA256%3A4dQk&code=K7F4QX92MT";
-const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
-  id: "t1",
-  name: "Platform team",
-  remote: "git@git.example.com:platform/v.git",
-  role: "member",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: true,
-  attention: null,
-  joining: "waiting",
-  ready_to_send: 0,
-  helper_sign_in: false,
-  ...over,
-});
+const team = (over: Partial<VaultSummaryDto> = {}) =>
+  vaultSummary({
+    remote: "git@git.example.com:platform/v.git",
+    role: "member",
+    read_only: true,
+    joining: "waiting",
+    ...over,
+  });
 
 beforeEach(() => {
   vi.clearAllMocks();

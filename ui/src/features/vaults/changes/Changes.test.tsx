@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { ChangeDiffDto, ChangeDto, ChangesDto, VaultSummaryDto } from "../../../bindings";
+import type { ChangeDiffDto, ChangeDto, ChangesDto } from "../../../bindings";
 
 vi.mock("../../../bindings", () => ({
   commands: {
@@ -17,21 +17,9 @@ import { commands } from "../../../bindings";
 import { Changes, failedFor } from "./Changes";
 import { useChangesRev } from "./actions";
 import { useSyncCenter } from "../center/store";
+import { vaultSummary } from "../../../test/fixtures";
 
-const vault: VaultSummaryDto = {
-  id: "t1",
-  name: "Platform team",
-  remote: "git@git.example.com:platform/hopkeel-vault.git",
-  role: "admin",
-  state: { type: "WaitingForReview", unverified: 1 },
-  unverified: 1,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-};
+const vault = vaultSummary({ state: { type: "WaitingForReview", unverified: 1 }, unverified: 1 });
 const U = "9c1e04a" + "0".repeat(33);
 const change = (over: Partial<ChangeDto> = {}): ChangeDto => ({
   id: U,

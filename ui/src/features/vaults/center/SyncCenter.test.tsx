@@ -56,23 +56,11 @@ import { SyncButton } from "./SyncButton";
 import { SyncCenter } from "./SyncCenter";
 import { openSyncCenter, useSyncCenter } from "./store";
 import { stamp } from "./words";
+import { vaultSummary } from "../../../test/fixtures";
 
 const NOW = Math.floor(Date.now() / 1000);
-const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
-  id: "t1",
-  name: "ARIA Team Vault",
-  remote: "git@git.aria.example:aria/vault.git",
-  role: "admin",
-  state: { type: "UpToDate" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-  ...over,
-});
+const vault = (over: Partial<VaultSummaryDto> = {}) =>
+  vaultSummary({ name: "ARIA Team Vault", remote: "git@git.aria.example:aria/vault.git", ...over });
 const personal = vault({ id: "p", name: "Personal", role: "owner", remote: null, state: { type: "LocalOnly" } });
 /** A vault that reviews what came in: since 2026-11-23 only a personal vault with a server does. */
 const reviewed = (over: Partial<VaultSummaryDto> = {}) => vault({ role: "owner", ...over });

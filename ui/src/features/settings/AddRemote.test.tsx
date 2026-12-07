@@ -1,7 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { VaultSummaryDto } from "../../bindings";
 
 vi.mock("../../bindings", () => ({
   commands: {
@@ -20,21 +19,9 @@ vi.mock("../../bindings", () => ({
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { AddRemote } from "./AddRemote";
+import { vaultSummary } from "../../test/fixtures";
 
-const PERSONAL: VaultSummaryDto = {
-  id: "p",
-  name: "Personal",
-  remote: null,
-  role: "owner",
-  state: { type: "LocalOnly" },
-  unverified: 0,
-  conflicts: 0,
-  read_only: false,
-  attention: null,
-  joining: null,
-  ready_to_send: 0,
-  helper_sign_in: false,
-};
+const PERSONAL = vaultSummary({ id: "p", name: "Personal", remote: null, role: "owner", state: { type: "LocalOnly" } });
 const URL = "git@git.example.com:you/hopkeel-personal.git";
 
 beforeEach(() => {
