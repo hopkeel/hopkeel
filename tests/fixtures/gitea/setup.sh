@@ -39,3 +39,7 @@ api() {
 }
 api -X POST https://localhost:3443/api/v1/user/repos -d '{"name":"vault","private":true}'
 api -X PUT https://localhost:3443/api/v1/repos/priya/vault/collaborators/marco -d '{"permission":"write"}'
+# priya/guarded: main is protected with pushing off, so a push gets the server's refusal and its reason.
+api -X POST https://localhost:3443/api/v1/user/repos -d '{"name":"guarded","private":true}'
+api -X POST https://localhost:3443/api/v1/repos/priya/guarded/branch_protections \
+  -d '{"rule_name":"main","enable_push":false}'
