@@ -524,6 +524,8 @@ async fn unknown_ssh_host_key_is_refused_without_prompt_in_core() {
 }
 
 const GITEA: &str = "https://localhost:3443/priya/vault.git";
+/// Its `main` is protected with pushing off (setup.sh).
+const GITEA_GUARDED: &str = "https://localhost:3443/priya/guarded.git";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn https_clone_push_fetch_via_gitea_with_fixture_ca() {
@@ -4448,3 +4450,27 @@ scenario!(
     a_server_that_wont_keep_the_tip_gets_nothing,
     a_server_that_wont_keep_the_tip_gets_nothing_on_gitea
 );
+
+/// A push the server refuses says why, in the server's own words (its `remote:` lines), not only
+/// libgit2's "pre-receive hook declined".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_push_carries_the_servers_reason() {
+    if !enabled() {
+        return;
+    }
+    let (tok, ca) = (token("priya"), ca_pem());
+    blocking(move || {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = GitStore::init(tmp.path()).unwrap();
+        let head = write_commit(&mut s, tmp.path(), "a", b"x");
+        let r = https(GITEA_GUARDED, "priya", tok, Some(ca));
+        let out = r.push(&s, &head, None).unwrap();
+        let PushOutcome::Rejected(m) = out else {
+            panic!("expected a refusal, got {out:?}")
+        };
+        assert!(m.contains("the server said"), "{m}");
+        assert!(m.to_lowercase().contains("protected"), "{m}");
+        assert!(!m.contains('\u{1b}') && !m.contains("it-password"), "{m}");
+    })
+    .await;
+}
