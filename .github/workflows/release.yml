@@ -177,8 +177,8 @@ jobs:
             echo "::notice::No signed bundles: no $manifest for this release."
           fi
           cat dist/SHA256SUMS
-      # Artifact attestations need a public repo (or GitHub Enterprise Cloud); the repo stays
-      # private until v1.0.0, so this runs from the first public release on.
+      # Artifact attestations need a public repo (or GitHub Enterprise Cloud). This reads the repo
+      # as it was when the tag was pushed: a re-run of a tag pushed while private skips it.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
