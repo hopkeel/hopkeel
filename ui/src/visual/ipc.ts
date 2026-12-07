@@ -584,7 +584,10 @@ const SYNC_AT: Record<string, [unknown, unknown]> = {
   syncing: [{ type: "UpToDate" }, null],
   offline: [{ type: "Offline", queued: 2 }, null],
   behind: [{ type: "Behind", incoming: 3 }, null],
-  pushfailed: [{ type: "PushFailed", reason: "the repository has changes you don't have yet" }, null],
+  pushfailed: [
+    { type: "PushFailed", reason: "the repository has changes you don't have yet", kind: "Ahead", said: null },
+    null,
+  ],
   untrusted: [{ type: "WaitingForReview", unverified: 2 }, null],
   conflict: [{ type: "Conflicts", paths: ["db-1"] }, null],
   paused: [{ type: "Paused" }, null],

@@ -127,7 +127,11 @@ it("sync_center_lists_every_vault_with_its_one_action", async () => {
       personal,
       vault({ ready_to_send: 3 }),
       vault({ id: "t2", name: "Infra Team", unverified: 2, state: { type: "WaitingForReview", unverified: 2 } }),
-      vault({ id: "t3", name: "Ops", state: { type: "PushFailed", reason: "the server refused the sign-in" } }),
+      vault({
+        id: "t3",
+        name: "Ops",
+        state: { type: "PushFailed", reason: "the server refused the sign-in", kind: "Other", said: null },
+      }),
     ],
     "all",
   );
@@ -460,7 +464,13 @@ it("bulk_button_stays_visible_with_many_rows", async () => {
 
 it("problem_state_leads_with_the_fix_and_keeps_rows", async () => {
   show(
-    [personal, vault({ ready_to_send: 3, state: { type: "PushFailed", reason: "the server refused the sign-in" } })],
+    [
+      personal,
+      vault({
+        ready_to_send: 3,
+        state: { type: "PushFailed", reason: "the server refused the sign-in", kind: "Other", said: null },
+      }),
+    ],
     "t1",
   );
   await screen.findByText("You moved 2 hosts to ARIA / Staging");
@@ -480,7 +490,12 @@ it("a_refused_push_that_isnt_a_sign_in_offers_sync_now_not_the_token", async () 
       personal,
       vault({
         ready_to_send: 3,
-        state: { type: "PushFailed", reason: "the repository has changes you don't have yet" },
+        state: {
+          type: "PushFailed",
+          reason: "the repository has changes you don't have yet",
+          kind: "Ahead",
+          said: null,
+        },
       }),
     ],
     "t1",

@@ -9,7 +9,7 @@ use git2::{
 };
 
 use super::transport::{register_transports, with_ctx, RemoteUrl, TransportCtx};
-use super::{check_ref, PushOutcome, SyncProvider, FETCHED, INCOMING};
+use super::{check_ref, FailKind, PushFailure, PushOutcome, SyncProvider, FETCHED, INCOMING};
 use crate::store::{git_oid, ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
@@ -160,6 +160,12 @@ fn server_said(raw: &[u8]) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     for l in text.split(['\r', '\n']) {
         let l = redact(crate::change::summary::clean(&no_ansi(l)).trim());
+        // Gitea sends "error: error: Not allowed…": the prefix says nothing the card doesn't.
+        let mut l = l.as_str();
+        while let Some(r) = l.strip_prefix("error:") {
+            l = r.trim_start();
+        }
+        let l = l.to_owned();
         if !l.is_empty() && !PROGRESS.iter().any(|p| l.starts_with(p)) && !lines.contains(&l) {
             lines.push(l);
         }
@@ -313,8 +319,8 @@ enum Push {
     Done,
     /// The repository has changes this push didn't build on (libgit2's or the ref's own words).
     Behind(String),
-    /// Refused for another reason; the text carries what the server said.
-    Refused(String),
+    /// Refused for another reason, with what the server said.
+    Refused(PushFailure),
 }
 
 /// A refusal in libgit2's or the ref's own words `m`, classified on those alone (a hook saying "only fast-forward
@@ -323,10 +329,70 @@ fn refusal(m: String, said: &[u8]) -> Push {
     if behind(&m) {
         return Push::Behind(m);
     }
-    Push::Refused(match server_said(said) {
-        Some(r) => format!("{m}: the server said \"{r}\""),
-        None => m,
+    let said = server_said(said);
+    Push::Refused(PushFailure {
+        kind: classify(&m, said.as_deref()),
+        reason: m,
+        said,
     })
+}
+
+/// The kind of a refusal, from libgit2's or the ref's own words and what the server said. Only wordings seen from a
+/// real server are matched (each with where it comes from); anything else is `Other`, which shows the server's own
+/// words and is never wrong.
+fn classify(reason: &str, said: Option<&str>) -> FailKind {
+    let all = format!("{reason} {}", said.unwrap_or_default()).to_lowercase();
+    let has = |pats: &[&str]| pats.iter().any(|p| all.contains(p));
+    if has(&[
+        // Gitea 28 (tests/fixtures/gitea): "Branch main is protected from force push".
+        "protected from force push",
+        // GitLab lib/gitlab/checks/branch_check.rb: "You are not allowed to force push code to a protected branch".
+        "not allowed to force push",
+    ]) {
+        FailKind::ForcePush
+    } else if has(&[
+        // Gitea 28: "Not allowed to push to protected branch main".
+        "not allowed to push to protected branch",
+        // GitLab branch_check.rb: "You are not allowed to push code to protected branches on this project." and,
+        // into an empty project, "…the default branch is protected and your role does not allow it."
+        "not allowed to push code to protected branches",
+        "default branch is protected",
+        // GitHub docs (about protected branches): "GH006: Protected branch update failed for refs/heads/main.";
+        // rulesets: "GH013: Repository rule violations found".
+        "gh006",
+        "gh013",
+    ]) {
+        FailKind::Protected
+    } else if has(&[
+        // Gitea 28: "User permission denied for writing."
+        "permission denied for writing",
+        // GitLab lib/gitlab/git_access.rb: "You are not allowed to push code to this project.", "You are not
+        // allowed to upload code…", "This deploy key does not have write access to this project."
+        "not allowed to push code to this project",
+        "not allowed to upload code",
+        "does not have write access",
+    ]) {
+        FailKind::NoWrite
+    } else if has(&[
+        // GitLab ee/lib/ee/gitlab/checks/push_rules/commit_check.rb: "Author's email '…' does not follow the
+        // pattern", "Committer email '…' is not verified.", "You cannot push commits for '…'".
+        "s email '",
+        "committer email '",
+        "you cannot push commits for",
+        // GitHub docs: "GH007: Your push would publish a private email address".
+        "gh007",
+    ]) {
+        FailKind::PushRule
+    } else if has(&[
+        // GitLab ee/lib/ee/gitlab/checks/file_size_limit_check.rb: "…blobs which exceed the <N>MiB limit"; older
+        // push rules: "File \"…\" is larger than the allowed size of <N> MB".
+        "blobs which exceed",
+        "larger than the allowed size",
+    ]) {
+        FailKind::TooLarge
+    } else {
+        FailKind::Other
+    }
 }
 
 fn behind(msg: &str) -> bool {
@@ -400,7 +466,7 @@ impl GitRemote {
             }
             Err(e) => match CoreError::from(e) {
                 CoreError::Store(m) => match refusal(m, &said) {
-                    Push::Refused(m) => Err(CoreError::Store(m)),
+                    Push::Refused(f) => Err(CoreError::Store(f.to_string())),
                     p => Ok(p),
                 },
                 e => Err(e),
@@ -524,15 +590,20 @@ impl GitRemote {
                 let mut r = repo.remote_anonymous(url)?;
                 let refused = match Self::push_on(&mut r, std::slice::from_ref(k)) {
                     Ok(Push::Done) => None,
-                    Ok(Push::Refused(m) | Push::Behind(m))
-                    | Err(CoreError::Store(m))
-                    | Err(CoreError::Conflict(m)) => Some(m),
+                    Ok(Push::Refused(f)) => Some(f),
+                    Ok(Push::Behind(m)) | Err(CoreError::Store(m)) | Err(CoreError::Conflict(m)) => {
+                        Some(PushFailure::other(m))
+                    }
                     Err(e) => return Err(e),
                 };
-                if let Some(m) = refused {
-                    return Ok(PushOutcome::Rejected(format!(
-                        "the server didn't keep the changes this would replace, so nothing was sent ({m})"
-                    )));
+                if let Some(f) = refused {
+                    return Ok(PushOutcome::Rejected(PushFailure {
+                        reason: format!(
+                            "the server didn't keep the changes this would replace, so nothing was sent ({})",
+                            f.reason
+                        ),
+                        ..f
+                    }));
                 }
             }
             // One connection for the check and the push: libgit2 sends the advertised id as the
@@ -568,8 +639,10 @@ impl GitRemote {
                 // Objects go over under a temporary ref; `main` then moves by compare-and-swap.
                 let tmp = format!("refs/hopkeel/push/{}", ulid::Ulid::generate());
                 let specs = vec![format!("+{head}:{tmp}")];
-                if let Push::Refused(m) | Push::Behind(m) = Self::push_on(&mut remote, &specs)? {
-                    return Ok(PushOutcome::Rejected(m));
+                match Self::push_on(&mut remote, &specs)? {
+                    Push::Done => {}
+                    Push::Refused(f) => return Ok(PushOutcome::Rejected(f)),
+                    Push::Behind(m) => return Ok(PushOutcome::Rejected(PushFailure::other(m))),
                 }
                 let moved = local_cas(path, tip, head);
                 // Best effort: a leftover temporary ref holds only objects already pushed.
@@ -586,11 +659,11 @@ impl GitRemote {
                 Ok(Push::Behind(_)) => Ok(PushOutcome::RemoteAhead),
                 // receive-pack reports a lost compare-and-swap only as "failed to update ref":
                 // the remote having moved since the check is what tells it apart.
-                Ok(Push::Refused(m)) => {
+                Ok(Push::Refused(f)) => {
                     if Self::main_now(url)? != tip {
                         Ok(PushOutcome::RemoteAhead)
                     } else {
-                        Ok(PushOutcome::Rejected(m))
+                        Ok(PushOutcome::Rejected(f))
                     }
                 }
                 Ok(Push::Done) => Ok(PushOutcome::Pushed),
@@ -640,8 +713,13 @@ impl GitRemote {
         let id = repo.commit(None, &sig, &sig, "hopkeel ref", &tree, &[])?;
         let spec = format!("+{id}:{name}");
         match self.call(|url| Self::push_on(&mut repo.remote_anonymous(url)?, &[spec]))? {
-            Push::Refused(m) | Push::Behind(m) => Err(CoreError::Conflict(format!(
-                "the repository refused {name}: {m}"
+            Push::Refused(f) => Err(CoreError::Conflict(format!(
+                "the repository refused {name}: {}",
+                f
+            ))),
+            Push::Behind(m) => Err(CoreError::Conflict(format!(
+                "the repository refused {name}: {}",
+                m
             ))),
             Push::Done => Ok(()),
         }
@@ -707,8 +785,13 @@ impl GitRemote {
         let (_scratch, repo) = Scratch::new()?;
         let spec = format!(":{name}");
         match self.call(|url| Self::push_on(&mut repo.remote_anonymous(url)?, &[spec]))? {
-            Push::Refused(m) | Push::Behind(m) => Err(CoreError::Conflict(format!(
-                "the repository refused deleting {name}: {m}"
+            Push::Refused(f) => Err(CoreError::Conflict(format!(
+                "the repository refused deleting {name}: {}",
+                f
+            ))),
+            Push::Behind(m) => Err(CoreError::Conflict(format!(
+                "the repository refused deleting {name}: {}",
+                m
             ))),
             Push::Done => Ok(()),
         }
@@ -794,6 +877,29 @@ mod tests {
         }
     }
 
+    /// Each refusal kind from the wordings real servers send (Gitea from the fixture; GitLab and GitHub from their
+    /// source and docs); anything else is Other.
+    #[test]
+    fn refusals_are_recognised_from_what_servers_send() {
+        let hook = "pre-receive hook declined";
+        for (said, kind) in [
+            ("error: error: Not allowed to push to protected branch main", FailKind::Protected),
+            ("error: error: Branch main is protected from force push", FailKind::ForcePush),
+            ("error: error: User permission denied for writing.", FailKind::NoWrite),
+            ("GitLab: You are not allowed to push code to protected branches on this project.", FailKind::Protected),
+            ("GitLab: You are not allowed to force push code to a protected branch on this project.", FailKind::ForcePush),
+            ("GitLab: You are not allowed to push code to this project.", FailKind::NoWrite),
+            ("GitLab: Author's email 'a@b.example' does not follow the pattern '@corp'", FailKind::PushRule),
+            ("GitLab: You are attempting to check in one or more blobs which exceed the 10MiB limit:", FailKind::TooLarge),
+            ("error: GH006: Protected branch update failed for refs/heads/main.", FailKind::Protected),
+            ("GH007: Your push would publish a private email address", FailKind::PushRule),
+            ("coverage 80% (needs 90%)", FailKind::Other),
+        ] {
+            assert_eq!(classify(hook, Some(said)), kind, "{said}");
+        }
+        assert_eq!(classify(hook, None), FailKind::Other);
+    }
+
     /// A refusal is classified on libgit2's or the ref's own words: a hook that mentions fast-forwards is still a
     /// refusal (with its words), and the ref's own "fetch first" is the repository being ahead.
     #[test]
@@ -801,9 +907,11 @@ mod tests {
         let hook = b"only fast-forward allowed; stale branches refused\n";
         assert_eq!(
             refusal("pre-receive hook declined".into(), hook),
-            Push::Refused(
-                "pre-receive hook declined: the server said \"only fast-forward allowed; stale branches refused\"".into()
-            )
+            Push::Refused(PushFailure {
+                kind: FailKind::Other,
+                reason: "pre-receive hook declined".into(),
+                said: Some("only fast-forward allowed; stale branches refused".into()),
+            })
         );
         assert_eq!(
             refusal("fetch first".into(), b"protected\n"),
@@ -811,7 +919,7 @@ mod tests {
         );
         assert_eq!(
             refusal("hook declined".into(), b""),
-            Push::Refused("hook declined".into())
+            Push::Refused(PushFailure::other("hook declined"))
         );
     }
 

@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ssh_key::HashAlg;
 
-use super::{PushOutcome, SyncProvider, INCOMING, REFUSED_PREFIX};
+use super::{PushFailure, PushOutcome, SyncProvider, INCOMING, REFUSED_PREFIX};
 use crate::change::Signer;
 use crate::merge::{apply_resolution, merge3, Choice, FieldConflict, Merged};
 use crate::model::EntityId;
@@ -34,7 +34,7 @@ pub enum SyncState {
     Behind {
         incoming: usize,
     },
-    PushFailed(String),
+    PushFailed(PushFailure),
     /// Incoming changes are not verified: nothing past them is applied, own changes wait.
     WaitingForReview {
         unverified: usize,
@@ -896,9 +896,9 @@ fn first_push<P: SyncProvider + ?Sized>(
             pushed: n,
             ..SyncOutcome::new(SyncState::UpToDate)
         },
-        Ok(PushOutcome::RemoteAhead) => SyncOutcome::new(SyncState::PushFailed(
-            "the repository has changes you don't have yet".into(),
-        )),
+        Ok(PushOutcome::RemoteAhead) => {
+            SyncOutcome::new(SyncState::PushFailed(PushFailure::ahead()))
+        }
         Ok(PushOutcome::Rejected(m)) => SyncOutcome::new(SyncState::PushFailed(m)),
         Err(e) if offline(&e) => SyncOutcome::new(SyncState::Offline { queued: n }),
         Err(e) => return Err(e),
@@ -910,7 +910,7 @@ enum Pushed {
     /// Local changes on top of the trusted head that do not verify under its policy: kept
     /// local, never pushed.
     Refused(usize, String),
-    Failed(String),
+    Failed(PushFailure),
     Offline(usize),
 }
 
@@ -1049,9 +1049,7 @@ fn push_own<P: SyncProvider + ?Sized>(
     };
     Ok(match pushed {
         Ok(PushOutcome::Pushed) => Pushed::Count(n),
-        Ok(PushOutcome::RemoteAhead) => {
-            Pushed::Failed("the repository has changes you don't have yet".into())
-        }
+        Ok(PushOutcome::RemoteAhead) => Pushed::Failed(PushFailure::ahead()),
         Ok(PushOutcome::Rejected(m)) => Pushed::Failed(m),
         Err(e) if offline(&e) => Pushed::Offline(n),
         Err(e) => return Err(e),
