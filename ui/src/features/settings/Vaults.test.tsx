@@ -68,7 +68,7 @@ it("vaults_table_lists_each_vault_with_remote_role_and_sync", () => {
     within(rows[0] as HTMLElement)
       .getAllByRole("cell")
       .map((c) => c.textContent),
-  ).toEqual(["Personal", "None", "Owner", "Local only", ""]);
+  ).toEqual(["Personal", "None", "Owner", "Only on this computer", ""]);
   const t = within(rows[1] as HTMLElement).getAllByRole("cell");
   expect(t.map((c) => c.textContent)).toEqual(["Platform team", team.remote, "Admin", "Up to date", ""]);
   expect(screen.getAllByRole("columnheader").map((c) => c.textContent)).toEqual([

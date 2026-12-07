@@ -6,6 +6,21 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-07
+
+### Fixed
+
+- **A restored personal vault links back to its repository.** Linking the personal vault to a
+  repository that already held newer changes of that same vault was refused with "That address
+  must be empty", for example after restoring a copy made before the repository was added. The
+  newer changes are now checked and brought in. A repository holding any other history is still
+  refused, and nothing from it is kept.
+
+### Added
+
+- **A warning when the personal vault is only on this computer.** With no repository, the sync
+  status says "Only on this computer" and offers Back up…, which adds one.
+
 ## [0.1.1] - 2026-12-06
 
 ### Fixed

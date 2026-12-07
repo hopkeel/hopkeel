@@ -1358,18 +1358,27 @@ impl AppState {
                     Some(h) => match store.is_ancestor(&t, &h) {
                         Ok(m) => m,
                         // A tip this copy lacks: this vault's history with newer changes (a copy
-                        // restored from before the remote was set) is fetched, and the first sync
-                        // below verifies them. Any other history is foreign.
+                        // restored from before the remote was set) is accepted, and the first sync
+                        // below verifies the new changes. The check runs on a throwaway clone, so
+                        // foreign history never reaches the vault's repository.
                         Err(hopkeel_core::CoreError::NotFound(_)) => {
-                            tip = r.fetch(&mut *store).map_err(net_error)?;
-                            let ahead = match &tip {
-                                Some(t) => store.is_ancestor(&h, t)?,
-                                None => false,
-                            };
-                            if !ahead {
-                                store.set_ref(hopkeel_core::sync::INCOMING, None)?;
+                            let dir = s.paths.teams.join(format!("pending-{}", EntityId::new()));
+                            let ours = SyncProvider::clone_into(&*r, &dir).and_then(|c| {
+                                match c.is_ancestor(&h, &t) {
+                                    Err(hopkeel_core::CoreError::NotFound(_)) => Ok(false),
+                                    m => m,
+                                }
+                            });
+                            remove_under(&s.paths.teams, &dir);
+                            if ours.map_err(net_error)? {
+                                tip = r.fetch(&mut *store).map_err(net_error)?;
+                                match &tip {
+                                    Some(t) => store.is_ancestor(&h, t)?,
+                                    None => false,
+                                }
+                            } else {
+                                false
                             }
-                            ahead
                         }
                         Err(e) => return Err(e.into()),
                     },
