@@ -288,6 +288,7 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
             </>
           }
           action="Remove from this computer"
+          typed={s.name}
           onClose={() => setDlg(null)}
           onConfirm={async () => {
             try {

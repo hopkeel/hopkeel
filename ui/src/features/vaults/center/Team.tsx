@@ -98,6 +98,7 @@ function RemoveRefused({
     <Confirm
       title={`Remove ${n === 1 ? "the refused change" : `${n} refused changes`} from ${serverName(v.remote)}?`}
       action="Remove"
+      typed={v.name}
       ready={!!plan}
       body={
         <>

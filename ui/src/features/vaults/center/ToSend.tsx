@@ -209,6 +209,7 @@ export function ToSend({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
               : `${discard.text} is removed from your vault. A recovery copy stays on this computer.`
           }
           action="Discard"
+          typed={vault.name}
           onClose={() => setDiscard(null)}
           onConfirm={async () => {
             try {

@@ -220,6 +220,7 @@ it("discard_lights_row_and_below_and_confirm_counts", async () => {
   fireEvent.blur(discard);
   await userEvent.click(discard);
   const ask = await screen.findByRole("dialog", { name: "Discard 2 changes on this computer?" });
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "ARIA Team Vault");
   await userEvent.click(within(ask).getByRole("button", { name: "Discard" }));
   expect(commands.discardWaiting).toHaveBeenCalledWith("t1", B);
 });
@@ -749,6 +750,7 @@ it("an_admin_removes_refused_changes_after_a_confirm", async () => {
   const dlg = await screen.findByRole("dialog", { name: "Remove 2 refused changes from git.aria.example?" });
   expect(dlg).toHaveTextContent("bbbbbbb · Marco · Marco's access changed since this was made");
   expect(dlg).toHaveTextContent("ccccccc · no member · Holds a file too large for a vault");
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "ARIA Team Vault");
   await userEvent.click(within(dlg).getByRole("button", { name: "Remove" }));
   expect(commands.removeRefusedChanges).toHaveBeenCalledWith("t1", "b".repeat(40), true);
 });

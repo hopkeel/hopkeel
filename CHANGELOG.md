@@ -6,6 +6,15 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Actions you can't take back now ask you to type a name first.** Before deleting an SSH key,
+  removing a vault from this computer, discarding its changes, replacing its history on the server,
+  removing refused changes, removing a member or revoking a device, Hopkeel asks you to type the
+  key's, vault's, person's or device's name. Making a new recovery key asks for "new key", and
+  starting your personal vault again asks for "start again". Hosts, folders, snippets, tunnels and
+  known hosts keep the single confirm.
+
 ## [0.1.3] - 2026-12-07
 
 ### Security

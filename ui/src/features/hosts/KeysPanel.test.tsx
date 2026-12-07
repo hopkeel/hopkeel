@@ -64,6 +64,7 @@ it("Delete is enabled when no identity uses the key, and keeps its confirm", asy
   await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete…" }));
   const dlg = await screen.findByRole("dialog", { name: "Delete ops-2020?" });
   expect(commands.deleteKey).not.toHaveBeenCalled();
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "ops-2020");
   await userEvent.click(within(dlg).getByRole("button", { name: "Delete key" }));
   expect(commands.deleteKey).toHaveBeenCalledWith("k1");
 });
@@ -185,6 +186,7 @@ it("a key row's context menu (right-click or Shift+F10) has the ⋯ menu's items
   const menu = await screen.findByRole("menu", { name: "Actions for key ops-2020" });
   await waitFor(() => expect(within(menu).getAllByRole("menuitem")[1]).toHaveFocus());
   await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete…" }));
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "ops-2020");
   await userEvent.click(
     within(await screen.findByRole("dialog", { name: "Delete ops-2020?" })).getByRole("button", { name: "Delete key" }),
   );

@@ -140,6 +140,7 @@ export function VaultView({ v, heading }: Readonly<{ v: VaultSummaryDto; heading
           title={`Discard ${v.state.count} ${v.state.count === 1 ? "change" : "changes"} on this computer?`}
           body="They're removed from your vault and kept in a recovery copy on this computer."
           action="Discard"
+          typed={v.name}
           onClose={() => setAsk(false)}
           onConfirm={() => discardLocal(v.id)}
         />

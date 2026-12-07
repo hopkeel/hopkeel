@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { commands, type DeviceDto, type DeviceVaultDto, type RevokedDto } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
-import { Modal } from "../hosts/common";
+import { Modal, TypedField, useTyped } from "../hosts/common";
 import { VaultRows } from "./VaultRows";
 
 /** Rotation rows shown before "and N more." (as Remove from vault…). */
@@ -97,6 +97,7 @@ export function RevokeDevice({
   const [done, setDone] = useState<RevokedDto | null>(null);
   const [plan, setPlan] = useState<RevokedDto | null>(null);
   const who = device.name;
+  const typed = useTyped(who);
   // What the revoke will do, before anything changes (M3Devices B).
   useEffect(() => {
     let live = true;
@@ -209,6 +210,7 @@ export function RevokeDevice({
           </div>
         </div>
       )}
+      <TypedField name={who} value={typed.value} onChange={typed.setValue} disabled={busy} />
       {err && (
         <p role="alert" className="err">
           {err}
@@ -221,7 +223,7 @@ export function RevokeDevice({
         <button
           type="button"
           className="btn btn-danger"
-          disabled={busy || (!plan && !err)}
+          disabled={busy || (!plan && !err) || !typed.ok}
           onClick={() => void revoke()}
         >
           {busy ? "Revoking…" : `Revoke ${who}`}

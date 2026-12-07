@@ -60,7 +60,10 @@ function devicesScene(scene: string): Scene {
       menuFor("old-laptop", () =>
         click("[role=menuitem]", "Revoke", () => {
           if (scene === "devices-revoke") return done("[role=dialog] .m-note", ready)();
-          click("[role=dialog] button", "Revoke old-laptop", done("[role=dialog] .dv-rows", ready));
+          when<HTMLInputElement>("[role=dialog] .typed input", (i) => {
+            type(i, "old-laptop");
+            click("[role=dialog] button", "Revoke old-laptop", done("[role=dialog] .dv-rows", ready));
+          });
         }),
       ),
     );
@@ -77,7 +80,10 @@ function devicesScene(scene: string): Scene {
     return devices((ready) =>
       click(".dv-page button", "Regenerate", () => {
         if (scene === "devices-regen") return done("[role=dialog] .m-note", ready)();
-        click("[role=dialog] button", "Make new key", done("[role=dialog] .dv-key", ready));
+        when<HTMLInputElement>("[role=dialog] .typed input", (i) => {
+          type(i, "new key");
+          click("[role=dialog] button", "Make new key", done("[role=dialog] .dv-key", ready));
+        });
       }),
     );
   return devices();

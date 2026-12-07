@@ -4,7 +4,7 @@ import { copyText } from "../../app/clipboard";
 import { isAppError } from "../../app/guards";
 import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
-import { Modal } from "../hosts/common";
+import { Modal, TypedField, useTyped } from "../hosts/common";
 import { VaultRows } from "./VaultRows";
 
 const CLEAR_MS = 60_000;
@@ -46,6 +46,9 @@ export function UpdateRecovery({
   );
 }
 
+/** SS-R1: a recovery key has no name, so the word typed is the button's. */
+const REGENERATE_WORD = "new key";
+
 /** Regenerate… (M3Recovery 5a, 5b): confirm, then the new key once. The key lives only in this component's state: it
  * goes when the panel closes, unmounts, or the app locks (the Shell unmounts). */
 export function Regenerate({ vaults, onClose }: Readonly<{ vaults: number; onClose: () => void }>) {
@@ -53,6 +56,7 @@ export function Regenerate({ vaults, onClose }: Readonly<{ vaults: number; onClo
   const [err, setErr] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
+  const typed = useTyped(REGENERATE_WORD);
   async function make(confirmPending: boolean) {
     setBusy(true);
     setErr(null);
@@ -83,6 +87,7 @@ export function Regenerate({ vaults, onClose }: Readonly<{ vaults: number; onClo
           <span>{pending} Making another key leaves those vaults on the oldest one until you update them.</span>
         </p>
       )}
+      <TypedField name={REGENERATE_WORD} value={typed.value} onChange={typed.setValue} disabled={busy} />
       {err && (
         <p role="alert" className="err">
           {err}
@@ -92,7 +97,12 @@ export function Regenerate({ vaults, onClose }: Readonly<{ vaults: number; onClo
         <button type="button" className="btn" disabled={busy} onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void make(!!pending)}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy || !typed.ok}
+          onClick={() => void make(!!pending)}
+        >
           {pending ? "Make new key anyway" : "Make new key"}
         </button>
       </div>

@@ -95,6 +95,7 @@ it("revoke_confirms_then_lists_rows_and_what_to_rotate", async () => {
   const dlg = screen.getByRole("dialog", { name: "Revoke old-laptop?" });
   expect(dlg).toHaveTextContent("old-laptop is removed from Personal and Platform team");
   expect(commands.revokeDevice).not.toHaveBeenCalled();
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "old-laptop");
   await userEvent.click(within(dlg).getByRole("button", { name: "Revoke old-laptop" }));
   expect(commands.revokeDevice).toHaveBeenCalledWith("old");
   const done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
@@ -115,6 +116,7 @@ it("revoking the device that set the recovery key leads straight into a new key"
   render(<Devices />);
   const m = await menuOf("old-laptop");
   await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "old-laptop");
   await userEvent.click(screen.getByRole("button", { name: "Revoke old-laptop" }));
   const done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
   expect(within(done).getByRole("alert")).toHaveTextContent(
@@ -136,6 +138,7 @@ it("regenerate_shows_the_key_once_gated_by_saved_and_drops_it_on_done", async ()
   await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
   const ask = screen.getByRole("dialog", { name: "Make a new recovery key?" });
   expect(ask).toHaveTextContent("once every vault is updated (2 vaults)");
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(within(ask).getByRole("button", { name: "Make new key" }));
   expect(commands.regenerateRecovery).toHaveBeenCalledWith(false);
   const once = await screen.findByRole("dialog", { name: "Your new recovery key" });
@@ -163,6 +166,7 @@ it("regenerate while a vault is still on the old key warns first", async () => {
     .mockResolvedValueOnce({ recovery_key: KEY, vaults: [], key_file_saved: true });
   render(<Devices />);
   await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Platform team still has your last key.");
   await userEvent.click(screen.getByRole("button", { name: "Make new key anyway" }));
@@ -212,6 +216,7 @@ it("Escape never loses the shown-once key: it stays until I saved it is ticked",
   vi.mocked(commands.regenerateRecovery).mockResolvedValueOnce({ recovery_key: KEY, vaults: [], key_file_saved: true });
   render(<Devices />);
   await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
   const once = await screen.findByRole("dialog", { name: "Your new recovery key" });
   await userEvent.keyboard("{Escape}");
@@ -233,6 +238,7 @@ it("cancel or Escape while a new key is being made never loses it: the key still
   vi.mocked(commands.regenerateRecovery).mockReturnValueOnce(d.p);
   render(<Devices />);
   await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "new key");
   await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
   expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
   await userEvent.keyboard("{Escape}");
@@ -247,6 +253,7 @@ it("Escape while a revoke runs keeps the dialog: its rows and rotation list stil
   render(<Devices />);
   const m = await menuOf("old-laptop");
   await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "old-laptop");
   await userEvent.click(await screen.findByRole("button", { name: "Revoke old-laptop" }));
   expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
   await userEvent.keyboard("{Escape}");
@@ -337,6 +344,7 @@ it("a failed revoke preview keeps the plain explanation and its error; Revoke st
     "old-laptop is removed from Personal and Platform team, and the secrets it could read are re-encrypted without it.",
   );
   expect(dlg).toHaveTextContent("git history keeps the old versions");
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "old-laptop");
   await userEvent.click(within(dlg).getByRole("button", { name: "Revoke old-laptop" }));
   expect(commands.revokeDevice).toHaveBeenCalledWith("old");
 });

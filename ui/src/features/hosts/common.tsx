@@ -223,6 +223,37 @@ export function useEditorDirty(name: string | null) {
   }, [name]);
 }
 
+/** SS-R1: a vault-level destructive action stays off until the person types `name` (exact letters, ends trimmed). */
+export function useTyped(name: string | undefined) {
+  const [value, setValue] = useState("");
+  return { value, setValue, ok: name === undefined || value.trim() === name.trim() };
+}
+
+/** The field `useTyped` checks: "To confirm, type <name>". */
+export function TypedField({
+  name,
+  value,
+  onChange,
+  disabled,
+}: Readonly<{ name: string; value: string; onChange: (v: string) => void; disabled?: boolean }>) {
+  return (
+    <label className="typed">
+      <span>
+        To confirm, type <b>{name}</b>
+      </span>
+      <input
+        type="text"
+        className="mono"
+        value={value}
+        disabled={disabled}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </label>
+  );
+}
+
 /** Destructive confirmation; never `window.confirm`. */
 export function Confirm({
   title,
@@ -232,6 +263,7 @@ export function Confirm({
   actionsClass,
   tone = "danger",
   ready = true,
+  typed,
   onConfirm,
   onClose,
   finalFocus,
@@ -240,6 +272,8 @@ export function Confirm({
   body?: ReactNode;
   action: string;
   cancel?: string;
+  /** SS-R1: the name the person must type before the action turns on (vault-level actions only). */
+  typed?: string;
   /** "primary" when the action deletes nothing (Remove remote: the vault and the repository stay). */
   tone?: "danger" | "primary";
   /** False while what the confirm must show is still loading: the action waits for it. */
@@ -254,9 +288,11 @@ export function Confirm({
   const [err, setErr] = useState<string | null>(null);
   // Pending: a second click must not run the action again.
   const [busy, setBusy] = useState(false);
+  const t = useTyped(typed);
   return (
     <Modal title={title} onClose={onClose} finalFocus={finalFocus}>
       {typeof body === "string" ? <p>{body}</p> : body}
+      {typed !== undefined && <TypedField name={typed} value={t.value} onChange={t.setValue} disabled={busy} />}
       {err && (
         <p role="alert" className="err">
           {err}
@@ -268,7 +304,7 @@ export function Confirm({
         </button>
         <button
           className={`btn btn-${tone}`}
-          disabled={busy || !ready}
+          disabled={busy || !ready || !t.ok}
           onClick={async () => {
             setBusy(true);
             const e = await onConfirm().finally(() => setBusy(false));

@@ -183,6 +183,7 @@ export function SyncFooter() {
           title="Replace the remote's history with your version?"
           body="Hopkeel sends the version this device trusts and overwrites what is on the server now. Anything only on the server is lost from it (it may still exist in other members' copies)."
           action="Send my version"
+          typed={asked.name}
           onClose={() => setAsk(null)}
           onConfirm={() => pushMine(asked.id)}
         />
@@ -192,6 +193,7 @@ export function SyncFooter() {
           title={`Discard ${asked.state.count} ${asked.state.count === 1 ? "change" : "changes"} on this computer?`}
           body="They're removed from your vault and kept in a recovery copy on this computer."
           action="Discard"
+          typed={asked.name}
           onClose={() => setAsk(null)}
           onConfirm={() => discardLocal(asked.id)}
         />

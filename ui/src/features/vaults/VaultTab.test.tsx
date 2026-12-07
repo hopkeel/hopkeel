@@ -186,6 +186,7 @@ it("remove_confirm_names_unsynced_changes_and_removes_locally", async () => {
     within(dlg).getByText(/The team's copy on git.example.com and everyone else's copies are not touched/),
   ).toBeInTheDocument();
   expect(within(dlg).getByText("2 changes on this computer were never synced and will be lost.")).toBeInTheDocument();
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "Platform team");
   await userEvent.click(within(dlg).getByRole("button", { name: "Remove from this computer" }));
   expect(commands.removeVault).toHaveBeenCalledWith("t1");
   await waitFor(() => expect(useUi.getState().closeTab).toHaveBeenCalledWith("tool:vault"));
@@ -257,6 +258,7 @@ it("after_recovery_replacing_the_remote_history_needs_a_round_then_a_confirm", a
   await userEvent.click(within(card2).getByRole("button", { name: "Send my version…" }));
   expect(commands.pushMyVersion).not.toHaveBeenCalled();
   const dlg = await screen.findByRole("dialog", { name: "Replace the remote's history with this computer's?" });
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "Platform team");
   await userEvent.click(within(dlg).getByRole("button", { name: "Replace history" }));
   expect(commands.pushMyVersion).toHaveBeenCalledWith("t1", true);
 });

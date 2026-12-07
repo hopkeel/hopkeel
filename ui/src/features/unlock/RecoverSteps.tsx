@@ -1,6 +1,7 @@
 import type { DeviceDto, Recovered } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { andList } from "../settings/DeviceDialogs";
+import { TypedField, useTyped } from "../hosts/common";
 import { GateMark } from "./GateMark";
 
 const day = (secs: number) =>
@@ -55,6 +56,9 @@ export function UseOtherDevice({ devices, onBack }: Readonly<{ devices: readonly
   );
 }
 
+/** SS-R1: the personal vault has no name the person picked, so the words typed are the action's. */
+const START_AGAIN_WORD = "start again";
+
 /** M3Recovery 2a, 2b: the personal vault starts again here. Offline (as far as this computer knows) adds the loss. */
 export function ConfirmReplace({
   devices,
@@ -72,6 +76,7 @@ export function ConfirmReplace({
   onReplace: () => void;
 }>) {
   const names = devices.map((d) => d.name);
+  const typed = useTyped(START_AGAIN_WORD);
   return (
     <section className="card" aria-labelledby="rec-conf-h">
       <h1 id="rec-conf-h">Start your personal vault again on this computer?</h1>
@@ -89,6 +94,7 @@ export function ConfirmReplace({
           <span>{OFFLINE_LOSS}</span>
         </p>
       )}
+      <TypedField name={START_AGAIN_WORD} value={typed.value} onChange={typed.setValue} disabled={busy} />
       {err && (
         <p role="alert" className="err">
           {err}
@@ -98,7 +104,7 @@ export function ConfirmReplace({
         <button className="btn" type="button" autoFocus onClick={onCancel}>
           Cancel
         </button>
-        <button className="btn btn-danger" type="button" disabled={busy} onClick={onReplace}>
+        <button className="btn btn-danger" type="button" disabled={busy || !typed.ok} onClick={onReplace}>
           {busy ? "Replacing…" : "Replace history"}
         </button>
       </div>

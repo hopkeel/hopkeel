@@ -86,6 +86,19 @@
   flex-direction: column;
   gap: 6px;
 }
+.typed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.typed b {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--text);
+  font: 600 1em var(--font-mono);
+  white-space: pre-wrap;
+}
 .mismatch {
   border-color: var(--danger);
 }

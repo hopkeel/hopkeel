@@ -223,6 +223,7 @@ export function KeysPanel() {
           title={`Delete ${dlgKey.label}?`}
           body="The private key is removed from the vault. Servers that only trust this key will refuse you."
           action="Delete key"
+          typed={dlgKey.label}
           onClose={closeDlg}
           onConfirm={async () => {
             const e = await mutate(() => commands.deleteKey(dlgKey.id));

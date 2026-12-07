@@ -188,6 +188,7 @@ it("remove_confirm_lists_what_to_rotate_and_names_the_person", async () => {
   ).toEqual(["prod-ro · password", "staging-deploy · SSH key", "stg-db · password"]);
   expect(d).toHaveTextContent("and 1 more.");
   expect(commands.removePerson).not.toHaveBeenCalled();
+  await user.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "Marco");
   await user.click(within(d).getByRole("button", { name: "Remove Marco" }));
   expect(commands.removePerson).toHaveBeenCalledWith("t1", "m");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

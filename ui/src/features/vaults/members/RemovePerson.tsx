@@ -34,6 +34,7 @@ export function RemovePerson({
     <Confirm
       title={`Remove ${who} from ${vault.name}?`}
       action={`Remove ${who}`}
+      typed={who}
       ready={!!plan}
       body={
         <>

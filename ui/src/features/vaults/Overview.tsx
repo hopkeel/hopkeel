@@ -212,6 +212,7 @@ function ReplaceRemote({ s }: Readonly<{ s: VaultSummaryDto }>) {
           title="Replace the remote's history with this computer's?"
           body="The old history on the remote is overwritten; a copy stays on this computer. Devices still on the old history stop syncing until they're paired again."
           action="Replace history"
+          typed={s.name}
           onClose={() => setAsk(false)}
           onConfirm={() => pushMine(s.id)}
         />

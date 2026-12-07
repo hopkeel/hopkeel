@@ -222,6 +222,7 @@ it("history_rewritten_push_my_version_is_admin_only_and_needs_a_destructive_conf
   expect(commands.pushMyVersion).not.toHaveBeenCalled();
   await userEvent.click(await screen.findByRole("button", { name: "What now?" }));
   await userEvent.click(await screen.findByRole("button", { name: "Send my version…" }));
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "Platform team");
   await userEvent.click(
     within(await screen.findByRole("dialog", { name: /Replace the remote/ })).getByRole("button", {
       name: "Send my version",
@@ -250,6 +251,7 @@ it("refused_changes_discard_needs_a_destructive_confirm_with_the_ruled_body", as
     within(dlg).getByText("They're removed from your vault and kept in a recovery copy on this computer."),
   ).toBeInTheDocument();
   expect(commands.discardLocalChanges).not.toHaveBeenCalled();
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "Platform team");
   await userEvent.click(within(dlg).getByRole("button", { name: "Discard" }));
   expect(commands.discardLocalChanges).toHaveBeenCalledWith("t1", true);
 });

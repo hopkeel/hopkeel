@@ -76,6 +76,7 @@ it("recovery_asks_whether_another_device_works_then_confirms_replacing_history",
   ).toBeInTheDocument();
   expect(screen.getByText(/marco-desktop and marco-phone are removed/)).toBeInTheDocument();
   expect(screen.queryByText(/You're offline/)).toBeNull();
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "start again");
   await userEvent.click(screen.getByRole("button", { name: "Replace history" }));
   expect(recover).toHaveBeenLastCalledWith("AGE-SECRETKEY-1A", "a long new passphrase", "", true);
   await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
@@ -112,6 +113,7 @@ it("when recovery turned two-step unlock off or missed the remote, it says so be
   const onUnlocked = vi.fn();
   render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
   await fill();
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "start again");
   await userEvent.click(await screen.findByRole("button", { name: "Replace history" }));
   expect(await screen.findByRole("status")).toHaveTextContent(
     "Two-step unlock was turned off by recovery. Turn it on again in Settings.",
@@ -126,6 +128,7 @@ it("a failed removal of the old two-step data is shown with the notice", async (
   recover.mockResolvedValueOnce({ ...OK, two_step_turned_off: true, two_step_cleanup_failed: true });
   render(<RecoverScreen onUnlocked={() => {}} onCancel={() => {}} />);
   await fill();
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "start again");
   await userEvent.click(await screen.findByRole("button", { name: "Replace history" }));
   expect(await screen.findByRole("status")).toHaveTextContent(/turned off by recovery/);
   expect(screen.getByRole("alert")).toHaveTextContent("could not remove the old two-step data");
