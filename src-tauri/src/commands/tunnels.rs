@@ -832,7 +832,7 @@ pub(crate) mod tests {
     }
 
     fn rec() -> Arc<dyn Emitter> {
-        Arc::new(Recorder(Default::default()))
+        Arc::new(RecordingEmitter::default())
     }
 
     #[tokio::test]

@@ -96,25 +96,8 @@ fn access(grants: &[(&Person, &str)]) -> Vec<u8> {
 
 fn host(label: &str, hostname: &str, port: Option<u16>) -> Vec<u8> {
     let h = Host {
-        detect_os: None,
-        agent_forward: None,
-        totp: None,
-        id: EntityId::new(),
-        slug: String::new(),
-        label: label.into(),
-        hostname: hostname.into(),
         port,
-        username: None,
-        identity: None,
-        no_identity: false,
-        proxy: None,
-        no_proxy: false,
-        no_startup_snippet: false,
-        jump: None,
-        env: BTreeMap::new(),
-        startup_snippet: None,
-        tags: vec![],
-        terminal: None,
+        ..Host::new(label, hostname)
     };
     toml::to_string(&h).unwrap().into_bytes()
 }

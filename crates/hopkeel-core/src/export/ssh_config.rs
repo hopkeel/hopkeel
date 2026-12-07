@@ -361,27 +361,7 @@ mod tests {
     }
 
     fn host(label: &str, hostname: &str) -> Host {
-        Host {
-            id: EntityId::new(),
-            slug: String::new(),
-            label: label.into(),
-            hostname: hostname.into(),
-            port: None,
-            username: None,
-            identity: None,
-            no_identity: false,
-            jump: None,
-            env: Default::default(),
-            startup_snippet: None,
-            tags: vec![],
-            terminal: None,
-            totp: None,
-            detect_os: None,
-            agent_forward: None,
-            proxy: None,
-            no_proxy: false,
-            no_startup_snippet: false,
-        }
+        Host::new(label, hostname)
     }
 
     impl Env {

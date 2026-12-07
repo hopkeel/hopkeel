@@ -25,6 +25,8 @@ pub mod shell;
 pub mod ssh;
 pub mod store;
 pub mod sync;
+#[cfg(feature = "test-support")]
+pub mod testing;
 pub mod totp;
 pub mod tunnel;
 pub mod vault;

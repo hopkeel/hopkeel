@@ -51,25 +51,8 @@ fn member(slug: &str, role: Role, key: &PrivateKey) -> Member {
 
 fn host(slug: &str, hostname: &str) -> Host {
     Host {
-        id: EntityId::new(),
         slug: slug.into(),
-        label: slug.into(),
-        hostname: hostname.into(),
-        port: None,
-        username: None,
-        identity: None,
-        no_identity: false,
-        jump: None,
-        env: BTreeMap::new(),
-        startup_snippet: None,
-        tags: vec![],
-        terminal: None,
-        totp: None,
-        detect_os: None,
-        agent_forward: None,
-        proxy: None,
-        no_proxy: false,
-        no_startup_snippet: false,
+        ..Host::new(slug, hostname)
     }
 }
 

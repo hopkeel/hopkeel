@@ -2678,11 +2678,11 @@ pub async fn put_vault_settings(
 pub(crate) mod tests {
     use super::*;
     use crate::commands::hosts::HostForm;
-    use crate::state::test_support::{pv, unlocked, Recorder};
+    use crate::state::test_support::{pv, unlocked, RecordingEmitter};
     use hopkeel_core::verify::TrustState;
 
     pub(crate) fn emitter() -> Arc<dyn Emitter> {
-        Arc::new(Recorder(Mutex::default()))
+        Arc::new(RecordingEmitter::default())
     }
 
     /// An empty bare repository: a local remote.

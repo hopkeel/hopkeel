@@ -1083,17 +1083,6 @@ mod tests {
             |v| {
                 let (s, _) = v.put_secret(SecretString::from("pw"), to)?;
                 let h = Host {
-                    detect_os: None,
-                    agent_forward: None,
-                    totp: None,
-                    id: EntityId::new(),
-                    slug: String::new(),
-                    label: label.into(),
-                    hostname: "h.example.com".into(),
-                    port: None,
-                    username: None,
-                    identity: None,
-                    no_identity: false,
                     proxy: Some(Proxy {
                         kind: ProxyKind::Socks5,
                         host: "p.example.com".into(),
@@ -1101,13 +1090,7 @@ mod tests {
                         username: None,
                         password: Some(s),
                     }),
-                    no_proxy: false,
-                    no_startup_snippet: false,
-                    jump: None,
-                    env: Default::default(),
-                    startup_snippet: None,
-                    tags: vec![],
-                    terminal: None,
+                    ..Host::new(label, "h.example.com")
                 };
                 v.put_host(&FolderPath::new(vec!["prod".into()])?, h)
             },

@@ -398,7 +398,7 @@ mod tests {
         ) = (Arc::new(|_| {}), Arc::new(|_| {}));
         let e = s
             .connect(
-                Arc::new(crate::state::test_support::Recorder(Default::default())),
+                Arc::new(crate::state::test_support::RecordingEmitter::default()),
                 None,
                 Some("me@example.invalid".into()),
                 80,

@@ -830,27 +830,7 @@ mod team {
     }
 
     pub fn host(label: &str) -> Host {
-        Host {
-            detect_os: None,
-            agent_forward: None,
-            totp: None,
-            id: EntityId::new(),
-            slug: String::new(),
-            label: label.into(),
-            hostname: format!("{}.example.com", label.to_lowercase()),
-            port: None,
-            username: None,
-            identity: None,
-            no_identity: false,
-            proxy: None,
-            no_proxy: false,
-            no_startup_snippet: false,
-            jump: None,
-            env: BTreeMap::new(),
-            startup_snippet: None,
-            tags: vec![],
-            terminal: None,
-        }
+        Host::new(label, format!("{}.example.com", label.to_lowercase()))
     }
 
     /// Priya creates the team vault with hosts Db and Web in prod/ and publishes it.

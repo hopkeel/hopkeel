@@ -15,7 +15,6 @@ use hopkeel_core::guac::servers::Servers;
 use tauri::Manager;
 
 use super::*;
-use crate::state::Emitter;
 
 const OPENID: &str = "https://localhost:9442/";
 const SAML: &str = "https://localhost:9443/";
@@ -38,15 +37,7 @@ fn enabled() -> bool {
     fixture && display && cfg!(target_os = "linux")
 }
 
-#[derive(Default)]
-struct Events(Mutex<Vec<GuacEvent>>);
-
-impl Emitter for Events {
-    fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
-    fn guac(&self, e: &GuacEvent) {
-        guard(&self.0).push(e.clone());
-    }
-}
+type Events = crate::state::test_support::RecordingEmitter;
 
 /// Every request the sign-in window made through the TLS proxy since `since` (RFC 3339), by
 /// path. The core's REST calls and tunnels send `User-Agent: hopkeel`; the window sends its
@@ -196,7 +187,10 @@ async fn sign_in_through_the_window(
         return Err(format!("{url}: no connections"));
     }
     // Events: signing in, then signed in. They hold a state and a user name, nothing else.
-    let kinds: Vec<_> = guard(&events.0).iter().map(|e| e.state.clone()).collect();
+    let kinds: Vec<_> = guard(&events.guac)
+        .iter()
+        .map(|e| e.state.clone())
+        .collect();
     if kinds
         != [
             GuacSignInState::SigningIn,

@@ -170,42 +170,26 @@ pub async fn put_sync_settings(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Mutex;
+    use std::sync::atomic::Ordering;
 
     use hopkeel_core::model::EntityId;
     use hopkeel_core::store::ChangeId;
     use hopkeel_core::verify::TrustState;
 
     use super::*;
-    use crate::commands::prompt::PromptRequest;
     use crate::commands::vaults::tests::{app, bare, emitter, form};
     use crate::state::{guard, LastSync};
     use crate::sync_service::{SyncAction, SyncEvent};
 
-    /// Counts prompts and keeps sync events.
-    #[derive(Default)]
-    struct Rec {
-        prompts: AtomicU32,
-        events: Mutex<Vec<SyncEvent>>,
+    type Rec = crate::state::test_support::RecordingEmitter;
+
+    /// The last sync event.
+    fn last(rec: &Rec) -> SyncEvent {
+        guard(&rec.sync).last().cloned().unwrap()
     }
 
-    impl Emitter for Rec {
-        fn prompt(&self, _: &PromptRequest) {
-            self.prompts.fetch_add(1, Ordering::SeqCst);
-        }
-        fn sync(&self, e: &SyncEvent) {
-            guard(&self.events).push(e.clone());
-        }
-    }
-
-    impl Rec {
-        fn last(&self) -> SyncEvent {
-            guard(&self.events).last().cloned().unwrap()
-        }
-        fn count(&self) -> usize {
-            guard(&self.events).len()
-        }
+    fn count(rec: &Rec) -> usize {
+        guard(&rec.sync).len()
     }
 
     async fn team(s: &Arc<AppState>, url: &str) -> EntityId {
@@ -285,7 +269,7 @@ mod tests {
             SyncStateDto::UpToDate
         );
         assert_eq!(
-            rec.count(),
+            count(&rec),
             2,
             "one event per round, none for the refused ones"
         );
@@ -303,7 +287,7 @@ mod tests {
             round(&s, rec.clone(), id, Op::Background).await.unwrap(),
             SyncStateDto::Offline { queued: 0 }
         );
-        let e = rec.last();
+        let e = last(&rec);
         assert!(
             e.attention.is_none() && e.action.is_none() && e.detail.is_empty(),
             "{e:?}"
@@ -316,12 +300,12 @@ mod tests {
             round(&s, rec.clone(), id, Op::Background).await.unwrap(),
             SyncStateDto::Offline { queued: 1 }
         );
-        let e = rec.last();
+        let e = last(&rec);
         assert!(
             e.attention.is_none() && e.action.is_none() && e.detail.is_empty(),
             "{e:?}"
         );
-        assert_eq!(rec.prompts.load(Ordering::SeqCst), 0);
+        assert!(guard(&rec.prompts).is_empty());
         assert_eq!(
             s.list_vaults().unwrap()[1].state,
             SyncStateDto::Offline { queued: 1 }
@@ -344,7 +328,7 @@ mod tests {
             );
         }
         assert_eq!(
-            rec.count(),
+            count(&rec),
             1,
             "a background round of a paused vault says nothing"
         );
@@ -374,7 +358,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, "HostKeyRejected", "{e:?}");
-        let ev = rec.last();
+        let ev = last(&rec);
         assert_eq!(
             (ev.action, ev.detail.as_str()),
             (Some(SyncAction::SignIn), "Sign in to sync Platform team")
@@ -387,7 +371,7 @@ mod tests {
             s.list_vaults().unwrap()[1].attention,
             Some(crate::sync_service::SyncAttention::SignIn)
         );
-        assert_eq!(rec.prompts.load(Ordering::SeqCst), 0);
+        assert!(guard(&rec.prompts).is_empty());
         let pins = s
             .with(|u| Ok(u.vaults.personal().known_hosts().count()))
             .unwrap();
@@ -428,7 +412,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, "Conflict", "not offered unless rewritten: {e:?}");
-        let events = rec.count();
+        let events = count(&rec);
         // A member who is not an admin (here: not a member at all) is refused.
         let (_d2, b) = app().await;
         let f = b.add_team_vault(emitter(), form(&url)).await.unwrap();
@@ -439,7 +423,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind, "Forbidden", "{e:?}");
         assert_eq!(
-            rec.count(),
+            count(&rec),
             events,
             "a refusal is the caller's error, not a notice"
         );
@@ -533,7 +517,7 @@ mod tests {
         resume.send(()).unwrap();
         assert_eq!(first.await.unwrap().unwrap_err().kind, "Removed");
         assert_eq!(s.list_vaults().unwrap().len(), 1, "not put back");
-        assert_eq!(rec.count(), 0, "a removal is no error notice");
+        assert_eq!(count(&rec), 0, "a removal is no error notice");
         assert!(!s.paths.teams.join(id.to_string()).exists());
         assert!(!s.paths.trust.join(format!("{id}.toml")).exists());
         assert!(Registry::load(&s.paths.registry).unwrap().get(id).is_none());
@@ -613,7 +597,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, "AuthFailed", "{e:?}");
-        let ev = rec.last();
+        let ev = last(&rec);
         assert_eq!(ev.action, Some(SyncAction::SignIn));
         assert_eq!(ev.attention, Some(SyncAttention::SignIn));
         let listed = s.list_vaults().unwrap();
@@ -675,6 +659,6 @@ mod tests {
             ),
             Ok(st) => panic!("expected a failure, got {st:?}"),
         }
-        assert_eq!(rec.last().attention, att);
+        assert_eq!(last(&rec).attention, att);
     }
 }

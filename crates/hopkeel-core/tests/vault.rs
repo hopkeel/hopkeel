@@ -6,32 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use hopkeel_core::model::*;
+use hopkeel_core::testing::folder;
 use hopkeel_core::vault::Vault;
 use hopkeel_core::CoreError;
 use tempfile::TempDir;
 
 fn host(label: &str) -> Host {
-    Host {
-        detect_os: None,
-        agent_forward: None,
-        totp: None,
-        id: EntityId::new(),
-        slug: String::new(),
-        label: label.into(),
-        hostname: format!("{label}.example.com"),
-        port: None,
-        username: None,
-        identity: None,
-        no_identity: false,
-        proxy: None,
-        no_proxy: false,
-        no_startup_snippet: false,
-        jump: None,
-        env: BTreeMap::new(),
-        startup_snippet: None,
-        tags: vec![],
-        terminal: None,
-    }
+    Host::new(label, format!("{label}.example.com"))
 }
 
 fn identity(label: &str) -> Identity {
@@ -43,10 +24,6 @@ fn identity(label: &str) -> Identity {
         username: "root".into(),
         auth: AuthMethod::Agent,
     }
-}
-
-fn folder(segs: &[&str]) -> FolderPath {
-    FolderPath::new(segs.iter().map(|s| s.to_string()).collect()).unwrap()
 }
 
 fn new_vault() -> (TempDir, Vault) {

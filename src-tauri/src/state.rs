@@ -644,7 +644,53 @@ impl AppState {
 pub mod test_support {
     use super::*;
 
-    pub struct Recorder(pub Mutex<Vec<PromptRequest>>);
+    /// Keeps every prompt and event it is sent, each kind in its own list.
+    #[derive(Default)]
+    pub struct RecordingEmitter {
+        pub prompts: Mutex<Vec<PromptRequest>>,
+        pub tunnel: Mutex<Vec<crate::commands::tunnels::TunnelStatus>>,
+        pub vault: Mutex<Vec<crate::commands::vaults::VaultProgress>>,
+        pub sync: Mutex<Vec<crate::sync_service::SyncEvent>>,
+        pub reencrypt: Mutex<Vec<crate::commands::members::ReencryptEvent>>,
+        pub join: Mutex<Vec<crate::commands::invites::JoinEvent>>,
+        pub pairing: Mutex<Vec<crate::commands::devices::PairingEvent>>,
+        pub nearby: Mutex<Vec<crate::commands::nearby::NearbyEvent>>,
+        pub recovery_changed: Mutex<Vec<crate::commands::vaults::RecoveryChangedEvent>>,
+        pub guac: Mutex<Vec<crate::commands::guac::GuacEvent>>,
+    }
+
+    impl Emitter for RecordingEmitter {
+        fn prompt(&self, req: &PromptRequest) {
+            guard(&self.prompts).push(req.clone());
+        }
+        fn tunnel(&self, s: &crate::commands::tunnels::TunnelStatus) {
+            guard(&self.tunnel).push(s.clone());
+        }
+        fn vault(&self, p: &crate::commands::vaults::VaultProgress) {
+            guard(&self.vault).push(p.clone());
+        }
+        fn sync(&self, e: &crate::sync_service::SyncEvent) {
+            guard(&self.sync).push(e.clone());
+        }
+        fn reencrypt(&self, e: &crate::commands::members::ReencryptEvent) {
+            guard(&self.reencrypt).push(e.clone());
+        }
+        fn join(&self, e: &crate::commands::invites::JoinEvent) {
+            guard(&self.join).push(e.clone());
+        }
+        fn pairing(&self, e: &crate::commands::devices::PairingEvent) {
+            guard(&self.pairing).push(e.clone());
+        }
+        fn nearby(&self, e: &crate::commands::nearby::NearbyEvent) {
+            guard(&self.nearby).push(e.clone());
+        }
+        fn recovery_changed(&self, e: &crate::commands::vaults::RecoveryChangedEvent) {
+            guard(&self.recovery_changed).push(e.clone());
+        }
+        fn guac(&self, e: &crate::commands::guac::GuacEvent) {
+            guard(&self.guac).push(e.clone());
+        }
+    }
 
     /// Points where a test can force an interleaving.
     #[derive(Default)]
@@ -677,12 +723,6 @@ pub mod test_support {
                 ),
             >,
         >,
-    }
-
-    impl Emitter for Recorder {
-        fn prompt(&self, req: &PromptRequest) {
-            guard(&self.0).push(req.clone());
-        }
     }
 
     /// Test forms are built without a state; this fills in the vault a new item goes in.

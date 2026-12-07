@@ -558,17 +558,6 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
 
-    /// Records nearby events.
-    #[derive(Default)]
-    struct Rec(Mutex<Vec<NearbyEvent>>);
-
-    impl Emitter for Rec {
-        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
-        fn nearby(&self, e: &NearbyEvent) {
-            guard(&self.0).push(e.clone());
-        }
-    }
-
     fn pw() -> Password {
         let code = hopkeel_core::pairing::PairingCode::parse("K7F4QX").unwrap();
         Password::pairing(&code.key().unwrap()).unwrap()
@@ -590,7 +579,7 @@ mod tests {
             let _ = s.read_to_end(&mut got);
             got
         });
-        let rec = Arc::new(Rec::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let peers = vec![Peer::new("x".into(), addr)];
         let run = a
             .look_with(rec.clone(), 1, pw(), b"payload".to_vec(), move |_| {
@@ -598,7 +587,7 @@ mod tests {
             })
             .unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let before = guard(&rec.0).len();
+        let before = guard(&rec.nearby).len();
         let t = Instant::now();
         drop(run);
         // The connection is shut down at once: at most the SPAKE2 message ever crossed it.
@@ -614,7 +603,7 @@ mod tests {
             t.elapsed()
         );
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(guard(&rec.0).len(), before, "no event after the stop");
+        assert_eq!(guard(&rec.nearby).len(), before, "no event after the stop");
     }
 
     /// Join closes while its look is in progress, Pair this device opens: the closed one's end
@@ -622,7 +611,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn closed_screen_sends_no_stale_ended() {
         let (_d, a) = app().await;
-        let rec = Arc::new(Rec::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let join = a
             .look_with(rec.clone(), 1, pw(), vec![], |_| {
                 std::thread::sleep(Duration::from_millis(300));
@@ -637,11 +626,11 @@ mod tests {
             })
             .unwrap();
         std::thread::sleep(Duration::from_millis(600));
-        let ended = guard(&rec.0)
+        let ended = guard(&rec.nearby)
             .iter()
             .filter(|e| matches!(e.change, NearbyChange::Ended { .. }))
             .count();
-        assert_eq!(ended, 0, "{:?}", guard(&rec.0));
+        assert_eq!(ended, 0, "{:?}", guard(&rec.nearby));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -688,7 +677,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn events_carry_their_session() {
         let (_d, a) = app().await;
-        let rec = Arc::new(Rec::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let _run = a
             .look_with(rec.clone(), 7, pw(), vec![], |_| {
                 std::thread::sleep(Duration::from_millis(20));
@@ -696,7 +685,7 @@ mod tests {
             })
             .unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let got = guard(&rec.0).clone();
+        let got = guard(&rec.nearby).clone();
         assert!(
             matches!(
                 got.first(),
@@ -755,7 +744,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn unreadable_network_settings_end_failed_with_a_reason() {
         let (_d, a) = app().await;
-        let rec = Arc::new(Rec::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let _run = a
             .look_with(rec.clone(), 5, pw(), vec![], |_| {
                 Err(hopkeel_core::CoreError::Unavailable(
@@ -764,7 +753,7 @@ mod tests {
             })
             .unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let got = guard(&rec.0).clone();
+        let got = guard(&rec.nearby).clone();
         assert_eq!(got.len(), 1, "{got:?}");
         match &got[0].change {
             NearbyChange::Ended { why, reason } => {
@@ -782,7 +771,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn other_discovery_failures_end_failed_without_a_reason() {
         let (_d, a) = app().await;
-        let rec = Arc::new(Rec::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let _run = a
             .look_with(rec.clone(), 6, pw(), vec![], |_| {
                 Err(hopkeel_core::CoreError::Unavailable(
@@ -791,7 +780,7 @@ mod tests {
             })
             .unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let got = guard(&rec.0).clone();
+        let got = guard(&rec.nearby).clone();
         assert!(
             matches!(
                 got.as_slice(),

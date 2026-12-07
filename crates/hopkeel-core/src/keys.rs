@@ -327,25 +327,8 @@ mod tests {
         let iid = i.id;
         v.put_identity(i).unwrap();
         let h = crate::model::Host {
-            id: EntityId::new(),
-            slug: String::new(),
-            label: "web".into(),
-            hostname: "web".into(),
-            port: None,
-            username: None,
             identity: Some(iid),
-            no_identity: false,
-            jump: None,
-            env: Default::default(),
-            startup_snippet: None,
-            tags: vec![],
-            terminal: None,
-            totp: None,
-            detect_os: None,
-            agent_forward: None,
-            proxy: None,
-            no_proxy: false,
-            no_startup_snippet: false,
+            ..crate::model::Host::new("web", "web")
         };
         let hid = h.id;
         v.put_host(&crate::model::FolderPath::root(), h).unwrap();

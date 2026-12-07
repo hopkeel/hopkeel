@@ -255,6 +255,33 @@ fn settings_roles<'a>(
 }
 
 impl Host {
+    /// A host `label` at `hostname` with a new id and nothing else set: no slug (saving gives it
+    /// one), and every setting inherited from its folders. Set fields with struct update syntax.
+    #[must_use]
+    pub fn new(label: impl Into<String>, hostname: impl Into<String>) -> Self {
+        Self {
+            id: EntityId::new(),
+            slug: String::new(),
+            label: label.into(),
+            hostname: hostname.into(),
+            port: None,
+            username: None,
+            identity: None,
+            no_identity: false,
+            jump: None,
+            env: BTreeMap::new(),
+            startup_snippet: None,
+            no_startup_snippet: false,
+            tags: vec![],
+            terminal: None,
+            totp: None,
+            detect_os: None,
+            agent_forward: None,
+            proxy: None,
+            no_proxy: false,
+        }
+    }
+
     /// [`SecretRoles`] of [`Host::secret_ids`].
     #[must_use]
     pub fn secret_roles(&self) -> SecretRoles {

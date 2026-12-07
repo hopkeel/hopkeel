@@ -1588,15 +1588,6 @@ mod tests {
         assert_eq!(granted, want);
     }
 
-    #[derive(Default)]
-    struct Seen(Mutex<Vec<GuacEvent>>);
-    impl Emitter for Seen {
-        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
-        fn guac(&self, e: &GuacEvent) {
-            guard(&self.0).push(e.clone());
-        }
-    }
-
     #[test]
     fn cancel_ends_the_attempt_so_a_late_return_signs_nobody_in() {
         let app = tauri::test::mock_builder()
@@ -1605,7 +1596,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let st = AppState::new(d.path().join("data"));
         let id = EntityId::new();
-        let seen = Seen::default();
+        let seen = crate::state::test_support::RecordingEmitter::default();
         let a = st.guac.sessions.begin(id).unwrap();
         cancel_sign_in(app.handle(), &st, &seen, id);
         assert_eq!(st.guac.sessions.state(id), SignInState::SignedOut);
@@ -1616,7 +1607,7 @@ mod tests {
         st.guac.sessions.abandon(b);
         // The UI hears the state go back.
         assert_eq!(
-            guard(&seen.0)
+            guard(&seen.guac)
                 .iter()
                 .map(|e| e.state.clone())
                 .collect::<Vec<_>>(),
@@ -1624,7 +1615,7 @@ mod tests {
         );
         // Nothing under way: nothing to say.
         cancel_sign_in(app.handle(), &st, &seen, id);
-        assert_eq!(guard(&seen.0).len(), 1);
+        assert_eq!(guard(&seen.guac).len(), 1);
     }
 
     #[test]

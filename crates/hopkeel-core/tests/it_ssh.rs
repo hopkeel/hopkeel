@@ -1431,25 +1431,9 @@ fn build_hops_from_vault_inheritance() {
         v.put_identity(i.clone()).unwrap();
     }
     let host = |label: &str, port, identity: Option<&Identity>| Host {
-        detect_os: None,
-        agent_forward: None,
-        totp: None,
-        id: EntityId::new(),
-        slug: String::new(),
-        label: label.into(),
-        hostname: format!("{label}.internal"),
         port,
-        username: None,
         identity: identity.map(|i| i.id),
-        no_identity: false,
-        proxy: None,
-        no_proxy: false,
-        no_startup_snippet: false,
-        jump: None,
-        env: Default::default(),
-        startup_snippet: None,
-        tags: vec![],
-        terminal: None,
+        ..Host::new(label, format!("{label}.internal"))
     };
     let edge = host("edge", Some(2222), Some(&jumper));
     let mut inner = host("inner", None, Some(&agent));

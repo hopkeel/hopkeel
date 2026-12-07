@@ -2074,19 +2074,6 @@ mod tests {
             .stdout
     }
 
-    /// Records the nearby events (the Pairing ones).
-    #[derive(Default)]
-    struct Near(Mutex<Vec<PairingRequestDto>>);
-
-    impl Emitter for Near {
-        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
-        fn nearby(&self, e: &crate::commands::nearby::NearbyEvent) {
-            if let crate::commands::nearby::NearbyChange::Pairing { request } = &e.change {
-                guard(&self.0).push(request.clone());
-            }
-        }
-    }
-
     /// The new device sends nearby exactly what it pushed; the existing device's Add device
     /// listener holds it as `find_pairing` would (same words, digest), and the unchanged Approve,
     /// bound to that digest, pairs it. A payload the code doesn't check, or a changed digest, is
@@ -2105,7 +2092,7 @@ mod tests {
 
         let code = PairingCode::parse(&started.code).unwrap();
         let key = Arc::new(code.key().unwrap());
-        let rec = Arc::new(Near::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let mut listen =
             w.a.pairing_handler(rec.clone(), 1, code.clone(), key.clone());
         // Another code's key: not this pairing's request.
@@ -2121,7 +2108,13 @@ mod tests {
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
         // Sent again: delivered, nothing new to tell.
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
-        let got = guard(&rec.0).clone();
+        let got: Vec<PairingRequestDto> = guard(&rec.nearby)
+            .iter()
+            .filter_map(|e| match &e.change {
+                crate::commands::nearby::NearbyChange::Pairing { request } => Some(request.clone()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(got.len(), 1);
         let req = got[0].clone();
         assert_eq!(req.words, started.words);
@@ -3085,23 +3078,6 @@ mod tests {
         assert_eq!(pw.expose_secret(), "pw-1");
     }
 
-    /// Records the events a round sends.
-    #[derive(Default)]
-    struct Cap {
-        recovery: Mutex<Vec<super::super::vaults::RecoveryChangedEvent>>,
-        sync: Mutex<Vec<crate::sync_service::SyncEvent>>,
-    }
-
-    impl Emitter for Cap {
-        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
-        fn sync(&self, e: &crate::sync_service::SyncEvent) {
-            guard(&self.sync).push(e.clone());
-        }
-        fn recovery_changed(&self, e: &super::super::vaults::RecoveryChangedEvent) {
-            guard(&self.recovery).push(e.clone());
-        }
-    }
-
     /// A change to this person's recovery key made on another device is announced once, naming
     /// the device; one made here is not. Revoking the device that set the current key says so.
     #[tokio::test(flavor = "multi_thread")]
@@ -3111,9 +3087,9 @@ mod tests {
         let pid = personal_id(&w.a);
         w.b.regenerate_recovery(emitter(), false).await.unwrap();
         round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
-        let cap = Arc::new(Cap::default());
+        let cap = Arc::new(crate::state::test_support::RecordingEmitter::default());
         round(&w.a, cap.clone(), pid, Op::Background).await.unwrap();
-        let got = guard(&cap.recovery).clone();
+        let got = guard(&cap.recovery_changed).clone();
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].device_name, "b-laptop");
         assert_eq!(got[0].fingerprint, fp_of(&w.b));
@@ -3125,9 +3101,9 @@ mod tests {
             )
         );
         // Shown once: the next round applies nothing new.
-        let cap2 = Arc::new(Cap::default());
+        let cap2 = Arc::new(crate::state::test_support::RecordingEmitter::default());
         round(&w.a, cap2.clone(), pid, Op::SyncNow).await.unwrap();
-        assert!(guard(&cap2.recovery).is_empty());
+        assert!(guard(&cap2.recovery_changed).is_empty());
         // Revoking B: flagged where B set the current key (the personal vault; Platform isn't on
         // B's computer, so B never changed it there).
         let r =
@@ -3149,9 +3125,9 @@ mod tests {
         assert_eq!(pending[0].name, "Platform");
         // A key A sets itself: A's own round announces nothing.
         w.a.regenerate_recovery(emitter(), true).await.unwrap();
-        let cap3 = Arc::new(Cap::default());
+        let cap3 = Arc::new(crate::state::test_support::RecordingEmitter::default());
         round(&w.a, cap3.clone(), pid, Op::SyncNow).await.unwrap();
-        assert!(guard(&cap3.recovery).is_empty());
+        assert!(guard(&cap3.recovery_changed).is_empty());
     }
 
     /// After the recovered device replaced the remote, an old device can push the old history
@@ -3169,7 +3145,7 @@ mod tests {
         w.b.push_my_version(emitter(), &pid.to_string(), true)
             .await
             .unwrap();
-        let cap = Arc::new(Cap::default());
+        let cap = Arc::new(crate::state::test_support::RecordingEmitter::default());
         assert_eq!(
             round(&w.a, cap.clone(), pid, Op::Background).await.unwrap(),
             SyncStateDto::HistoryRewritten
@@ -3746,17 +3722,6 @@ mod tests {
         assert_eq!(e.kind, "NotFound");
     }
 
-    /// Records pairing events.
-    #[derive(Default)]
-    struct Rec(Mutex<Vec<PairingEvent>>);
-
-    impl Emitter for Rec {
-        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
-        fn pairing(&self, e: &PairingEvent) {
-            guard(&self.0).push(e.clone());
-        }
-    }
-
     /// Pushes `bytes` to ref `name` on the remote at `url` (what a git host can do).
     async fn push_raw(url: &str, store_dir: PathBuf, name: String, bytes: Vec<u8>) {
         let ctx = hopkeel_core::sync::transport::TransportCtx {
@@ -4045,7 +4010,7 @@ mod tests {
             pairing::EXPIRY_SECS + 1,
             std::sync::atomic::Ordering::SeqCst,
         );
-        let rec = Arc::new(Rec::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let e =
             w.a.approve_pairing(rec.clone(), req.request_id.clone(), req.digest, true)
                 .await
@@ -4054,7 +4019,7 @@ mod tests {
         assert!(e.message.contains("expired"), "{e:?}");
         assert_eq!(commits(&w.a.paths.vault), before);
         assert_eq!(
-            guard(&rec.0).clone(),
+            guard(&rec.pairing).clone(),
             vec![PairingEvent::Withdrawn {
                 request_id: req.request_id
             }]
@@ -4084,7 +4049,7 @@ mod tests {
         let (started, req) = found(&w).await;
         let name = format!("{}{}/request", pairing::PAIRING_PREFIX, req.request_id);
         git(std::path::Path::new(&w.purl), &["update-ref", "-d", &name]);
-        let rec = Arc::new(Rec::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         assert!(w
             .a
             .find_pairing(rec.clone(), started.code)
@@ -4092,7 +4057,7 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(
-            guard(&rec.0).clone(),
+            guard(&rec.pairing).clone(),
             vec![PairingEvent::Withdrawn {
                 request_id: req.request_id.clone()
             }]

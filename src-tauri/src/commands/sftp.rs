@@ -871,7 +871,7 @@ pub(crate) mod tests {
         );
         assert_eq!(s.sftp_close("nope").unwrap_err().kind, "InvalidInput");
         assert_eq!(
-            s.transfer_resume(Arc::new(Recorder(Default::default())), "nope")
+            s.transfer_resume(Arc::new(RecordingEmitter::default()), "nope")
                 .await
                 .unwrap_err()
                 .kind,

@@ -2496,7 +2496,7 @@ pub(crate) mod tests {
     async fn connect_and_sessions_validate_input() {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
-        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let nop: Sink<Vec<u8>> = Arc::new(|_| {});
         let nop_e: Sink<SessionEvent> = Arc::new(|_| {});
         let e = s
@@ -2553,7 +2553,7 @@ pub(crate) mod tests {
                 kept.push(c);
             }
         });
-        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let nop: Sink<Vec<u8>> = Arc::new(|_| {});
         let nop_e: Sink<SessionEvent> = Arc::new(|_| {});
         let dial = {
@@ -2612,7 +2612,7 @@ pub(crate) mod tests {
         let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = silent.local_addr().unwrap().port();
         s.cancel_connect("early-1").unwrap();
-        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let nop: Sink<Vec<u8>> = Arc::new(|_| {});
         let nop_e: Sink<SessionEvent> = Arc::new(|_| {});
         let quick = Some(format!("u@127.0.0.1:{port}"));
@@ -2677,7 +2677,7 @@ pub(crate) mod tests {
     /// tunnels, which outlive the attempt) asks without one.
     #[test]
     fn attempt_emitter_tags_its_prompts_and_its_untagged_emitter_does_not() {
-        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let e = AttemptEmitter {
             inner: rec.clone(),
             attempt: "a-1".into(),
@@ -2692,7 +2692,10 @@ pub(crate) mod tests {
         e.untagged()
             .expect("an attempt wraps an emitter")
             .prompt(&req);
-        let seen: Vec<_> = guard(&rec.0).iter().map(|r| r.attempt.clone()).collect();
+        let seen: Vec<_> = guard(&rec.prompts)
+            .iter()
+            .map(|r| r.attempt.clone())
+            .collect();
         assert_eq!(seen, vec![Some("a-1".to_string()), None]);
     }
 
@@ -2761,7 +2764,7 @@ pub(crate) mod tests {
         let s = Arc::new(s);
         let pool = guard(&s.pool).clone();
         let base = pool.live_count();
-        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let (_data, _events, on_data, on_event) = capture();
         let dial = {
             let (s, rec) = (s.clone(), rec.clone());
@@ -2780,8 +2783,8 @@ pub(crate) mod tests {
                 .await
             })
         };
-        until("host key prompt", || !guard(&rec.0).is_empty()).await;
-        let req = guard(&rec.0)[0].clone();
+        until("host key prompt", || !guard(&rec.prompts).is_empty()).await;
+        let req = guard(&rec.prompts)[0].clone();
         assert_eq!(req.attempt.as_deref(), Some("hk-1"));
         s.cancel_connect("hk-1").unwrap();
         assert_eq!(dial.await.unwrap().err().unwrap().kind, "Cancelled");
@@ -2793,7 +2796,7 @@ pub(crate) mod tests {
         );
         assert_eq!(late.unwrap_err().kind, "NotFound");
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        assert_eq!(guard(&rec.0).len(), 1, "no prompt after Cancel");
+        assert_eq!(guard(&rec.prompts).len(), 1, "no prompt after Cancel");
         assert!(guard(&s.prompts).waiting.is_empty());
         assert!(pool.take_new_host_keys().is_empty());
         assert_eq!(
@@ -2815,7 +2818,7 @@ pub(crate) mod tests {
         let s = Arc::new(s);
         let pool = guard(&s.pool).clone();
         let base = pool.live_count();
-        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         s.cancel_connect("pre-1").unwrap();
         let (_data, _events, on_data, on_event) = capture();
         let quick = Some("test@127.0.0.1:2201".to_string());
@@ -2833,7 +2836,10 @@ pub(crate) mod tests {
             )
             .await;
         assert_eq!(got.err().unwrap().kind, "Cancelled");
-        assert!(guard(&rec.0).is_empty(), "never dialled, so never asked");
+        assert!(
+            guard(&rec.prompts).is_empty(),
+            "never dialled, so never asked"
+        );
         assert_eq!(pool.live_count(), base);
         let auto = Arc::new(AutoAnswer {
             pending: s.prompts.clone(),
@@ -3144,7 +3150,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        let rec: Arc<dyn Emitter> = Arc::new(Recorder(Default::default()));
+        let rec: Arc<dyn Emitter> = Arc::new(RecordingEmitter::default());
         let e = s
             .route(rec.clone(), RouteTarget::Session(id.clone()))
             .await

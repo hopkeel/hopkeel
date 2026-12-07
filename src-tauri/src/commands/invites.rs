@@ -922,45 +922,42 @@ pub async fn join_vault(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::prompt::PromptRequest;
     use crate::commands::vaults::tests::{app, bare, emitter, form};
     use crate::commands::vaults::JoinStatus;
     use crate::sync_service::{round, Op};
     use hopkeel_core::change::Signer;
     use ssh_key::HashAlg;
 
-    #[derive(Default)]
-    /// Join events, and the request ids nearby said arrived (`NearbyChange::Request`).
-    struct Rec(Mutex<Vec<JoinEvent>>, Mutex<Vec<String>>);
+    type Rec = crate::state::test_support::RecordingEmitter;
 
-    impl Emitter for Rec {
-        fn prompt(&self, _: &PromptRequest) {}
-        fn join(&self, e: &JoinEvent) {
-            guard(&self.0).push(e.clone());
-        }
-        fn nearby(&self, e: &crate::commands::nearby::NearbyEvent) {
-            if let crate::commands::nearby::NearbyChange::Request { request_id } = &e.change {
-                guard(&self.1).push(request_id.clone());
-            }
-        }
+    /// The Request events: (invite id, request).
+    fn requests(rec: &Rec) -> Vec<(String, JoinRequestDto)> {
+        guard(&rec.join)
+            .iter()
+            .filter_map(|e| match e {
+                JoinEvent::Request {
+                    invite_id, request, ..
+                } => Some((invite_id.clone(), request.clone())),
+                _ => None,
+            })
+            .collect()
     }
 
-    impl Rec {
-        /// The Request events: (invite id, request).
-        fn requests(&self) -> Vec<(String, JoinRequestDto)> {
-            guard(&self.0)
-                .iter()
-                .filter_map(|e| match e {
-                    JoinEvent::Request {
-                        invite_id, request, ..
-                    } => Some((invite_id.clone(), request.clone())),
-                    _ => None,
-                })
-                .collect()
-        }
-        fn count(&self, f: impl Fn(&JoinEvent) -> bool) -> usize {
-            guard(&self.0).iter().filter(|e| f(e)).count()
-        }
+    fn joins(rec: &Rec, f: impl Fn(&JoinEvent) -> bool) -> usize {
+        guard(&rec.join).iter().filter(|e| f(e)).count()
+    }
+
+    /// The request ids nearby said arrived (`NearbyChange::Request`).
+    fn nearby_requests(rec: &Rec) -> Vec<String> {
+        guard(&rec.nearby)
+            .iter()
+            .filter_map(|e| match &e.change {
+                crate::commands::nearby::NearbyChange::Request { request_id } => {
+                    Some(request_id.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn git(dir: &str, args: &[&str]) -> String {
@@ -1045,7 +1042,7 @@ mod tests {
         }
         let rec = Arc::new(Rec::default());
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
-        let reqs: Vec<_> = rec.requests().into_iter().map(|(_, r)| r).collect();
+        let reqs: Vec<_> = requests(&rec).into_iter().map(|(_, r)| r).collect();
         assert_eq!(reqs.len(), n);
         World {
             _r: r,
@@ -1113,16 +1110,16 @@ mod tests {
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
         // Sent again (a retry after a lost answer): delivered, no second card.
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
-        assert_eq!(rec.requests().len(), 1);
-        let reqs = rec.requests();
+        assert_eq!(requests(&rec).len(), 1);
+        let reqs = requests(&rec);
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].0, made.id);
         let r = reqs[0].1.clone();
         // The card's request is marked as received nearby, once.
-        assert_eq!(*guard(&rec.1), vec![r.request_id.clone()]);
+        assert_eq!(nearby_requests(&rec), vec![r.request_id.clone()]);
         // Ana's round finds the same ref on the remote: held already, no second card.
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
-        assert_eq!(rec.requests().len(), 1);
+        assert_eq!(requests(&rec).len(), 1);
         assert_eq!(a.list_invites(&v.id).unwrap()[0].requests, vec![r.clone()]);
         let bad = a
             .approve_join(emitter(), &v.id, &made.id, &r.request_id, "00", true)
@@ -1145,8 +1142,8 @@ mod tests {
             w.a.join_handler(rec.clone(), 1, w.id, parse_id(&w.inv).unwrap());
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
-        assert!(rec.requests().is_empty(), "held by the round: no new card");
-        assert!(guard(&rec.1).is_empty(), "nor a nearby mark");
+        assert!(requests(&rec).is_empty(), "held by the round: no new card");
+        assert!(nearby_requests(&rec).is_empty(), "nor a nearby mark");
         // A valid request for the same invite, under the held request's name.
         let bundle = j.with(|u| crate::commands::members::my_bundle(u)).unwrap();
         let code = InviteCode::parse(&w.code).unwrap();
@@ -1154,7 +1151,7 @@ mod tests {
         assert_ne!(other, bytes);
         let clash = hopkeel_core::nearby::request_payload(&name, &other);
         assert_eq!(listen(&clash), None);
-        assert!(rec.requests().is_empty());
+        assert!(requests(&rec).is_empty());
         assert_eq!(w.a.list_invites(&w.vid).unwrap()[0].requests, w.reqs);
     }
 
@@ -1242,7 +1239,7 @@ mod tests {
         // Ana's round: the action item, with what she confirms.
         let rec = Arc::new(Rec::default());
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
-        let ev = rec.requests();
+        let ev = requests(&rec);
         assert_eq!(ev.len(), 1, "{ev:?}");
         let ben_device = b.with(|u| Ok(u.keys.device_name().to_owned())).unwrap();
         let (inv, req) = &ev[0];
@@ -1262,7 +1259,7 @@ mod tests {
         );
         // Raised once, not every round.
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
-        assert_eq!(rec.requests().len(), 1);
+        assert_eq!(requests(&rec).len(), 1);
         assert_eq!(a.list_invites(&v.id).unwrap()[0].requests.len(), 1);
 
         let e = a
@@ -1296,7 +1293,7 @@ mod tests {
         let mine = summary_of(&b, &v.id);
         assert!(!mine.read_only);
         assert_eq!(mine.joining, None);
-        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Approved { .. })), 1);
+        assert_eq!(joins(&brec, |e| matches!(e, JoinEvent::Approved { .. })), 1);
         // Revoke removes an invite; a member can't make one.
         let other = a.create_invite(&v.id).unwrap();
         a.revoke_invite(&other.id).unwrap();
@@ -1319,7 +1316,7 @@ mod tests {
         let (b, c) = (&w.joiners[0].1, &w.joiners[1].1);
         let rec = Arc::new(Rec::default());
         round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
-        assert!(rec.requests().is_empty(), "already raised");
+        assert!(requests(&rec).is_empty(), "already raised");
         assert_eq!(w.a.list_invites(&w.vid).unwrap()[0].requests.len(), 2);
         let by = |s: &Arc<AppState>| {
             w.reqs
@@ -1344,11 +1341,11 @@ mod tests {
         assert_eq!(git(&w.url, &["for-each-ref", "refs/hopkeel/join/"]), "");
         let brec = Arc::new(Rec::default());
         round(b, brec.clone(), w.id, Op::SyncNow).await.unwrap();
-        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Declined { .. })), 1);
+        assert_eq!(joins(&brec, |e| matches!(e, JoinEvent::Declined { .. })), 1);
         assert_eq!(summary_of(b, &w.vid).joining, Some(JoinStatus::Declined));
         round(b, brec.clone(), w.id, Op::SyncNow).await.unwrap();
         assert_eq!(
-            brec.count(|e| matches!(e, JoinEvent::Declined { .. })),
+            joins(&brec, |e| matches!(e, JoinEvent::Declined { .. })),
             1,
             "once"
         );
@@ -1407,7 +1404,10 @@ mod tests {
         let rec = Arc::new(Rec::default());
         round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
         assert_eq!(
-            rec.count(|e| matches!(e, JoinEvent::Withdrawn { request_id, .. } if *request_id == seen.request_id)),
+            joins(
+                &rec,
+                |e| matches!(e, JoinEvent::Withdrawn { request_id, .. } if *request_id == seen.request_id)
+            ),
             1
         );
         assert!(w.a.list_invites(&w.vid).unwrap()[0].requests.is_empty());
@@ -1434,7 +1434,7 @@ mod tests {
         .await
         .unwrap();
         round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
-        let fresh = rec.requests();
+        let fresh = requests(&rec);
         let (_, now_shown) = fresh.last().unwrap();
         assert_eq!(now_shown.request_id, seen.request_id, "same ref");
         assert_ne!(now_shown.digest, seen.digest);
@@ -1555,7 +1555,7 @@ mod tests {
         }
         round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
         round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
-        assert_eq!(rec.count(|e| matches!(e, JoinEvent::Failed { .. })), 1);
+        assert_eq!(joins(&rec, |e| matches!(e, JoinEvent::Failed { .. })), 1);
     }
 
     /// The reserve passes but the commit fails (Ben was added outside the invite flow): the
@@ -1602,7 +1602,10 @@ mod tests {
             "Ben (outside the flow) and exactly one by the invite"
         );
         assert_eq!(
-            rec.count(|e| matches!(e, JoinEvent::Withdrawn { request_id, .. } if *request_id == rb.request_id)),
+            joins(
+                &rec,
+                |e| matches!(e, JoinEvent::Withdrawn { request_id, .. } if *request_id == rb.request_id)
+            ),
             1
         );
         assert!(approve(&w.a, &w.vid, &w.inv, &rb).is_err());
@@ -1674,7 +1677,7 @@ mod tests {
         assert_eq!(git(&w.url, &["for-each-ref", &name]), "", "deleted");
         let brec = Arc::new(Rec::default());
         round(b, brec.clone(), w.id, Op::SyncNow).await.unwrap();
-        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Declined { .. })), 1);
+        assert_eq!(joins(&brec, |e| matches!(e, JoinEvent::Declined { .. })), 1);
         assert_eq!(summary_of(b, &w.vid).joining, Some(JoinStatus::Declined));
     }
 
@@ -1692,8 +1695,8 @@ mod tests {
         assert_eq!(git(&w.url, &["for-each-ref", "refs/hopkeel/join/"]), "");
         let brec = Arc::new(Rec::default());
         round(b, brec.clone(), w.id, Op::SyncNow).await.unwrap();
-        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Approved { .. })), 1);
-        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Declined { .. })), 0);
+        assert_eq!(joins(&brec, |e| matches!(e, JoinEvent::Approved { .. })), 1);
+        assert_eq!(joins(&brec, |e| matches!(e, JoinEvent::Declined { .. })), 0);
         assert_eq!(members(&w), 2);
     }
 }

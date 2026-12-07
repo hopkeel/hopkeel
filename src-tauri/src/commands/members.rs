@@ -1116,20 +1116,12 @@ mod tests {
 
     #[test]
     fn progress_sends_running_steps_with_labels_only() {
-        #[derive(Default)]
-        struct Rec(Mutex<Vec<ReencryptEvent>>);
-        impl Emitter for Rec {
-            fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
-            fn reencrypt(&self, e: &ReencryptEvent) {
-                guard(&self.0).push(e.clone());
-            }
-        }
-        let rec = Arc::new(Rec::default());
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let v = EntityId::new();
         let p = progress(rec.clone(), removal(v));
         p(1, 2);
         p(2, 2);
-        let got = guard(&rec.0).clone();
+        let got = guard(&rec.reencrypt).clone();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].phase, ReencryptPhase::Running { done: 1, total: 2 });
         assert_eq!(got[1].secrets, 2);

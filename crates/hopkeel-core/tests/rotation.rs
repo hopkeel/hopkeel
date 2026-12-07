@@ -10,12 +10,13 @@ use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::keys;
 use hopkeel_core::model::*;
 use hopkeel_core::policy::{
-    may_write, rotation_list_path, rotation_mark_path, CredKind, Device, Member, Policy, Role, Tree,
+    may_write, rotation_list_path, rotation_mark_path, CredKind, Device, Policy, Role, Tree,
 };
 use hopkeel_core::store::{ChangeId, VaultStore};
-use hopkeel_core::sync::creator_trust;
+use hopkeel_core::testing::{
+    assert_verifies, files_of, folder, head, member_of, password_identity,
+};
 use hopkeel_core::vault::Vault;
-use hopkeel_core::verify::advance;
 use hopkeel_core::CoreError;
 use secrecy::SecretString;
 use tempfile::TempDir;
@@ -35,79 +36,11 @@ fn dev(name: &str) -> Dev {
     }
 }
 
-fn member_of(ks: &KeyStore, role: Role) -> Member {
-    Member {
-        id: ks.person(),
-        slug: ks.device_name().to_owned(),
-        name: ks.device_name().to_owned(),
-        role,
-        recovery: ks.recovery_recipient().to_string(),
-        devices: vec![Device {
-            id: ks.device(),
-            name: ks.device_name().to_owned(),
-            age: ks.age_recipient().to_string(),
-            ssh: ks.public_key().to_openssh().unwrap(),
-            added: 1,
-            added_by: None,
-        }],
-    }
-}
-
-fn folder(segs: &[&str]) -> FolderPath {
-    FolderPath::new(segs.iter().map(|s| s.to_string()).collect()).unwrap()
-}
-
 fn host(label: &str, identity: Option<EntityId>) -> Host {
     Host {
-        detect_os: None,
-        agent_forward: None,
-        totp: None,
-        id: EntityId::new(),
-        slug: String::new(),
-        label: label.into(),
-        hostname: format!("{}.example.com", label.to_lowercase()),
-        port: None,
-        username: None,
         identity,
-        no_identity: false,
-        proxy: None,
-        no_proxy: false,
-        no_startup_snippet: false,
-        jump: None,
-        env: BTreeMap::new(),
-        startup_snippet: None,
-        tags: vec![],
-        terminal: None,
+        ..Host::new(label, format!("{}.example.com", label.to_lowercase()))
     }
-}
-
-fn password_identity(label: &str, secret: EntityId) -> Identity {
-    Identity {
-        totp: None,
-        id: EntityId::new(),
-        slug: String::new(),
-        label: label.into(),
-        username: "root".into(),
-        auth: AuthMethod::Password { secret },
-    }
-}
-
-fn head(v: &Vault) -> ChangeId {
-    v.store().unwrap().head().unwrap().unwrap()
-}
-
-fn files_of(v: &Vault, c: &ChangeId) -> Vec<String> {
-    let msg = v.store().unwrap().message(c).unwrap();
-    let s = hopkeel_core::change::extract(&msg).unwrap().unwrap();
-    s.manifest.files.iter().map(|f| f.path.clone()).collect()
-}
-
-fn assert_verifies(v: &Vault, admin: &KeyStore) {
-    let mut t = creator_trust(v.id(), admin);
-    let h = head(v);
-    let a = advance(v.store().unwrap(), &mut t, &h).unwrap();
-    assert!(a.unverified.is_empty(), "{:?}", a.unverified);
-    assert_eq!(a.new_head, Some(h));
 }
 
 /// Priya (admin), Marco and Ana (members). Prod hosts: Web (identity db-admin, password

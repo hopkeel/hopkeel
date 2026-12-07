@@ -415,7 +415,7 @@ pub(crate) mod tests {
     async fn arguments_are_checked() {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
-        let rec: Arc<dyn Emitter> = Arc::new(Recorder(Default::default()));
+        let rec: Arc<dyn Emitter> = Arc::new(RecordingEmitter::default());
         let bad = |h: Vec<String>, c: &str| {
             let (_, sink) = recorder();
             s.run_on_hosts(rec.clone(), h, c.into(), sink)

@@ -106,27 +106,7 @@ mod tests {
     use crate::model::{AuthMethod, FolderSettings, Host, Identity, Snippet};
 
     fn host(label: &str) -> Host {
-        Host {
-            detect_os: None,
-            agent_forward: None,
-            totp: None,
-            id: EntityId::new(),
-            slug: String::new(),
-            label: label.into(),
-            hostname: "h.example.com".into(),
-            port: None,
-            username: None,
-            identity: None,
-            no_identity: false,
-            proxy: None,
-            no_proxy: false,
-            no_startup_snippet: false,
-            jump: None,
-            env: Default::default(),
-            startup_snippet: None,
-            tags: vec![],
-            terminal: None,
-        }
+        Host::new(label, "h.example.com")
     }
 
     fn path(p: Vec<PathBuf>) -> String {

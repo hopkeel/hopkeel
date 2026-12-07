@@ -324,19 +324,18 @@ pub async fn respond_prompt(
 mod tests {
     use super::*;
     use crate::state::test_support::*;
-    use std::sync::Mutex;
 
     #[tokio::test]
     async fn prompt_times_out_to_reject() {
         let (_d, mut s) = unlocked().await;
         s.prompt_timeout = Duration::from_millis(50);
-        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let p = s.prompter(rec.clone());
         let d = p
             .host_key("web", "web.example.com", 22, "SHA256:x", "art")
             .await;
         assert_eq!(d, HostKeyDecision::Reject);
-        let id = guard(&rec.0)[0].prompt_id.clone();
+        let id = guard(&rec.prompts)[0].prompt_id.clone();
         assert!(
             guard(&s.prompts).waiting.is_empty(),
             "pending entry removed"
@@ -352,14 +351,14 @@ mod tests {
     #[tokio::test]
     async fn dropped_ask_forgets_its_prompt() {
         let (_d, s) = unlocked().await;
-        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let p = Arc::new(s.prompter(rec.clone()));
         let ask = {
             let p = p.clone();
             tokio::spawn(async move { p.host_key("web", "h", 22, "SHA256:x", "art").await })
         };
         let id = loop {
-            if let Some(r) = guard(&rec.0).first() {
+            if let Some(r) = guard(&rec.prompts).first() {
                 break r.prompt_id.clone();
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -376,14 +375,14 @@ mod tests {
     #[tokio::test]
     async fn prompt_after_lock_rejects_without_emitting() {
         let (_d, s) = unlocked().await;
-        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let p = s.prompter(rec.clone());
         s.lock().await.unwrap();
         let t = std::time::Instant::now();
         let d = p.host_key("web", "h", 22, "SHA256:x", "art").await;
         assert_eq!(d, HostKeyDecision::Reject);
         assert!(t.elapsed() < Duration::from_secs(1), "answered at once");
-        assert!(guard(&rec.0).is_empty(), "nothing shown after lock");
+        assert!(guard(&rec.prompts).is_empty(), "nothing shown after lock");
         assert!(guard(&s.prompts).waiting.is_empty());
     }
 
@@ -391,7 +390,7 @@ mod tests {
     async fn prompt_answered_by_respond() {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
-        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let p = s.prompter(rec.clone());
         let source = Arc::new(hopkeel_core::ssh::TotpFill {
             secret: hopkeel_core::totp::TotpSecret::new(zeroize::Zeroizing::new(
@@ -404,7 +403,7 @@ mod tests {
             let (s, rec, source) = (s.clone(), rec.clone(), source.clone());
             tokio::spawn(async move {
                 loop {
-                    let id = guard(&rec.0).first().map(|r| r.prompt_id.clone());
+                    let id = guard(&rec.prompts).first().map(|r| r.prompt_id.clone());
                     if let Some(id) = id {
                         // M1: a waiting dialog can ask for the current code; the key stays here.
                         let now = crate::commands::totp::unix_now();
@@ -442,17 +441,17 @@ mod tests {
         );
         assert!(guard(&s.prompts).codes.is_empty());
         assert_eq!(got[0].expose_secret(), "123456");
-        let json = serde_json::to_string(&guard(&rec.0)[0]).unwrap();
+        let json = serde_json::to_string(&guard(&rec.prompts)[0]).unwrap();
         assert!(json.contains("\"type\":\"KeyboardInteractive\""), "{json}");
         assert!(json.contains("\"vault_code\":\"482913\""), "{json}");
-        assert!(!format!("{:?}", guard(&rec.0)[0]).contains("482913"));
+        assert!(!format!("{:?}", guard(&rec.prompts)[0]).contains("482913"));
     }
 
     #[tokio::test]
     async fn server_prompt_text_is_sanitised_and_rejections_worded() {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
-        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let p = s.prompter(rec.clone());
         let ask = {
             let p = Arc::new(p);
@@ -478,7 +477,7 @@ mod tests {
             })
         };
         let req = loop {
-            if let Some(r) = guard(&rec.0).first().cloned() {
+            if let Some(r) = guard(&rec.prompts).first().cloned() {
                 break r;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;

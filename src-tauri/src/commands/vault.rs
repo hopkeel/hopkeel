@@ -1177,7 +1177,7 @@ mod tests {
             .unwrap();
         s.lock().await.unwrap();
         s.unlock("correct horse battery".into()).unwrap();
-        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let rec = Arc::new(RecordingEmitter::default());
         let e = s
             .connect(
                 rec,
