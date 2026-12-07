@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { commands, type DeviceDto, type DeviceVaultDto, type RevokedDto } from "../../bindings";
-import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
 import { Modal, TypedField, useTyped } from "../hosts/common";
 import { VaultRows } from "./VaultRows";
+import { Callout } from "../../app/Callout";
 
 /** Rotation rows shown before "and N more." (as Remove from vault…). */
 const SHOWN = 4;
@@ -127,8 +127,7 @@ export function RevokeDevice({
       <Modal title={`${who} revoked`} onClose={setBy.length ? onRegenerate : onClose}>
         <VaultRows rows={done.vaults} />
         {done.rotate.length > 0 && (
-          <div className="v-note warn m-note m-rot">
-            <Icon name="alert" />
+          <Callout as="div" tone="warn" icon="alert" className="m-rot">
             <div>
               It still has every secret it could read until now: git history keeps the old versions. Rotate these{" "}
               {done.rotate.length} {done.rotate.length === 1 ? "credential" : "credentials"}:
@@ -140,16 +139,13 @@ export function RevokeDevice({
                 ))}
               </ul>
             </div>
-          </div>
+          </Callout>
         )}
         {setBy.length > 0 && (
-          <p role="alert" className="v-note warn m-note">
-            <Icon name="alert" />
-            <span>
-              {who} set your recovery key in {andList(setBy.map((v) => v.name))}, so it may know it. Make a new recovery
-              key now.
-            </span>
-          </p>
+          <Callout tone="warn" icon="alert" role="alert">
+            {who} set your recovery key in {andList(setBy.map((v) => v.name))}, so it may know it. Make a new recovery
+            key now.
+          </Callout>
         )}
         <div className="dlg-actions">
           {setBy.length > 0 ? (
@@ -189,8 +185,7 @@ export function RevokeDevice({
       )}
       {failed.length > 0 && <VaultRows rows={failed} />}
       {(plan || err) && (
-        <div className="v-note warn m-note m-rot">
-          <Icon name="alert" />
+        <Callout as="div" tone="warn" icon="alert" className="m-rot">
           <div>
             It still has every secret it could read until now: git history keeps the old versions.
             {rot.length > 0 && (
@@ -208,7 +203,7 @@ export function RevokeDevice({
               </>
             )}
           </div>
-        </div>
+        </Callout>
       )}
       <TypedField name={who} value={typed.value} onChange={typed.setValue} disabled={busy} />
       {err && (

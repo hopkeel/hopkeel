@@ -119,25 +119,6 @@
   margin: 0;
   padding: 8px 14px 12px;
 }
-.m-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  font-size: 12px;
-  line-height: 17px;
-}
-.m-note .icon {
-  flex-shrink: 0;
-  margin-top: 1px;
-}
-.v-note.warn {
-  border-color: var(--warning-line);
-  background: var(--notice-bg);
-}
-.v-note.warn .icon {
-  color: var(--warning);
-}
 .m-raw {
   align-self: flex-start;
   margin-top: 12px;
@@ -209,7 +190,7 @@
   padding-left: 18px;
   line-height: 20px;
 }
-.flyover .m-note,
+.flyover .callout,
 .flyover .m-raw {
   margin-top: 10px;
 }

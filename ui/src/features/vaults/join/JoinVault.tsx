@@ -11,6 +11,7 @@ import { SignIn, effectiveChoice, signInGap, toAuth, type SignInValue } from "..
 import { openVault } from "../store";
 import "../members/members.css";
 import "./join.css";
+import { Callout } from "../../../app/Callout";
 
 /** Invite text a link handed over, for the next Join flyover. Module memory only (never a store or storage): the
  * flyover reads it once on mount and it is cleared then. It carries the invite code. */
@@ -133,10 +134,10 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
       }
     >
       {err && (
-        <p role="alert" className="banner v-fail">
+        <Callout tone="warn" className="v-fail" role="alert">
           <b>Couldn't join: {err}.</b> Check your sign-in and that the admin gave you access on the sync server, then
           try again. Nothing was saved.
-        </p>
+        </Callout>
       )}
       <p className="dim">Paste the invite you were sent, or open its link.</p>
       <label className="j-field">
@@ -179,13 +180,10 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
           <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
         </SecCard>
       )}
-      <p className="v-note m-note">
-        <Icon name="info" />
-        <span>
-          An admin approves you before you can read anything. Hopkeel tells you if the vault's admin key doesn't match
-          this invite.
-        </span>
-      </p>
+      <Callout icon="info">
+        An admin approves you before you can read anything. Hopkeel tells you if the vault's admin key doesn't match
+        this invite.
+      </Callout>
     </Flyover>
   );
 }
@@ -203,14 +201,11 @@ function Stopped({ stop, onClose }: Readonly<{ stop: Stop; onClose: () => void }
         </button>
       }
     >
-      <div role="alert" className="v-note warn m-note j-stop">
-        <Icon name="alert" />
-        <span>
-          <b>Stopped</b>
-          <br />
-          The vault's admin key doesn't match your invite. Don't continue: ask the admin who sent it.
-        </span>
-      </div>
+      <Callout as="div" tone="warn" icon="alert" className="j-stop" role="alert">
+        <b>Stopped</b>
+        <br />
+        The vault's admin key doesn't match your invite. Don't continue: ask the admin who sent it.
+      </Callout>
       <section className="sec-card" aria-labelledby="join-key">
         <div className="sec-head">
           <h3 id="join-key">Admin key</h3>
@@ -274,18 +269,15 @@ function Joining({ vaultId, onClose }: Readonly<{ vaultId: string; onClose: () =
       <JoinSteps status={status} me={me} />
       <NearbyNotice n={nearby} side="look" />
       <NearbySection n={nearby} copy={NEARBY} side="look" />
-      <p className="v-note m-note" role="status">
-        <Icon name={status === "declined" ? "alert" : "info"} />
-        <span>
-          {status === "waiting"
-            ? `Nothing is readable yet. ${name} shows in Hosts once an admin approves.`
-            : status === "declined"
-              ? `Your request to join ${name} was declined, or its invite was revoked or ran out. Ask the admin for a new invite.`
-              : status === "in"
-                ? `You're a member of ${name}. Its hosts are in Hosts.`
-                : "This vault is no longer on this computer."}
-        </span>
-      </p>
+      <Callout icon={status === "declined" ? "alert" : "info"} role="status">
+        {status === "waiting"
+          ? `Nothing is readable yet. ${name} shows in Hosts once an admin approves.`
+          : status === "declined"
+            ? `Your request to join ${name} was declined, or its invite was revoked or ran out. Ask the admin for a new invite.`
+            : status === "in"
+              ? `You're a member of ${name}. Its hosts are in Hosts.`
+              : "This vault is no longer on this computer."}
+      </Callout>
     </Flyover>
   );
 }

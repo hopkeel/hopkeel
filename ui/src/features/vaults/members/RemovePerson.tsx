@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { commands, type MemberRowDto, type RemovedDto, type VaultSummaryDto } from "../../../bindings";
-import { Icon } from "../../../app/icons";
 import { errText } from "../../../state/hosts";
 import { Confirm } from "../../hosts/common";
+import { Callout } from "../../../app/Callout";
 
 /** How many rotation rows show before "and N more." (as the re-encryption card). */
 const SHOWN = 3;
@@ -53,8 +53,7 @@ export function RemovePerson({
             </p>
           )}
           {plan && (
-            <div className="v-note warn m-note m-rot">
-              <Icon name="alert" />
+            <Callout as="div" tone="warn" icon="alert" className="m-rot">
               <div>
                 {who} keeps every secret they could read until now: git history has the old versions. Removing them
                 doesn't take that back.
@@ -74,7 +73,7 @@ export function RemovePerson({
                   </>
                 )}
               </div>
-            </div>
+            </Callout>
           )}
         </>
       }

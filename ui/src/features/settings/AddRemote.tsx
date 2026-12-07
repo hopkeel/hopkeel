@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { commands } from "../../bindings";
 import { isAppError } from "../../app/guards";
-import { Icon } from "../../app/icons";
 import { errText, useHosts } from "../../state/hosts";
 import { BlockedHint, Flyover } from "../hosts/common";
 import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue } from "../vaults/SignIn";
 import "../vaults/vaults.css";
+import { Callout } from "../../app/Callout";
 
 /** Refusals whose backend text says it all (no URL advice). */
 const OWN_TEXT = new Set(["NeedsReEnrolment", "NeedsReview", "Offline", "RemoteAhead", "PushFailed"]);
@@ -111,7 +111,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
         }}
       >
         {fail && (
-          <div role="alert" className="banner v-fail">
+          <Callout as="div" tone="warn" className="v-fail" role="alert">
             {fail.kind === "NotEmpty" ? (
               <span>
                 <b>Couldn't add the remote: that address isn't empty.</b> Use an empty one for your personal vault.
@@ -126,7 +126,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
                 and write access, then try again.
               </span>
             )}
-          </div>
+          </Callout>
         )}
         <p>
           Send your personal vault to a private address on your sync server so your other devices can sync it. Only your
@@ -158,13 +158,10 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
             This device signs every change from now on.
           </p>
         </Card>
-        <div className="v-note v-note-i">
-          <Icon name="lock" />
-          <span>
-            Host names, addresses and folders are stored as plain text so changes can be reviewed; secrets are
-            encrypted. Keep the address private.
-          </span>
-        </div>
+        <Callout as="div" icon="lock">
+          Host names, addresses and folders are stored as plain text so changes can be reviewed; secrets are encrypted.
+          Keep the address private.
+        </Callout>
         {busy && (
           <p role="status" className="dim small">
             Sending your vault…

@@ -2,7 +2,6 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { PAIRING_EVENT, commands, type DeviceVaultDto, type PairingRequestDto } from "../../bindings";
 import { isAppError } from "../../app/guards";
-import { Icon } from "../../app/icons";
 import { errText, useHosts } from "../../state/hosts";
 import { Flyover } from "../hosts/common";
 import { NearbyNotice, NearbySection, ReceivedChip, type NearbyCopy } from "../nearby/NearbySection";
@@ -11,6 +10,7 @@ import { andList } from "./DeviceDialogs";
 import { VaultRows } from "./VaultRows";
 import "../vaults/members/members.css";
 import "./devices.css";
+import { Callout } from "../../app/Callout";
 
 const COPY: NearbyCopy = {
   looking: "Looking on this network…",
@@ -129,13 +129,12 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
       {step.s === "done" ? (
         <Added d={step.d} />
       ) : step.s === "expired" ? (
-        <div className="v-note warn m-note" role="alert">
-          <Icon name="alert" />
+        <Callout as="div" tone="warn" icon="alert" role="alert">
           <span className="dv-stack">
             <b>Code {code.trim().toUpperCase()} expired</b>
             <span>Ask for a new code on {step.name} and enter it again.</span>
           </span>
-        </div>
+        </Callout>
       ) : (
         <>
           <p className="dim">
@@ -181,10 +180,7 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
             <>
               <NearbySection n={nearby} copy={COPY} side="listen" />
               {nearby.view.s === "looking" && (
-                <p className="v-note v-note-i m-note">
-                  <Icon name="info" />
-                  <span>If nothing is found, the request still arrives through your sync server.</span>
-                </p>
+                <Callout icon="info">If nothing is found, the request still arrives through your sync server.</Callout>
               )}
             </>
           )}
@@ -222,13 +218,10 @@ function Found({
           )}
         </div>
       </section>
-      <p className="v-note v-note-i m-note">
-        <Icon name="info" />
-        <span>
-          Approving adds {req.name} to {andList(vaults) || "your vaults"}, one signed change each, and re-encrypts your
-          secrets to it.
-        </span>
-      </p>
+      <Callout icon="info">
+        Approving adds {req.name} to {andList(vaults) || "your vaults"}, one signed change each, and re-encrypts your
+        secrets to it.
+      </Callout>
       {err && (
         <p role="alert" className="err">
           {err}
@@ -254,12 +247,9 @@ function Added({ d }: Readonly<{ d: Done }>) {
   };
   return (
     <>
-      <div className="v-note v-note-i m-note" role="status">
-        <Icon name="check" />
-        <span>
-          <b>{d.name} added.</b> Sent to {ok} {ok === 1 ? "vault" : "vaults"}. It shows in your device list.
-        </span>
-      </div>
+      <Callout as="div" icon="check" role="status">
+        <b>{d.name} added.</b> Sent to {ok} {ok === 1 ? "vault" : "vaults"}. It shows in your device list.
+      </Callout>
       <VaultRows rows={rows} retry={{ label: (r) => `Add ${d.name} to ${r.name}`, run: retry }} />
     </>
   );

@@ -7,6 +7,7 @@ import { useOsDrop } from "../../files/useOsDrop";
 import { BlockedHint, Flyover, pickFile } from "../../hosts/common";
 import { bumpMembers } from "./Members";
 import "./members.css";
+import { Callout } from "../../../app/Callout";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const SHOWN = 3;
@@ -94,12 +95,9 @@ export function ReplaceDevices({
         {file && <span className="mono small dim">{baseName(file.path)} · loaded</span>}
       </div>
       {again && (
-        <p role="alert" className="v-note warn m-note">
-          <Icon name="alert" />
-          <span>
-            The vault changed since you looked. This is the new preview: compare it again, then press Replace.
-          </span>
-        </p>
+        <Callout tone="warn" icon="alert" role="alert">
+          The vault changed since you looked. This is the new preview: compare it again, then press Replace.
+        </Callout>
       )}
       {err && (
         <p role="alert" className="err">
@@ -151,20 +149,13 @@ export function ReplaceDevices({
             </section>
           )}
           {p.recovery_changed && (
-            <p className="v-note v-note-i m-note">
-              <Icon name="info" />
-              <span>
-                The file names a new recovery key: <span className="mono">{p.recovery}</span>
-              </span>
-            </p>
+            <Callout icon="info">
+              The file names a new recovery key: <span className="mono">{p.recovery}</span>
+            </Callout>
           )}
-          <p className="v-note v-note-i m-note">
-            <Icon name="info" />
-            <span>Compare these fingerprints with {name} before you save.</span>
-          </p>
+          <Callout icon="info">Compare these fingerprints with {name} before you save.</Callout>
           {p.rotate.length > 0 && (
-            <div className="v-note warn m-note m-rot">
-              <Icon name="alert" />
+            <Callout as="div" tone="warn" icon="alert" className="m-rot">
               <div>
                 The removed devices keep what they could read until now. Rotate these {p.rotate.length}{" "}
                 {p.rotate.length === 1 ? "credential" : "credentials"}:
@@ -177,7 +168,7 @@ export function ReplaceDevices({
                 </ul>
                 {p.rotate.length > SHOWN && <span>and {p.rotate.length - SHOWN} more.</span>}
               </div>
-            </div>
+            </Callout>
           )}
         </>
       )}

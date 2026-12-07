@@ -1,11 +1,12 @@
 import { useHosts } from "../../state/hosts";
+import { Callout } from "../../app/Callout";
 
 /** Files in the vault that could not be read; the rest of the vault still works. */
 export function LoadErrorsBanner() {
   const errors = useHosts((s) => s.loadErrors);
   if (!errors.length) return null;
   return (
-    <section className="banner" role="alert" aria-label="Vault load errors">
+    <Callout as="section" tone="warn" role="alert" aria-label="Vault load errors">
       <b>
         {errors.length} {errors.length === 1 ? "file" : "files"} in your vault could not be read and{" "}
         {errors.length === 1 ? "is" : "are"} skipped.
@@ -17,6 +18,6 @@ export function LoadErrorsBanner() {
           </li>
         ))}
       </ul>
-    </section>
+    </Callout>
   );
 }

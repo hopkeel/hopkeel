@@ -9,6 +9,7 @@ import { SignIn, signInGap, toAuth, type SignInValue } from "./SignIn";
 import { forgetReview } from "./sync";
 import { serverName } from "./serverName";
 import { VaultRules } from "./VaultRules";
+import { Callout } from "../../app/Callout";
 
 function Card({
   title,
@@ -280,10 +281,10 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
                 {serverName(s.url)} and everyone else's copies are not touched.
               </p>
               {unsynced > 0 && (
-                <p className="banner" role="note">
+                <Callout tone="warn" role="note">
                   {unsynced} {unsynced === 1 ? "change" : "changes"} on this computer {unsynced === 1 ? "was" : "were"}{" "}
                   never synced and will be lost.
-                </p>
+                </Callout>
               )}
             </>
           }

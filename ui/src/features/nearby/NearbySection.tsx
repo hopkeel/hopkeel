@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Icon } from "../../app/icons";
 import { LIFETIME_S, type Nearby, type NearbyView } from "./useNearby";
 import "./nearby.css";
+import { Callout } from "../../app/Callout";
 
 /** What a screen's Nearby section says while it runs (M3Nearby 2a, 4a, 5). */
 export type NearbyCopy = {
@@ -51,27 +52,25 @@ export function NearbyNotice({
   // A listener (Add device, with a field to go back to; Invite): a neutral note, nothing marked wrong.
   if (wrong && side === "listen")
     return (
-      <div className="v-note v-note-i nb-notice" role="status">
-        <Icon name="info" />
+      <Callout as="div" icon="info" className="nb-notice" role="status">
         <span className="nb-notice-t">
           <span>{onEnterCode ? TRIED_DEVICE : TRIED_INVITE}</span>
           <button type="button" className="btn btn-sm" onClick={onEnterCode ?? n.retry}>
             {onEnterCode ? "Enter code again" : "Try again"}
           </button>
         </span>
-      </div>
+      </Callout>
     );
   const text = wrong ? NO_ACCEPT : v.reason ? `${v.reason}. Hopkeel keeps using your sync server.` : BLOCKED;
   return (
-    <div className="v-note warn nb-notice" role="alert">
-      <Icon name="alert" />
+    <Callout as="div" tone="warn" icon="alert" className="nb-notice" role="alert">
       <span className="nb-notice-t">
         <span>{text}</span>
         <button type="button" className="btn btn-sm" onClick={n.retry}>
           Try again
         </button>
       </span>
-    </div>
+    </Callout>
   );
 }
 

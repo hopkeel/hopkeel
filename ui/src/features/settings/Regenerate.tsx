@@ -2,10 +2,10 @@ import { useState } from "react";
 import { commands, type DeviceVaultDto } from "../../bindings";
 import { copyText } from "../../app/clipboard";
 import { isAppError } from "../../app/guards";
-import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
 import { Modal, TypedField, useTyped } from "../hosts/common";
 import { VaultRows } from "./VaultRows";
+import { Callout } from "../../app/Callout";
 
 const CLEAR_MS = 60_000;
 /** The key in groups of four, to read and write down (recovery ignores the spaces). */
@@ -77,15 +77,11 @@ export function Regenerate({ vaults, onClose }: Readonly<{ vaults: number; onClo
       <p>
         Your old recovery key stops working once every vault is updated ({vaults} {vaults === 1 ? "vault" : "vaults"}).
       </p>
-      <p className="v-note v-note-i m-note">
-        <Icon name="info" />
-        <span>The new key is shown once. Have somewhere safe ready.</span>
-      </p>
+      <Callout icon="info">The new key is shown once. Have somewhere safe ready.</Callout>
       {pending && (
-        <p role="alert" className="v-note warn m-note">
-          <Icon name="alert" />
-          <span>{pending} Making another key leaves those vaults on the oldest one until you update them.</span>
-        </p>
+        <Callout tone="warn" icon="alert" role="alert">
+          {pending} Making another key leaves those vaults on the oldest one until you update them.
+        </Callout>
       )}
       <TypedField name={REGENERATE_WORD} value={typed.value} onChange={typed.setValue} disabled={busy} />
       {err && (
@@ -148,10 +144,9 @@ function ShowOnce({ shown, onClose }: Readonly<{ shown: Shown; onClose: () => vo
         </span>
       </div>
       {!shown.saved && (
-        <p role="alert" className="v-note warn m-note">
-          <Icon name="alert" />
-          <span>This computer couldn't save the new key's public part. It takes it at the next unlock.</span>
-        </p>
+        <Callout tone="warn" icon="alert" role="alert">
+          This computer couldn't save the new key's public part. It takes it at the next unlock.
+        </Callout>
       )}
       {failed.length > 0 && (
         <>

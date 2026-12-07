@@ -16,6 +16,9 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ### Changed
 
+- **Notes and warnings in dialogs share one look.** Notes, warnings and failure messages are now a
+  soft fill with no outline: a neutral tint for notes, the amber notice tint for warnings, all at
+  the same size and spacing.
 - **Actions you can't take back now ask you to type a name first.** Before deleting an SSH key,
   removing a vault from this computer, discarding its changes, replacing its history on the server,
   removing refused changes, removing a member or revoking a device, Hopkeel asks you to type the

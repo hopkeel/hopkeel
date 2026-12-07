@@ -3,6 +3,7 @@ import { Icon } from "../../app/icons";
 import { andList } from "../settings/DeviceDialogs";
 import { TypedField, useTyped } from "../hosts/common";
 import { GateMark } from "./GateMark";
+import { Callout } from "../../app/Callout";
 
 const day = (secs: number) =>
   secs ? new Date(secs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
@@ -89,10 +90,9 @@ export function ConfirmReplace({
         <li>The vault's history on its remote is replaced. A copy of the old history stays on this computer.</li>
       </ul>
       {offline && (
-        <p className="v-note warn m-note">
-          <Icon name="alert" />
-          <span>{OFFLINE_LOSS}</span>
-        </p>
+        <Callout tone="warn" icon="alert">
+          {OFFLINE_LOSS}
+        </Callout>
       )}
       <TypedField name={START_AGAIN_WORD} value={typed.value} onChange={typed.setValue} disabled={busy} />
       {err && (
@@ -123,13 +123,10 @@ export function RecoverDone({ r, onContinue }: Readonly<{ r: Recovered; onContin
         {r.two_step_turned_off && " Two-step unlock was turned off by recovery. Turn it on again in Settings."}
       </p>
       {r.remote_not_reached && (
-        <p className="v-note warn m-note">
-          <Icon name="alert" />
-          <span>
-            Hopkeel couldn't reach your remote first: changes the lost devices synced there stay only on the remote, and
-            are replaced when you send this computer's version.
-          </span>
-        </p>
+        <Callout tone="warn" icon="alert">
+          Hopkeel couldn't reach your remote first: changes the lost devices synced there stay only on the remote, and
+          are replaced when you send this computer's version.
+        </Callout>
       )}
       {r.two_step_cleanup_failed && (
         <p role="alert" className="err">

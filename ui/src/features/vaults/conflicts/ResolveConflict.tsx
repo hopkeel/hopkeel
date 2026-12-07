@@ -9,6 +9,7 @@ import { keepUnchanged, keyOf, lead, outcome } from "./copy";
 import { announceResolved, loadConflicts, useConflicts } from "./store";
 import "./conflicts.css";
 import { Segmented } from "../../../app/Segmented";
+import { Callout } from "../../../app/Callout";
 
 /** Resolve conflict (M3Conflicts): one conflicted file's fields beside both sides; Mine, Theirs or Edit per field, then
  * one signed change and a sync. Cancel and Escape change nothing; Tab stays inside while it is open. */
@@ -123,9 +124,9 @@ export function ResolveConflict({
       }
     >
       {err && (
-        <p role="alert" className="banner">
+        <Callout tone="warn" role="alert">
           {err}
-        </p>
+        </Callout>
       )}
       {d && (
         <>

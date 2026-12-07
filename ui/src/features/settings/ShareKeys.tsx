@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { commands, type KeyBundleDto } from "../../bindings";
-import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
 import { Flyover, SecCard, saveFile } from "../hosts/common";
 import "../vaults/members/members.css";
+import { Callout } from "../../app/Callout";
 
 /** The key file's name: the person's name, safe as a file name. */
 const fileName = (name: string) => `${name.trim().replace(/[^\w.-]+/g, "-") || "my"}.hopkeel-keys`;
@@ -62,9 +62,9 @@ export function ShareKeys({ onClose }: Readonly<{ onClose: () => void }>) {
       }
     >
       {err && (
-        <p role="alert" className="banner v-fail">
+        <Callout tone="warn" className="v-fail" role="alert">
           {err}
-        </p>
+        </Callout>
       )}
       <p className="dim">
         This file holds your public keys only. Send it to an admin who will add you to a team vault.
@@ -93,10 +93,9 @@ export function ShareKeys({ onClose }: Readonly<{ onClose: () => void }>) {
           ))}
         </ul>
       </section>
-      <p className="v-note m-note">
-        <Icon name="info" />
-        <span>Read the fingerprints to the admin when you send the file, so they can check it is yours.</span>
-      </p>
+      <Callout icon="info">
+        Read the fingerprints to the admin when you send the file, so they can check it is yours.
+      </Callout>
     </Flyover>
   );
 }

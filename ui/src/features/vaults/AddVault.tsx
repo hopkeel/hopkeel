@@ -9,6 +9,7 @@ import { openVault, setSetup } from "./store";
 import "./vaults.css";
 import { WhoCanSee } from "./WhoCanSee";
 import { Segmented } from "../../app/Segmented";
+import { Callout } from "../../app/Callout";
 
 type Mode = "clone" | "create";
 type Failure = { msg: string; notEmpty: boolean };
@@ -186,7 +187,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
         }}
       >
         {fail && (
-          <div role="alert" className="banner v-fail">
+          <Callout as="div" tone="warn" className="v-fail" role="alert">
             <b>
               Couldn't {mode === "clone" ? "clone" : "create"}: {fail.msg}.
             </b>{" "}
@@ -205,7 +206,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
                 Clone it instead
               </button>
             )}
-          </div>
+          </Callout>
         )}
         <Segmented
           mode="radio"
@@ -258,9 +259,9 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
         </SecCard>
         <WhoCanSee />
         {mode === "create" && (
-          <p className="v-note dim small">
+          <Callout className="dim small">
             You'll be the first admin. Add people from Members &amp; access after it's created.
-          </p>
+          </Callout>
         )}
         {busy && (
           <p role="status" className="dim small">

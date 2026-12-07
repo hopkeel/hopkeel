@@ -6,6 +6,7 @@ import { openDeepLink } from "../../notify/deepLink";
 import { Dot } from "../Dot";
 import { runSyncNow } from "../sync";
 import { peopleText, secretsText, useReencrypt } from "./reencrypt";
+import { Callout } from "../../../app/Callout";
 
 /** How many rotation rows show before "and N more." (M3Reencrypt). */
 const SHOWN = 3;
@@ -66,25 +67,20 @@ export function ReencryptView({ ev }: Readonly<{ ev: ReencryptEvent }>) {
         </div>
         {list.length > 0 && (
           <>
-            <div className="v-re-note">
-              <span className="v-re-amb">
-                <Icon name="alert" />
-              </span>
-              <span>
-                {ev.subject
-                  ? `${ev.subject} still has the versions it could read before.`
-                  : "Whoever was just removed still has the versions they could read before."}{" "}
-                Rotate these {list.length} {list.length === 1 ? "credential" : "credentials"}:
-                <ul>
-                  {ev.rotate.slice(0, SHOWN).map((r) => (
-                    <li key={r.secret} className="mono">
-                      {r.label} · {r.kind}
-                    </li>
-                  ))}
-                </ul>
-                {list.length > SHOWN && <span className="dim">and {list.length - SHOWN} more.</span>}
-              </span>
-            </div>
+            <Callout as="div" tone="warn" icon="alert">
+              {ev.subject
+                ? `${ev.subject} still has the versions it could read before.`
+                : "Whoever was just removed still has the versions they could read before."}{" "}
+              Rotate these {list.length} {list.length === 1 ? "credential" : "credentials"}:
+              <ul>
+                {ev.rotate.slice(0, SHOWN).map((r) => (
+                  <li key={r.secret} className="mono">
+                    {r.label} · {r.kind}
+                  </li>
+                ))}
+              </ul>
+              {list.length > SHOWN && <span className="dim">and {list.length - SHOWN} more.</span>}
+            </Callout>
             <div className="v-re-acts">
               <button
                 type="button"

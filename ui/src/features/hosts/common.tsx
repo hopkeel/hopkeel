@@ -12,6 +12,7 @@ import type { InheritedVar } from "./env/EnvSection";
 import "../prompts/prompts.css";
 import "../sidepane/sidepane.css";
 import "./hosts.css";
+import { Callout } from "../../app/Callout";
 
 /** Base UI dialog shell shared by the editors. */
 export function Modal({
@@ -196,9 +197,9 @@ export function Flyover({
       </header>
       <div className="flyover-body">
         {gone && (
-          <p role="alert" className="banner">
+          <Callout tone="warn" role="alert">
             {gone}. Your changes can't be saved.
-          </p>
+          </Callout>
         )}
         {children}
       </div>

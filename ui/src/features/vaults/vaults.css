@@ -41,12 +41,6 @@
   align-items: flex-start;
   gap: 8px;
 }
-.v-note {
-  margin: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
 .v-steps {
   list-style: none;
   margin: 0;
@@ -545,15 +539,6 @@
   font-weight: 500;
   white-space: nowrap;
 }
-.v-note-i {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-}
-.v-note-i .icon {
-  flex-shrink: 0;
-  margin-top: 1px;
-}
 /* Re-encryption card (M3Reencrypt). */
 .v-card.v-re {
   gap: 8px;
@@ -571,12 +556,6 @@
   display: inline-flex;
   color: var(--accent);
 }
-.v-re-amb {
-  display: inline-flex;
-  flex-shrink: 0;
-  margin-top: 1px;
-  color: var(--warning);
-}
 .v-bar {
   height: 6px;
   margin-top: 6px;
@@ -587,22 +566,6 @@
 .v-bar > div {
   height: 100%;
   background: var(--accent);
-}
-.v-re-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--warning-line);
-  border-radius: 8px;
-  background: var(--notice-bg);
-  font-size: 12px;
-  line-height: 17px;
-}
-.v-re-note ul {
-  margin: 6px 0 0;
-  padding-left: 18px;
-  line-height: 20px;
 }
 .v-re-acts {
   display: flex;

@@ -41,6 +41,7 @@ import { useRuns } from "../snippets/runs";
 import { IconButton } from "../../app/icons";
 import { openVault, showVault } from "../vaults/store";
 import { Segmented } from "../../app/Segmented";
+import { Callout } from "../../app/Callout";
 
 type Dlg =
   | { k: "view"; view: ViewForm | null }
@@ -508,9 +509,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
             </p>
           )}
           {notice && (
-            <p role="status" className="banner">
+            <Callout tone="warn" role="status">
               {notice} <IconButton icon="close" label="Dismiss notice" onClick={() => setNotice(null)} />
-            </p>
+            </Callout>
           )}
           {moved && <CopyMoveResult done={moved} onDismiss={() => setMoved(null)} />}
           <HostTable

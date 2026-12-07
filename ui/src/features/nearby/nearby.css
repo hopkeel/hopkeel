@@ -57,16 +57,6 @@
   width: 12px;
   height: 12px;
 }
-.v-note.nb-notice {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 12px;
-}
-.nb-notice .icon {
-  flex-shrink: 0;
-  margin-top: 1px;
-}
 .nb-notice-t {
   display: flex;
   flex-direction: column;

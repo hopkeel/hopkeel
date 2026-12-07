@@ -183,3 +183,37 @@
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
+
+/* A note set apart (app/Callout.tsx): a fill and spacing, never an outline (owner rule). The warn tone is the notice
+   fill with the icon in the warning colour; [data-tone] keeps the tone above a caller's own class. */
+.callout {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 17px;
+}
+.callout[data-tone="info"] {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.callout[data-tone="warn"] {
+  background: var(--notice-bg);
+}
+.callout-i {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.callout > .icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.callout[data-tone="warn"] > .icon {
+  color: var(--warning);
+}
+.callout ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  line-height: 20px;
+}

@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { commands, type InviteCreatedDto } from "../../../bindings";
 import { copyText } from "../../../app/clipboard";
-import { Icon } from "../../../app/icons";
 import { errText, useHosts } from "../../../state/hosts";
 import { Flyover, SecCard } from "../../hosts/common";
 import { NearbyNotice, NearbySection } from "../../nearby/NearbySection";
 import { useNearby } from "../../nearby/useNearby";
 import { bumpMembers } from "./Members";
 import "./members.css";
+import { Callout } from "../../../app/Callout";
 
 /** Invite person (M3Invite 2a, 2b; minimal team vaults): the joiner becomes a member; Hopkeel makes a one-time code
  * and the invite text that carries it. Both are shown once, here, and live only in this flyover's state: closing it drops them. */
@@ -84,10 +84,9 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
             delivered: "Their request arrived on this network",
           }}
         />
-        <p className="v-note warn m-note">
-          <Icon name="alert" />
-          <span>Anyone with this invite can join as this person until you approve them. Send it privately.</span>
-        </p>
+        <Callout tone="warn" icon="alert">
+          Anyone with this invite can join as this person until you approve them. Send it privately.
+        </Callout>
       </Flyover>
     );
 
@@ -108,14 +107,11 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
       }
     >
       {err && (
-        <p role="alert" className="banner v-fail">
+        <Callout tone="warn" className="v-fail" role="alert">
           {err}
-        </p>
+        </Callout>
       )}
-      <p className="v-note m-note">
-        <Icon name="info" />
-        <span>First give them access to the vault on your sync server.</span>
-      </p>
+      <Callout icon="info">First give them access to the vault on your sync server.</Callout>
       <SecCard title="Who is this for?">
         <label>
           Name
