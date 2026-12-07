@@ -197,7 +197,7 @@ impl Entry {
         match &self.ctx.url {
             RemoteUrl::Https { url, .. } => Ok(url),
             _ => Err(CoreError::Internal(
-                "hopkeel-https: not an https remote".into(),
+                "hopkeel-https: not an https repository address".into(),
             )),
         }
     }

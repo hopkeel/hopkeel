@@ -139,7 +139,7 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
         <>
           <p className="dim">
             Type the code from the new device. Nothing goes through a Hopkeel server: the request travels in your
-            personal vault's git remote.
+            personal vault's repository.
           </p>
           <NearbyNotice
             n={nearby}
@@ -180,7 +180,7 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
             <>
               <NearbySection n={nearby} copy={COPY} side="listen" />
               {nearby.view.s === "looking" && (
-                <Callout icon="info">If nothing is found, the request still arrives through your sync server.</Callout>
+                <Callout icon="info">If nothing is found, the request still arrives through your repository.</Callout>
               )}
             </>
           )}

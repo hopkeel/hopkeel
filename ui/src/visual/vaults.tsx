@@ -75,7 +75,7 @@ function add(scene: string): Scene {
           submit("Clone vault", ".flyover .v-admins");
         });
       };
-      const url = () => fill("Sync address", https ? URL_HTTPS : URL_SSH, afterUrl);
+      const url = () => fill("Repository address", https ? URL_HTTPS : URL_SSH, afterUrl);
       if (create) fill("Vault name", "Platform team", url);
       else url();
     },
@@ -160,7 +160,7 @@ function remote(scene: string): Scene {
   const P = (el: Element) => (el.getAttribute("aria-label") ?? "") === "More actions for Personal";
   const menuOpen = (then: () => void) => when<HTMLElement>(".set-vt button", (b) => (b.click(), then()), P);
   const addRemote = (then: () => void) =>
-    menuOpen(() => click("[role=menuitem]", "Add a remote", () => fill("Sync address", URL_ME, then)));
+    menuOpen(() => click("[role=menuitem]", "Back up to a repository", () => fill("Repository address", URL_ME, then)));
   return {
     focus: null,
     after: (ready) => {
@@ -170,9 +170,9 @@ function remote(scene: string): Scene {
           const done = (sel: string) => () => when(sel, () => settled(ready));
           if (scene === "remote-menu" || scene === "remote-menu-set") return menuOpen(done("[role=menu]"));
           if (scene === "remote-confirm")
-            return menuOpen(() => click("[role=menuitem]", "Remove remote", done("[role=dialog] h2")));
+            return menuOpen(() => click("[role=menuitem]", "Disconnect the repository", done("[role=dialog] h2")));
           if (scene === "remote-add") return addRemote(done(".flyover .v-chip"));
-          addRemote(() => click(".flyover button", "Add remote and send", done(".flyover [role=alert]")));
+          addRemote(() => click(".flyover button", "Connect and send", done(".flyover [role=alert]")));
         }),
       );
     },
@@ -200,7 +200,7 @@ function reencrypt(scene: string): Scene {
         ? { phase: "done", at: Math.floor(new Date(2026, 10, 20, 18, 4).getTime() / 1000) }
         : {
             phase: "failed",
-            reason: "The remote moved on: Priya pushed 2 changes at 18:03. Nothing was lost.",
+            reason: "The repository moved on: Priya pushed 2 changes at 18:03. Nothing was lost.",
           };
   return members((ready) => {
     onReencrypt({

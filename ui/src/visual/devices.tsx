@@ -174,7 +174,7 @@ function newScene(scene: string): Scene {
     focus: null,
     after: (ready) =>
       click(".gate button", "Pair this device", () => {
-        fill("Personal vault sync address", "git@git.example.com:you/hopkeel-personal.git");
+        fill("Personal vault repository address", "git@git.example.com:you/hopkeel-personal.git");
         fill("Passphrase for this device", "correct horse battery staple");
         fill("Confirm passphrase", "correct horse battery staple");
         fill("Device name", "studio-pc");

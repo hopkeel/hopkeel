@@ -64,7 +64,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
   const https = isHttps(url);
   const gap =
     (mode === "create" && !name.trim() ? "Enter a vault name" : null) ??
-    (!url.trim() ? "Enter the sync address" : null) ??
+    (!url.trim() ? "Enter the repository address" : null) ??
     signInGap(url, signin);
   const label = mode === "clone" ? "Clone vault" : "Create vault";
 
@@ -193,7 +193,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
             </b>{" "}
             {fail.notEmpty
               ? "Choose an empty address, or clone it instead."
-              : "Check the sync address, your sign-in, and that you have read and write access, then try again. Nothing was saved."}
+              : "Check the repository address, your sign-in, and that you have read and write access, then try again. Nothing was saved."}
             {fail.notEmpty && (
               <button
                 type="button"
@@ -224,8 +224,8 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
         />
         <p>
           {mode === "clone"
-            ? "A team vault lives on a sync server your team shares. Hopkeel downloads it, checks who signed every change, and only then shows its hosts."
-            : "Start a team vault at an empty address on your sync server. Hopkeel sets it up and signs the first version."}
+            ? "A team vault lives in a repository your team shares. Hopkeel downloads it, checks who signed every change, and only then shows its hosts."
+            : "Start a team vault in an empty repository. Hopkeel sets it up and signs the first version."}
         </p>
         {mode === "create" && (
           <SecCard title="Vault">
@@ -235,9 +235,9 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
             </label>
           </SecCard>
         )}
-        <SecCard title={`Remote${url.trim() ? (https ? " · HTTPS" : " · SSH") : ""}`}>
+        <SecCard title={`Repository${url.trim() ? (https ? " · HTTPS" : " · SSH") : ""}`}>
           <label>
-            Sync address
+            Repository address
             <input
               className="mono"
               value={url}
@@ -254,7 +254,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
               : "ssh or https. The address must be empty."}
           </span>
         </SecCard>
-        <SecCard title="Sign in to the remote">
+        <SecCard title="Sign in to the repository">
           <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
         </SecCard>
         <WhoCanSee />

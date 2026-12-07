@@ -180,7 +180,7 @@ export function SyncFooter() {
       />
       {asked && ask?.kind === "push" && (
         <Confirm
-          title="Replace the remote's history with your version?"
+          title="Replace the repository's history with your version?"
           body="Hopkeel sends the version this device trusts and overwrites what is on the server now. Anything only on the server is lost from it (it may still exist in other members' copies)."
           action="Send my version"
           typed={asked.name}

@@ -270,7 +270,7 @@ impl AppState {
                 let o = u.vaults.get_mut(id).ok_or_else(|| s.vault_missing(id))?;
                 if snap(o).is_none() {
                     return Err(AppError::invalid(
-                        "nothing can be sent while the remote's history is rewritten",
+                        "nothing can be sent while the repository's history is rewritten",
                     ));
                 }
                 let trusted = o.trust.as_ref().and_then(|t| t.trusted_head.clone());
@@ -300,7 +300,7 @@ impl AppState {
             let o = u.vaults.get_mut(id).ok_or_else(|| self.vault_missing(id))?;
             if snap(o).is_none() {
                 return Err(AppError::invalid(
-                    "nothing can be discarded while the remote's history is rewritten",
+                    "nothing can be discarded while the repository's history is rewritten",
                 ));
             }
             let trusted = o.trust.as_ref().and_then(|t| t.trusted_head.clone());

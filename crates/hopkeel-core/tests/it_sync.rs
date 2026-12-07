@@ -1500,7 +1500,7 @@ mod team {
         let o = marco.sync();
         assert_eq!(
             o.state,
-            SyncState::PushFailed("remote ahead".into()),
+            SyncState::PushFailed("the repository has changes you don't have yet".into()),
             "{o:?}"
         );
         assert_eq!(o.pushed, 0);

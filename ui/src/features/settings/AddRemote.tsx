@@ -57,7 +57,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
 
   // Trying again cannot help until another device approves this one.
   const stuck = fail?.kind === "NeedsReEnrolment";
-  const gap = (!url.trim() ? "Enter the sync address" : null) ?? signInGap(url, signin);
+  const gap = (!url.trim() ? "Enter the repository address" : null) ?? signInGap(url, signin);
 
   async function submit() {
     if (gap || busy) return;
@@ -81,7 +81,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
 
   return (
     <Flyover
-      title="Add a remote"
+      title="Back up to a repository"
       subtitle="Personal vault"
       onClose={onClose}
       footer={
@@ -97,7 +97,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
             disabled={busy || !!gap || stuck}
             title={gap ?? undefined}
           >
-            {fail && !stuck ? "Try again" : "Add remote and send"}
+            {fail && !stuck ? "Try again" : "Connect and send"}
           </button>
         </>
       }
@@ -114,27 +114,27 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
           <Callout as="div" tone="warn" className="v-fail" role="alert">
             {fail.kind === "NotEmpty" ? (
               <span>
-                <b>Couldn't add the remote: that address isn't empty.</b> Use an empty one for your personal vault.
+                <b>Couldn't connect the repository: it isn't empty.</b> Use an empty one for your personal vault.
               </span>
             ) : OWN_TEXT.has(fail.kind) ? (
               <span>
-                <b>Couldn't add the remote.</b> {fail.msg}
+                <b>Couldn't connect the repository.</b> {fail.msg}
               </span>
             ) : (
               <span>
-                <b>Couldn't add the remote: {fail.msg}.</b> Check the sync address, your sign-in, and that you have read
-                and write access, then try again.
+                <b>Couldn't connect the repository: {fail.msg}.</b> Check the repository address, your sign-in, and that
+                you have read and write access, then try again.
               </span>
             )}
           </Callout>
         )}
         <p>
-          Send your personal vault to a private address on your sync server so your other devices can sync it. Only your
-          devices and your recovery key can decrypt its secrets.
+          Send your personal vault to a private, empty repository so your other devices can sync it. Only your devices
+          and your recovery key can decrypt its secrets.
         </p>
-        <Card title="Remote" chip={url.trim() ? (isHttps(url) ? "HTTPS" : "SSH") : undefined}>
+        <Card title="Repository" chip={url.trim() ? (isHttps(url) ? "HTTPS" : "SSH") : undefined}>
           <label>
-            Sync address
+            Repository address
             <input
               className="mono"
               value={url}
@@ -147,7 +147,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
             ssh or https. The address must be empty.
           </span>
         </Card>
-        <Card title="Sign in to the remote">
+        <Card title="Sign in to the repository">
           <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
         </Card>
         <Card title="First send">

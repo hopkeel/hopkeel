@@ -26,7 +26,7 @@ const MERGE = {
   short: "9c1e04a",
   kind: "unverified",
   who: null,
-  reason: "Merged on the sync server, not signed by a member",
+  reason: "Merged in the repository, not signed by a member",
   time: today(18, 2),
   summary: ["prod/api-1 · address, jump hosts, proxy password, tags changed"],
   security: ["address, jump hosts changed"],

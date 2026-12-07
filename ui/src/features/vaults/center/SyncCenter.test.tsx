@@ -475,10 +475,19 @@ it("problem_state_leads_with_the_fix_and_keeps_rows", async () => {
 });
 
 it("a_refused_push_that_isnt_a_sign_in_offers_sync_now_not_the_token", async () => {
-  show([personal, vault({ ready_to_send: 3, state: { type: "PushFailed", reason: "remote ahead" } })], "t1");
+  show(
+    [
+      personal,
+      vault({
+        ready_to_send: 3,
+        state: { type: "PushFailed", reason: "the repository has changes you don't have yet" },
+      }),
+    ],
+    "t1",
+  );
   await screen.findByText("You moved 2 hosts to ARIA / Staging");
   const problem = screen.getByRole("region", { name: "Sync problem" });
-  expect(problem).toHaveTextContent("Remote ahead.");
+  expect(problem).toHaveTextContent("The repository has changes you don't have yet.");
   expect(problem).not.toHaveTextContent(/token/);
   expect(within(problem).getByRole("button", { name: "Sync now" })).toBeInTheDocument();
 });

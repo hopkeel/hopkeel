@@ -7,6 +7,6 @@ it("names the server from the vault's sync address, else 'the sync server'", () 
   expect(serverName("https://priya@forge.example.net/team/vault.git")).toBe("forge.example.net");
   expect(serverName("https://[2001:db8::1]/v.git")).toBe("[2001:db8::1]");
   for (const none of [null, undefined, "", "  ", "/srv/vault.git", "./vault.git", "C:/vaults/v.git", "~/v.git"]) {
-    expect(serverName(none)).toBe("the sync server");
+    expect(serverName(none)).toBe("the repository");
   }
 });

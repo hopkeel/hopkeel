@@ -8,7 +8,7 @@ import { Callout } from "../../app/Callout";
 const day = (secs: number) =>
   secs ? new Date(secs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : null;
 export const OFFLINE_LOSS =
-  "You're offline: changes the lost devices synced and this computer never saw stay only on the remote, and are replaced.";
+  "You're offline: changes the lost devices synced and this computer never saw stay only in the repository, and are replaced.";
 
 /** M3Recovery 1: shown once the key is accepted, before anything changes. Nothing is lost if one still works. */
 export function AskOtherDevice({
@@ -87,7 +87,7 @@ export function ConfirmReplace({
           {names.length > 0 && ` ${andList(names)} ${names.length === 1 ? "is" : "are"} removed.`}
         </li>
         <li>Your hosts and secrets stay; secrets are re-encrypted for this computer.</li>
-        <li>The vault's history on its remote is replaced. A copy of the old history stays on this computer.</li>
+        <li>The vault's history in its repository is replaced. A copy of the old history stays on this computer.</li>
       </ul>
       {offline && (
         <Callout tone="warn" icon="alert">
@@ -124,8 +124,8 @@ export function RecoverDone({ r, onContinue }: Readonly<{ r: Recovered; onContin
       </p>
       {r.remote_not_reached && (
         <Callout tone="warn" icon="alert">
-          Hopkeel couldn't reach your remote first: changes the lost devices synced there stay only on the remote, and
-          are replaced when you send this computer's version.
+          Hopkeel couldn't reach your repository first: changes the lost devices synced there stay only in the
+          repository, and are replaced when you send this computer's version.
         </Callout>
       )}
       {r.two_step_cleanup_failed && (

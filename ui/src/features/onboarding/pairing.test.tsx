@@ -70,7 +70,10 @@ afterEach(() => vi.useRealTimers());
 const user = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 
 async function newDeviceStarts(u: ReturnType<typeof user>) {
-  await u.type(screen.getByLabelText("Personal vault sync address"), "git@git.example.com:you/hopkeel-personal.git");
+  await u.type(
+    screen.getByLabelText("Personal vault repository address"),
+    "git@git.example.com:you/hopkeel-personal.git",
+  );
   await u.type(screen.getByLabelText("Passphrase for this device"), "a long new passphrase");
   await u.type(screen.getByLabelText("Confirm passphrase"), "a long new passphrase");
   await u.type(screen.getByLabelText("Device name"), "studio-pc");
@@ -210,7 +213,7 @@ it("It doesn't match cancels and goes back to the start screen; nothing is trust
   expect(onExit).toHaveBeenCalledWith(expect.stringMatching(/Nothing was trusted/));
 });
 
-it("a confirm that can't reach the remote keeps the pairing; It matches can be pressed again", async () => {
+it("a confirm that can't reach the repository keeps the pairing; It matches can be pressed again", async () => {
   const u = user();
   vi.mocked(commands.startPairing).mockResolvedValue(STARTED);
   vi.mocked(commands.confirmPairing)

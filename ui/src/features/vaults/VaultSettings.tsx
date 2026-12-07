@@ -125,8 +125,8 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         </p>
       )}
       <VaultRules vault={vault} settings={s} onChanged={load} />
-      <Card title="Remote" id="h-remote">
-        <Row k="Sync address">
+      <Card title="Repository" id="h-remote">
+        <Row k="Repository address">
           <span>
             <span className="v-fp mono">{s.url}</span>
             <span className="dim small v-sub">To use another address, remove this vault and add it again.</span>

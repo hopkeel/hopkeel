@@ -90,7 +90,9 @@ export function VaultTab() {
               type="button"
               className="btn btn-sm"
               disabled={!canSync(vault) || running}
-              title={paused ? "Sync is paused for this vault" : !vault.remote ? "This vault has no remote" : undefined}
+              title={
+                paused ? "Sync is paused for this vault" : !vault.remote ? "This vault has no repository" : undefined
+              }
               onClick={() => void runSyncNow(id)}
             >
               {running ? "Syncing…" : "Sync now"}

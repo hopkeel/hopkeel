@@ -23,7 +23,7 @@ export const vaultCommands = (): Command[] =>
         id: `vault.sync.${v.id}`,
         group: "Vaults",
         title: `Sync ${v.name} now`,
-        keywords: ["vault", "sync", "repository"],
+        keywords: ["vault", "sync", "repository", "remote"],
         disabled: () => !canSync(v),
         note: () => (canSync(v) ? undefined : v.remote === null ? "No repository yet" : "Sync is paused"),
         run: () => runSyncNow(v.id),

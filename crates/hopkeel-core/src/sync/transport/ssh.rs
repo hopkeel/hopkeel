@@ -114,15 +114,15 @@ impl SmartSubtransport for Sub {
             host, port, path, ..
         } = &ctx.url
         else {
-            return Err(err("hopkeel-ssh: not an ssh remote"));
+            return Err(err("hopkeel-ssh: not an ssh repository address"));
         };
         // Core never dials on its own: the app's route code owns host keys and identities.
         let Some(conn) = &ctx.ssh else {
-            return Err(err("hopkeel-ssh: no ssh connection for this remote"));
+            return Err(err("hopkeel-ssh: no ssh connection for this repository"));
         };
         // A connection to another server than the URL names would send the vault there.
         if !same_server(conn.endpoint(), host, *port) {
-            let why = "the ssh connection is not to the remote's host and port";
+            let why = "the ssh connection is not to the repository's host and port";
             // Typed, so the sync engine reports it instead of taking it for "offline".
             entry.fail(CoreError::InvalidInput(why.into()));
             return Err(err(why));

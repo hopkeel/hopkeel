@@ -142,14 +142,17 @@ it("errors_are_one_keyed_notice_each_and_offline_is_never_a_notice", () => {
 });
 
 it("history_rewritten_and_refused_are_keyed_action_items_deduped_and_resolved_on_clear", () => {
-  const hist = ev({ state: { type: "HistoryRewritten" }, detail: "Platform team: the remote's history was rewritten" });
+  const hist = ev({
+    state: { type: "HistoryRewritten" },
+    detail: "Platform team: the repository's history was rewritten",
+  });
   onSyncEvent(hist);
   onSyncEvent(hist);
   expect(items()).toHaveLength(1);
   expect(items()[0]).toMatchObject({
     kind: "action",
     key: "sync-history:t1",
-    title: "Remote history rewritten in Platform team",
+    title: "Repository history rewritten in Platform team",
     actions: [{ label: "What now?" }],
     link: { vault: { id: "t1", section: "overview" } },
   });
@@ -163,7 +166,7 @@ it("history_rewritten_and_refused_are_keyed_action_items_deduped_and_resolved_on
     title: "3 of your changes weren't accepted in Platform team",
     actions: [{ label: "Details" }],
   });
-  onSyncEvent(ev({ state: { type: "PushFailed", reason: "remote ahead" } }));
+  onSyncEvent(ev({ state: { type: "PushFailed", reason: "the repository has changes you don't have yet" } }));
   expect(items()).toEqual([]);
 });
 
@@ -237,11 +240,11 @@ it("the_recovered_device_names_why_it_refuses_an_unrelated_history", () => {
   useNotices.setState({ items: [] });
   useHosts.setState({ vaults: [team({ id: "p", name: "Personal", role: "owner" })] });
   const detail =
-    "Personal: the remote holds an unrelated history (another device sent a vault history this one replaced): nothing was applied";
+    "Personal: the repository holds an unrelated history (another device sent a vault history this one replaced): nothing was applied";
   onSyncEvent(ev({ vault_id: "p", state: { type: "HistoryRewritten" }, detail }));
   const n = items().find((x) => x.key === "sync-history:p");
   expect(n?.kind).toBe("action");
-  expect(n?.title).toContain("the remote holds an unrelated history");
+  expect(n?.title).toContain("the repository holds an unrelated history");
   expect(n?.actions.map((a) => a.label)).toEqual(["What now?"]);
 });
 

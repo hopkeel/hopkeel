@@ -33,7 +33,7 @@ export function vaultMenuItems(v: VaultSummaryDto): MenuItem[] {
       ? [
           {
             id: "copy",
-            label: "Copy remote URL",
+            label: "Copy repository address",
             icon: MENU_ICON.copy,
             onClick: () => void copyText(v.remote ?? "").catch(() => {}),
           },
@@ -58,7 +58,7 @@ export function personalMenuItems(v: VaultSummaryDto, onRemove: () => void): Men
     return [
       {
         id: "add",
-        label: "Add a remote…",
+        label: "Back up to a repository…",
         icon: MENU_ICON.add,
         onClick: () => requestEditor({ kind: "remote" }),
       },
@@ -83,11 +83,11 @@ export function personalMenuItems(v: VaultSummaryDto, onRemove: () => void): Men
       : []),
     {
       id: "copy",
-      label: "Copy remote URL",
+      label: "Copy repository address",
       icon: MENU_ICON.copy,
       onClick: () => void copyText(v.remote ?? "").catch(() => {}),
     },
-    { id: "remove", label: "Remove remote…", icon: MENU_ICON.delete, sep: true, onClick: onRemove },
+    { id: "remove", label: "Disconnect the repository…", icon: MENU_ICON.delete, sep: true, onClick: onRemove },
   ];
 }
 

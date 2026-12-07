@@ -105,7 +105,7 @@ it("a_team_vault_never_renders_changes", async () => {
 });
 
 it("vault_overview_and_settings_name_no_storage_engine_words", async () => {
-  const words = /\b(commit\w*|push\w*|pull\w*|branch\w*|repositor\w*|git server)\b/i;
+  const words = /\b(commit\w*|push\w*|pull\w*|branch\w*|git server)\b/i; // "repository" is the server's one name (owner, F12)
   const r = render(<VaultTab />);
   await screen.findByText("2 unverified changes");
   expect(document.body.textContent).not.toMatch(words);
@@ -231,7 +231,7 @@ it("after_recovery_replacing_the_remote_history_needs_a_round_then_a_confirm", a
   useHosts.setState({ vaults: [mine] });
   vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: mine }));
   const { unmount } = render(<VaultTab />);
-  const card = await screen.findByRole("region", { name: "Replace the remote's history" });
+  const card = await screen.findByRole("region", { name: "Replace the repository's history" });
   // Send my version needs a round that saw the rewritten history: sync first.
   await userEvent.click(within(card).getByRole("button", { name: "Sync now" }));
   expect(commands.syncNow).toHaveBeenCalledWith("t1");
@@ -241,10 +241,10 @@ it("after_recovery_replacing_the_remote_history_needs_a_round_then_a_confirm", a
   useHosts.setState({ vaults: [seen] });
   vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: seen }));
   render(<VaultTab />);
-  const card2 = await screen.findByRole("region", { name: "Replace the remote's history" });
+  const card2 = await screen.findByRole("region", { name: "Replace the repository's history" });
   await userEvent.click(within(card2).getByRole("button", { name: "Send my version…" }));
   expect(commands.pushMyVersion).not.toHaveBeenCalled();
-  const dlg = await screen.findByRole("dialog", { name: "Replace the remote's history with this computer's?" });
+  const dlg = await screen.findByRole("dialog", { name: "Replace the repository's history with this computer's?" });
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "Platform team");
   await userEvent.click(within(dlg).getByRole("button", { name: "Replace history" }));
   expect(commands.pushMyVersion).toHaveBeenCalledWith("t1", true);

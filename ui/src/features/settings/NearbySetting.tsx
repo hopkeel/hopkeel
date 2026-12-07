@@ -53,7 +53,7 @@ export function NearbySetting() {
           Couldn't save the setting: {err}
         </p>
       )}
-      <span className="set-note">Off by default. Your sync server is always used, with or without this.</span>
+      <span className="set-note">Off by default. Your repository is always used, with or without this.</span>
     </section>
   );
 }

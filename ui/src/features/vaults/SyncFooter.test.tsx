@@ -149,10 +149,10 @@ it("the_footer_reflects_a_running_sync_now", () => {
 });
 
 it("popover_and_row_menus_match_board", async () => {
-  show({ type: "PushFailed", reason: "remote ahead" });
+  show({ type: "PushFailed", reason: "the repository has changes you don't have yet" });
   await userEvent.click(
     screen.getByRole("button", {
-      name: "Platform team sync: Sending failed, remote ahead",
+      name: "Platform team sync: Sending failed, the repository has changes you don't have yet",
     }),
   );
   const pop = await screen.findByRole("dialog", { name: "Platform team sync" });
@@ -168,7 +168,7 @@ it("popover_and_row_menus_match_board", async () => {
 
   fireEvent.contextMenu(
     screen.getByRole("button", {
-      name: "Platform team sync: Sending failed, remote ahead",
+      name: "Platform team sync: Sending failed, the repository has changes you don't have yet",
     }),
   );
   const menu = await screen.findByRole("menu", {
@@ -202,7 +202,7 @@ it("history_rewritten_push_my_version_is_admin_only_and_needs_a_destructive_conf
   const pop = await screen.findByRole("dialog", { name: "Platform team sync" });
   await userEvent.click(within(pop).getByRole("button", { name: "Send my version…" }));
   const dlg = await screen.findByRole("dialog", {
-    name: "Replace the remote's history with your version?",
+    name: "Replace the repository's history with your version?",
   });
   expect(commands.pushMyVersion).not.toHaveBeenCalled();
   await userEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));
@@ -211,7 +211,7 @@ it("history_rewritten_push_my_version_is_admin_only_and_needs_a_destructive_conf
   await userEvent.click(await screen.findByRole("button", { name: "Send my version…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "Platform team");
   await userEvent.click(
-    within(await screen.findByRole("dialog", { name: /Replace the remote/ })).getByRole("button", {
+    within(await screen.findByRole("dialog", { name: /Replace the repository/ })).getByRole("button", {
       name: "Send my version",
     }),
   );
@@ -286,7 +286,7 @@ it("the resolve outcome's status region is there before any outcome, and says it
 });
 
 /** Storage-neutral wording (owner's rule): no engine words in what the sync footer and its popover say. */
-const ENGINE_WORDS = /\b(commit\w*|push\w*|pull\w*|branch\w*|repositor\w*|git server)\b/i;
+const ENGINE_WORDS = /\b(commit\w*|push\w*|pull\w*|branch\w*|git server)\b/i; // "repository" is the server's one name (owner, F12)
 const said = () =>
   [
     document.body.textContent ?? "",
@@ -298,7 +298,7 @@ it("the_sync_footer_and_popover_name_no_storage_engine_words_in_any_state", asyn
     { type: "UpToDate" },
     { type: "Offline", queued: 2 },
     { type: "Behind", incoming: 1 },
-    { type: "PushFailed", reason: "remote ahead" },
+    { type: "PushFailed", reason: "the repository has changes you don't have yet" },
     { type: "WaitingForReview", unverified: 1 },
     { type: "Conflicts", paths: ["hosts/prod/db-1.toml"] },
     { type: "LocalChangesRefused", count: 1, reason: "You no longer have write access to prod/" },

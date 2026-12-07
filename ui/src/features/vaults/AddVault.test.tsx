@@ -65,10 +65,10 @@ beforeEach(() => {
   });
 });
 
-const url = () => screen.getByLabelText("Sync address");
+const url = () => screen.getByLabelText("Repository address");
 
 it("adding_or_creating_a_vault_names_no_storage_engine_words", () => {
-  const words = /\b(commit\w*|push\w*|pull\w*|branch\w*|repositor\w*|git server)\b/i;
+  const words = /\b(commit\w*|push\w*|pull\w*|branch\w*|git server)\b/i; // "repository" is the server's one name (owner, F12)
   for (const mode of ["clone", "create"] as const) {
     const r = render(<AddVault mode={mode} onClose={() => {}} />);
     expect(document.body.textContent).not.toMatch(words);
@@ -214,7 +214,7 @@ it("setup_says_who_can_see_what", () => {
     const r = render(<AddVault mode={mode} onClose={() => {}} />);
     const who = screen.getByRole("region", { name: "Who can see what" });
     expect(who).toHaveTextContent(
-      "Every member can see and change everything in this vault. Anyone with access to the sync address can see host names, addresses, usernames and who is on the team; passwords, keys and one-time code secrets stay encrypted to members' devices. If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
+      "Every member can see and change everything in this vault. Anyone with access to the repository can see host names, addresses, usernames and who is on the team; passwords, keys and one-time code secrets stay encrypted to members' devices. If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
     );
     r.unmount();
   }

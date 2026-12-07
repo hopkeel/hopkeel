@@ -140,7 +140,7 @@ export function onSyncEvent(ev: SyncEvent) {
       key: k.history,
       kind: "action",
       // A recovered device refusing the old history names why (Task 15r): its text, not the generic one.
-      title: UNRELATED.test(ev.detail) ? brief(ev.detail) : `Remote history rewritten in ${brief(name)}`,
+      title: UNRELATED.test(ev.detail) ? brief(ev.detail) : `Repository history rewritten in ${brief(name)}`,
       link: { vault: { id, section: "overview" } },
       place: `${name} › Overview`,
       actions: [{ label: "What now?", primary: true, run: toOverview }],

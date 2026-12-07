@@ -168,7 +168,7 @@ export function PairThisDevice({
       <section className="card pair-card" aria-labelledby="pair-code-h">
         <h1 id="pair-code-h">Add this computer to your Hopkeel</h1>
         <p>
-          Personal vault remote reached: <span className="mono">{held?.form.url}</span>
+          Personal vault repository reached: <span className="mono">{held?.form.url}</span>
         </p>
         <div className="pair-code">
           <ScanCode width={st.qr_width} dark={st.qr_dark} label={`Pairing code ${st.code}`} />

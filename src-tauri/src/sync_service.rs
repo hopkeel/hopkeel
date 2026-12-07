@@ -344,7 +344,7 @@ fn event(
                     format!("{name}: {}", crate::commands::vaults::UNRELATED)
                 }
                 SyncStateDto::HistoryRewritten => {
-                    format!("{name}: the remote's history was rewritten")
+                    format!("{name}: the repository's history was rewritten")
                 }
                 SyncStateDto::LocalChangesRefused { reason, .. } => format!("{name}: {reason}"),
                 SyncStateDto::PushFailed { reason } => {

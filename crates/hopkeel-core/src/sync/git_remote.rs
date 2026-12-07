@@ -425,7 +425,9 @@ impl GitRemote {
         let id = repo.commit(None, &sig, &sig, "hopkeel ref", &tree, &[])?;
         let spec = format!("+{id}:{name}");
         match self.call(|url| Self::push_on(&mut repo.remote_anonymous(url)?, &[spec]))? {
-            Some(m) => Err(CoreError::Conflict(format!("remote refused {name}: {m}"))),
+            Some(m) => Err(CoreError::Conflict(format!(
+                "the repository refused {name}: {m}"
+            ))),
             None => Ok(()),
         }
     }
@@ -491,7 +493,7 @@ impl GitRemote {
         let spec = format!(":{name}");
         match self.call(|url| Self::push_on(&mut repo.remote_anonymous(url)?, &[spec]))? {
             Some(m) => Err(CoreError::Conflict(format!(
-                "remote refused deleting {name}: {m}"
+                "the repository refused deleting {name}: {m}"
             ))),
             None => Ok(()),
         }

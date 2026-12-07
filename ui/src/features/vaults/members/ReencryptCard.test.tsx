@@ -78,9 +78,13 @@ it("reencrypt_card_progress_done_failed", async () => {
   expect(useNotices.getState().items).toHaveLength(0);
 
   // Not pushed: the reason, who stays listed, Retry syncs; an action item with Retry.
-  act(() => onReencrypt(ev({ phase: "failed", reason: "The push failed: remote ahead" })));
+  act(() =>
+    onReencrypt(ev({ phase: "failed", reason: "The push failed: the repository has changes you don't have yet" })),
+  );
   expect(card).toHaveTextContent("Re-encryption not sent");
-  expect(card).toHaveTextContent("remote ahead old-laptop stays on the member list until this succeeds.");
+  expect(card).toHaveTextContent(
+    "the repository has changes you don't have yet old-laptop stays on the member list until this succeeds.",
+  );
   await user.click(within(card).getByRole("button", { name: "Retry" }));
   expect(commands.syncNow).toHaveBeenCalledWith("t1");
   // The log is Activity (review M3): a team vault has no Changes section.

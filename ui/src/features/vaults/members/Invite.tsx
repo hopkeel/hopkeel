@@ -111,7 +111,7 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
           {err}
         </Callout>
       )}
-      <Callout icon="info">First give them access to the vault on your sync server.</Callout>
+      <Callout icon="info">First give them access to the vault's repository.</Callout>
       <SecCard title="Who is this for?">
         <label>
           Name

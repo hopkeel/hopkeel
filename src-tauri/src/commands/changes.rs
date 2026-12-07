@@ -264,7 +264,7 @@ fn summary_line(f: &FileDiff) -> String {
 /// Why a change is not verified, for its card title.
 pub(super) fn reason_text(r: &Reason, merge: bool) -> String {
     match r {
-        Reason::NoManifest if merge => "Merged on the sync server, not signed by a member".into(),
+        Reason::NoManifest if merge => "Merged in the repository, not signed by a member".into(),
         Reason::NoManifest => "File edited outside Hopkeel".into(),
         Reason::BadSignature => "Its signature doesn't check out".into(),
         Reason::UnknownDevice => "Signed by a device this vault doesn't list".into(),
@@ -687,7 +687,7 @@ impl AppState {
             let trust = o
                 .trust
                 .as_mut()
-                .ok_or_else(|| AppError::invalid("this vault has no remote"))?;
+                .ok_or_else(|| AppError::invalid("this vault has no repository"))?;
             let before = trust.accepted.clone();
             let out = f(&mut o.vault, trust, &keys, &conflicts);
             // Saved even when `f` failed after moving the trusted head. An acceptance that can't be
@@ -766,7 +766,7 @@ impl AppState {
             let trust = o
                 .trust
                 .as_ref()
-                .ok_or_else(|| AppError::invalid("this vault has no remote"))?;
+                .ok_or_else(|| AppError::invalid("this vault has no repository"))?;
             let cx = Ctx::new(&o.vault, trust, &u.keys)?
                 .ok_or_else(|| AppError::invalid("this vault has no history"))?;
             let st = cx.st;
@@ -961,7 +961,7 @@ impl AppState {
             let trust = o
                 .trust
                 .as_ref()
-                .ok_or_else(|| AppError::invalid("this vault has no remote"))?;
+                .ok_or_else(|| AppError::invalid("this vault has no repository"))?;
             if !review::pending(&o.vault, trust)?
                 .iter()
                 .any(|(x, _)| *x == c)

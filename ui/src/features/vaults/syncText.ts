@@ -22,7 +22,7 @@ export function syncText(s: SyncStateDto): { label: string; detail?: string; ton
     case "HistoryRewritten":
       return { label: "History rewritten", tone: "warn" };
     case "LocalOnly":
-      return { label: "Local only", detail: "no remote", tone: "off" };
+      return { label: "Local only", detail: "no repository", tone: "off" };
     case "Paused":
       return { label: "Paused", detail: "changes stay on this computer", tone: "off" };
     case "NotSynced":

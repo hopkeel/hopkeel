@@ -51,7 +51,7 @@ export function PairForm({
   const [gapErr, setGapErr] = useState<string | null>(null);
   const caWanted = link?.ca ?? null;
   const gap =
-    (!url.trim() ? "Enter your personal vault's sync address" : null) ??
+    (!url.trim() ? "Enter your personal vault's repository address" : null) ??
     signInGap(url, signin) ??
     (caWanted && !pem ? "Choose the server's certificate the link names" : null) ??
     (caWanted && pem?.fp !== caWanted ? "That certificate isn't the one the link names" : null) ??
@@ -76,11 +76,11 @@ export function PairForm({
     <form className="card pair-card" onSubmit={submit} aria-labelledby="pair-h">
       <h1 id="pair-h">Pair this device</h1>
       <p>
-        Add this computer to the Hopkeel you use on another device. It joins through your personal vault's git remote;
+        Add this computer to the Hopkeel you use on another device. It joins through your personal vault's repository;
         that device approves it.
       </p>
       <label>
-        Personal vault sync address
+        Personal vault repository address
         <input
           type="text"
           className="mono"
@@ -140,7 +140,7 @@ export function PairForm({
       )}
       <div className="row">
         <button className="btn btn-primary" type="submit" disabled={busy}>
-          {busy ? "Reaching your remote…" : "Start pairing"}
+          {busy ? "Reaching your repository…" : "Start pairing"}
         </button>
         <button className="btn" type="button" disabled={busy} onClick={onBack}>
           Back

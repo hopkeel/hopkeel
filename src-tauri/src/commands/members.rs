@@ -172,7 +172,7 @@ fn not_pushed(s: &SyncStateDto) -> String {
         SyncStateDto::WaitingForReview { .. } => {
             "Incoming changes wait for review; sending waits with them.".into()
         }
-        SyncStateDto::HistoryRewritten => "The remote's history was rewritten.".into(),
+        SyncStateDto::HistoryRewritten => "The repository's history was rewritten.".into(),
         SyncStateDto::Paused => "Sync is paused for this vault.".into(),
         _ => "It wasn't sent yet; nothing was lost.".into(),
     }
@@ -1152,14 +1152,14 @@ mod tests {
             .after_round(
                 v,
                 &SyncStateDto::PushFailed {
-                    reason: "remote ahead".into(),
+                    reason: "the repository has changes you don't have yet".into(),
                 },
                 &rr(&[], false),
                 2,
             )
             .unwrap();
         assert!(
-            matches!(&e.phase, ReencryptPhase::Failed { reason } if reason.contains("remote ahead"))
+            matches!(&e.phase, ReencryptPhase::Failed { reason } if reason.contains("the repository has changes you don't have yet"))
         );
         assert_eq!(e.rotate.len(), 1, "the rotation list stays with it");
         let e = r

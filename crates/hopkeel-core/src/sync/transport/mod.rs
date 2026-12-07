@@ -46,7 +46,7 @@ pub enum RemoteUrl {
 }
 
 fn bad(why: &str) -> CoreError {
-    CoreError::InvalidInput(format!("remote URL: {why}"))
+    CoreError::InvalidInput(format!("repository address: {why}"))
 }
 
 /// `host[:port]` or `[v6][:port]` → (host, port); `None` port when absent.

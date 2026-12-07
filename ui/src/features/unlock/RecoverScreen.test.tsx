@@ -118,7 +118,7 @@ it("when recovery turned two-step unlock off or missed the remote, it says so be
   expect(await screen.findByRole("status")).toHaveTextContent(
     "Two-step unlock was turned off by recovery. Turn it on again in Settings.",
   );
-  expect(screen.getByText(/couldn't reach your remote first/)).toBeInTheDocument();
+  expect(screen.getByText(/couldn't reach your repository first/)).toBeInTheDocument();
   expect(onUnlocked).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(onUnlocked).toHaveBeenCalled();

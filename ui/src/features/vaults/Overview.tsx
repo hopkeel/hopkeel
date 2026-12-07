@@ -142,7 +142,7 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
       </Card>
       <Card title="This vault">
         <dl className="v-kv">
-          <dt>Remote</dt>
+          <dt>Repository</dt>
           <dd className="mono">{s.remote ?? "None"}</dd>
           <dt>Hosts</dt>
           <dd>
@@ -188,7 +188,7 @@ function ReplaceRemote({ s }: Readonly<{ s: VaultSummaryDto }>) {
   const seen = s.state.type === "HistoryRewritten";
   return (
     <Card
-      title="Replace the remote's history"
+      title="Replace the repository's history"
       warn
       action={
         seen ? (
@@ -204,13 +204,13 @@ function ReplaceRemote({ s }: Readonly<{ s: VaultSummaryDto }>) {
     >
       <span className="dim small">
         {seen
-          ? "Your vault started again on this computer. The remote still holds the old history until you replace it."
-          : "Your vault started again on this computer. Sync once so Hopkeel can check the remote, then replace its history."}
+          ? "Your vault started again on this computer. The repository still holds the old history until you replace it."
+          : "Your vault started again on this computer. Sync once so Hopkeel can check the repository, then replace its history."}
       </span>
       {ask && (
         <Confirm
-          title="Replace the remote's history with this computer's?"
-          body="The old history on the remote is overwritten; a copy stays on this computer. Devices still on the old history stop syncing until they're paired again."
+          title="Replace the repository's history with this computer's?"
+          body="The old history in the repository is overwritten; a copy stays on this computer. Devices still on the old history stop syncing until they're paired again."
           action="Replace history"
           typed={s.name}
           onClose={() => setAsk(false)}

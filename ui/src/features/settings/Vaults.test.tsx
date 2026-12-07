@@ -60,7 +60,7 @@ it("vaults_table_lists_each_vault_with_remote_role_and_sync", () => {
   expect(t.map((c) => c.textContent)).toEqual(["Platform team", team.remote, "Admin", "Up to date", ""]);
   expect(screen.getAllByRole("columnheader").map((c) => c.textContent)).toEqual([
     "Vault",
-    "Remote",
+    "Repository",
     "You",
     "Sync",
     "Actions",
@@ -75,7 +75,7 @@ it("the_row_menu_matches_the_vault_heading_menu", async () => {
     within(menu)
       .getAllByRole("menuitem")
       .map((i) => i.textContent),
-  ).toEqual(["Open vault", "Sync now", "Copy remote URL", "Remove from this computer…"]);
+  ).toEqual(["Open vault", "Sync now", "Copy repository address", "Remove from this computer…"]);
   await userEvent.click(within(menu).getByRole("menuitem", { name: "Sync now" }));
   expect(commands.syncNow).toHaveBeenCalledWith("t1");
   await userEvent.click(screen.getByRole("button", { name: "More actions for Platform team" }));
@@ -142,9 +142,9 @@ it("personal_menu_offers_add_a_remote_and_show_in_hosts", async () => {
   useUi.setState({ active: "tool:settings" });
   render(<Vaults />);
   const menu = await items("Personal");
-  expect(menu.map((i) => i.textContent)).toEqual(["Add a remote…", "Show in Hosts"]);
+  expect(menu.map((i) => i.textContent)).toEqual(["Back up to a repository…", "Show in Hosts"]);
   expect(document.querySelectorAll("[role=menu] [role=separator]")).toHaveLength(1);
-  await userEvent.click(screen.getByRole("menuitem", { name: "Add a remote…" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "Back up to a repository…" }));
   expect(useUi.getState().editor).toEqual({ kind: "remote" });
   await userEvent.click((await items("Personal"))[1] as HTMLElement);
   expect(useUi.getState().active).toBe("hosts");
@@ -168,23 +168,23 @@ it("personal_menu_with_a_remote_syncs_copies_and_removes_after_confirm", async (
   render(<Vaults />);
   expect(screen.getAllByRole("row")[1]).toHaveTextContent(url);
   const menu = await items("Personal");
-  expect(menu.map((i) => i.textContent)).toEqual(["Sync now", "Copy remote URL", "Remove remote…"]);
+  expect(menu.map((i) => i.textContent)).toEqual(["Sync now", "Copy repository address", "Disconnect the repository…"]);
   // Nothing is deleted: not styled as destructive.
   expect(menu[2]?.className).not.toMatch(/danger/);
   await userEvent.click(menu[0] as HTMLElement);
   expect(commands.syncNow).toHaveBeenCalledWith("p");
   await userEvent.click((await items("Personal"))[2] as HTMLElement);
   const dlg = await screen.findByRole("dialog");
-  expect(within(dlg).getByRole("heading")).toHaveTextContent("Stop syncing Personal with this remote?");
-  expect(dlg).toHaveTextContent("Your vault stays on this computer and nothing on the sync server is changed.");
+  expect(within(dlg).getByRole("heading")).toHaveTextContent("Disconnect Personal from its repository?");
+  expect(dlg).toHaveTextContent("Your vault stays on this computer and nothing in the repository is changed.");
   // Nothing is deleted: the confirm's button is not destructive either.
-  expect(within(dlg).getByRole("button", { name: "Remove remote" })).not.toHaveClass("btn-danger");
+  expect(within(dlg).getByRole("button", { name: "Disconnect" })).not.toHaveClass("btn-danger");
   await userEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));
   expect(commands.removePersonalRemote).not.toHaveBeenCalled();
   await userEvent.click((await items("Personal"))[2] as HTMLElement);
   await userEvent.click(
     within(await screen.findByRole("dialog")).getByRole("button", {
-      name: "Remove remote",
+      name: "Disconnect",
     }),
   );
   expect(commands.removePersonalRemote).toHaveBeenCalledWith(true);

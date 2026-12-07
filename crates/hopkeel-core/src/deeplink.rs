@@ -64,7 +64,9 @@ pub fn parse(url: &str) -> Result<DeepLink> {
             }
             let url = get("url").ok_or_else(|| refuse("a pair link names the vault's url"))?;
             if matches!(RemoteUrl::parse(&url)?, RemoteUrl::Local(_)) {
-                return Err(refuse("a pair link's url is an ssh or https remote"));
+                return Err(refuse(
+                    "a pair link's url is an ssh or https repository address",
+                ));
             }
             let ca = get("ca");
             let fp_ok = |f: &str| {

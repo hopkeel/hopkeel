@@ -262,7 +262,7 @@ pub(crate) fn parse_join_query(q: &str) -> Result<InviteText> {
     let url = get("url").ok_or_else(|| bad("the invite has no url"))?;
     RemoteUrl::parse(url)?;
     if matches!(RemoteUrl::parse(url)?, RemoteUrl::Local(_)) {
-        return Err(bad("an invite's url is an ssh or https remote"));
+        return Err(bad("an invite's url is an ssh or https repository address"));
     }
     let ca = get("ca").map(str::to_owned);
     if ca

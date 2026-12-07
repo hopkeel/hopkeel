@@ -46,7 +46,7 @@ export function Vaults() {
         <thead>
           <tr>
             <th>Vault</th>
-            <th>Remote</th>
+            <th>Repository</th>
             <th>You</th>
             <th>Sync</th>
             <th>
@@ -104,7 +104,7 @@ export function Vaults() {
             <label className="set-label" htmlFor="set-sync-every">
               Sync every
             </label>
-            <span className="set-note">Get, verify and send each vault with a remote.</span>
+            <span className="set-note">Get, verify and send each vault with a repository.</span>
           </div>
           <select
             id="set-sync-every"
@@ -137,9 +137,9 @@ export function Vaults() {
       </div>
       {removing !== null && (
         <Confirm
-          title={`Stop syncing ${removing} with this remote?`}
-          body="Your vault stays on this computer and nothing on the sync server is changed."
-          action="Remove remote"
+          title={`Disconnect ${removing} from its repository?`}
+          body="Your vault stays on this computer and nothing in the repository is changed."
+          action="Disconnect"
           tone="primary"
           onConfirm={async () => {
             try {

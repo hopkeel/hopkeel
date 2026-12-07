@@ -396,8 +396,8 @@ pub(crate) fn check_form(f: AddVaultForm) -> Result<(String, Signin, Option<Stri
     );
     if !ok {
         return Err(AppError::invalid(match parsed {
-            RemoteUrl::Ssh { .. } => "an ssh remote signs in with the SSH agent or an identity",
-            _ => "an https remote signs in with a token or the git credential helper",
+            RemoteUrl::Ssh { .. } => "an ssh repository signs in with the SSH agent or an identity",
+            _ => "an https repository signs in with a token or the git credential helper",
         }));
     }
     let ca = match parsed {
@@ -722,12 +722,12 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        log_open_failure("personal remote", &AppError::from(err).kind);
+                        log_open_failure("personal repository", &AppError::from(err).kind);
                         if let Some(o) = vaults.get_mut(e.id) {
                             o.attention = Some(SyncAttention::Error {
                                 kind: "Damaged".into(),
                                 message:
-                                    "Sync setup is damaged \u{2014} remove and add the remote again"
+                                    "Sync setup is damaged \u{2014} remove and add the repository again"
                                         .into(),
                             });
                         }
@@ -840,7 +840,7 @@ impl AppState {
                         .await?;
                         hop.identity = Some(id);
                     }
-                    _ => return Err(AppError::invalid("an ssh remote needs ssh sign-in")),
+                    _ => return Err(AppError::invalid("an ssh repository needs ssh sign-in")),
                 }
                 // Before setup (a device pairing) there is no vault: the host keys the user
                 // accepted while pairing (held in memory) and the user's known_hosts.
@@ -888,7 +888,7 @@ impl AppState {
                         user: https_user(u).unwrap_or_else(|| "hopkeel".into()),
                         token: t.clone(),
                     },
-                    _ => return Err(AppError::invalid("an https remote needs https sign-in")),
+                    _ => return Err(AppError::invalid("an https repository needs https sign-in")),
                 };
                 (None, Some(HttpsCtx { ca_pem, cred }))
             }
@@ -1082,7 +1082,7 @@ impl AppState {
             if out.state == SyncState::HistoryRewritten {
                 return Err(AppError::new(
                     "Conflict",
-                    "the remote's history does not start from its anchor",
+                    "the repository's history does not start from its anchor",
                 ));
             }
             let to = self.paths.teams.join(id.to_string());
@@ -1346,7 +1346,7 @@ impl AppState {
         if has {
             return Err(AppError::new(
                 "Conflict",
-                "the personal vault already has a remote",
+                "the personal vault already has a repository",
             ));
         }
         let helper = ApprovedSlot::default();
@@ -1505,7 +1505,7 @@ impl AppState {
     /// trust file go; the vault and the repository stay as they are.
     pub fn remove_personal_remote(&self, confirm: bool) -> Result<()> {
         if !confirm {
-            return Err(AppError::invalid("confirm removing the remote"));
+            return Err(AppError::invalid("confirm removing the repository"));
         }
         let pid = self.with(|u| Ok(u.vaults.personal().id()))?;
         let _run = self
@@ -1517,7 +1517,7 @@ impl AppState {
             let e = reg
                 .get(pid)
                 .cloned()
-                .ok_or_else(|| AppError::invalid("the personal vault has no remote"))?;
+                .ok_or_else(|| AppError::invalid("the personal vault has no repository"))?;
             reg.vaults.retain(|e| e.id != pid);
             reg.save(&self.paths.registry)?;
             if let Some(o) = u.vaults.get_mut(pid) {
@@ -1816,7 +1816,7 @@ impl AppState {
             ) {
                 return Err(AppError::new(
                     "Conflict",
-                    "send your version only when the remote's history was rewritten",
+                    "send your version only when the repository's history was rewritten",
                 ));
             }
             Ok(())
@@ -1876,7 +1876,9 @@ impl AppState {
             };
             match pushed {
                 Ok(Ok(PushOutcome::Pushed)) => {}
-                Ok(Ok(PushOutcome::RemoteAhead)) => failed(out, "remote ahead".into()),
+                Ok(Ok(PushOutcome::RemoteAhead)) => {
+                    failed(out, "the repository has changes you don't have yet".into())
+                }
                 Ok(Ok(PushOutcome::Rejected(m))) => failed(out, m),
                 Ok(Err(e)) if net_down(&e) => {
                     out.state = SyncState::Offline { queued: out.pushed };
@@ -1920,7 +1922,7 @@ impl AppState {
                 let mut t = o
                     .trust
                     .clone()
-                    .ok_or_else(|| AppError::new("Removed", "the vault has no remote"))?;
+                    .ok_or_else(|| AppError::new("Removed", "the vault has no repository"))?;
                 // `Deferred` records the push and answers Pushed: it is sent below.
                 let _ = engine::push_my_version(&mut o.vault, &*d2, &mut t)?;
                 Ok(t)
@@ -1943,7 +1945,7 @@ impl AppState {
             PushOutcome::RemoteAhead => {
                 return Err(AppError::new(
                     "Conflict",
-                    "the remote changed meanwhile: sync, then look again",
+                    "the repository changed meanwhile: sync, then look again",
                 ))
             }
             PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
@@ -2303,7 +2305,7 @@ fn engine_round<P: SyncProvider + ?Sized>(
     op: Op,
     conflicts: &Path,
 ) -> Result<engine::SyncOutcome> {
-    let no_remote = || AppError::new("Removed", "the vault has no remote");
+    let no_remote = || AppError::new("Removed", "the vault has no repository");
     if op == Op::PushMine {
         let trust = o.trust.as_mut().ok_or_else(no_remote)?;
         match engine::push_my_version(&mut o.vault, remote, trust)? {
@@ -2311,7 +2313,7 @@ fn engine_round<P: SyncProvider + ?Sized>(
             PushOutcome::RemoteAhead => {
                 return Err(AppError::new(
                     "Conflict",
-                    "the remote changed meanwhile: sync, then look again",
+                    "the repository changed meanwhile: sync, then look again",
                 ))
             }
             PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
@@ -2395,7 +2397,7 @@ fn setup_push_error(r: hopkeel_core::Result<PushOutcome>) -> Result<()> {
         Ok(PushOutcome::Pushed) => Ok(()),
         Ok(PushOutcome::RemoteAhead) => Err(AppError::new(
             "RemoteAhead",
-            "The sync server's copy changed while setting up. Nothing was sent \u{2014} try again.",
+            "The repository changed while setting up. Nothing was sent \u{2014} try again.",
         )),
         Ok(PushOutcome::Rejected(m)) => Err(AppError::new(
             "PushFailed",
@@ -2530,7 +2532,7 @@ pub(crate) struct Round {
 }
 
 /// Why a vault refuses a remote whose history shares nothing with its own.
-pub const UNRELATED: &str = "the remote holds an unrelated history (another device sent a vault history this one replaced): nothing was applied";
+pub const UNRELATED: &str = "the repository holds an unrelated history (another device sent a vault history this one replaced): nothing was applied";
 
 impl Round {
     pub(crate) fn of(state: SyncStateDto) -> Self {
@@ -4090,7 +4092,7 @@ pub(crate) mod tests {
             (e.kind.as_str(), e.message.as_str()),
             (
                 "RemoteAhead",
-                "The sync server's copy changed while setting up. Nothing was sent \u{2014} try again."
+                "The repository changed while setting up. Nothing was sent \u{2014} try again."
             )
         );
         let e = setup_push_error(Err(hopkeel_core::CoreError::Timeout)).unwrap_err();
@@ -4180,7 +4182,8 @@ pub(crate) mod tests {
             me.attention,
             Some(SyncAttention::Error {
                 kind: "Damaged".into(),
-                message: "Sync setup is damaged \u{2014} remove and add the remote again".into(),
+                message: "Sync setup is damaged \u{2014} remove and add the repository again"
+                    .into(),
             })
         );
         s.remove_personal_remote(true).unwrap();
@@ -4207,7 +4210,8 @@ pub(crate) mod tests {
             s.list_vaults().unwrap()[0].attention,
             Some(SyncAttention::Error {
                 kind: "Damaged".into(),
-                message: "Sync setup is damaged \u{2014} remove and add the remote again".into(),
+                message: "Sync setup is damaged \u{2014} remove and add the repository again"
+                    .into(),
             })
         );
     }

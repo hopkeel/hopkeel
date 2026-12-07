@@ -116,7 +116,7 @@ pub trait SyncProvider: Send + Sync {
     ) -> Result<PushOutcome> {
         let _ = (s, head, lease, keep);
         Err(crate::CoreError::InvalidInput(
-            "this remote can't keep the tip a push replaces".into(),
+            "this repository can't keep the tip a push replaces".into(),
         ))
     }
     /// Store `bytes` on the remote at ref `name` (under `refs/hopkeel/`), replacing what is there.

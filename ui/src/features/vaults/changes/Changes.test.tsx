@@ -26,7 +26,7 @@ const change = (over: Partial<ChangeDto> = {}): ChangeDto => ({
   short: "9c1e04a",
   kind: "unverified",
   who: null,
-  reason: "Merged on the sync server, not signed by a member",
+  reason: "Merged in the repository, not signed by a member",
   time: 1_700_000_000,
   summary: ["prod/api-1 · address changed"],
   security: ["address changed"],
@@ -71,7 +71,7 @@ beforeEach(() => {
 it("changes_cards_actions_order_and_viewer_variant", async () => {
   vi.mocked(commands.listChanges).mockResolvedValue(list(change()));
   const { unmount } = render(<Changes vault={vault} />);
-  const card = await screen.findByRole("article", { name: /^Unverified: Merged on the sync server/ });
+  const card = await screen.findByRole("article", { name: /^Unverified: Merged in the repository/ });
   const names = within(card)
     .getAllByRole("button")
     .map((b) => b.textContent);
@@ -203,7 +203,7 @@ it("keep_ignoring_on_the_diff_page_returns_to_the_list_and_focus_moves_on", asyn
   vi.mocked(commands.listChanges).mockResolvedValue(list([change(), other], "You · admin", { waiting: 2 }));
   vi.mocked(commands.changeDiff).mockResolvedValue({ change: change(), parents: [], files: [] });
   render(<Changes vault={vault} />);
-  const card = await screen.findByRole("article", { name: /Merged on the sync server/ });
+  const card = await screen.findByRole("article", { name: /Merged in the repository/ });
   await userEvent.click(within(card).getByRole("button", { name: "View diff" }));
   await screen.findByRole("heading", { level: 2 });
   vi.mocked(commands.listChanges).mockResolvedValue(list(other, "You · admin", { ignored: 1 }));
@@ -273,7 +273,7 @@ it("a_change_too_large_for_a_vault_offers_only_view_and_ignore_and_blocks_accept
       .map((x) => x.textContent),
   ).toEqual(["", "View diff", "Keep ignoring"]);
   expect(within(b).getByText(/Ask whoever sent it to remove it/)).toBeInTheDocument();
-  const other = screen.getByRole("article", { name: /Merged on the sync server/ });
+  const other = screen.getByRole("article", { name: /Merged in the repository/ });
   // Accepting (and why it is blocked) lives in the Sync center now.
   expect(within(other).queryByRole("button", { name: "Accept for me only" })).toBeNull();
   expect(within(other).getByRole("button", { name: "Review in Sync center" })).toBeEnabled();

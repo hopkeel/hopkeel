@@ -58,7 +58,7 @@ it("a pair link opens Pair this device prefilled, behind the start screen, and s
   link.mockResolvedValueOnce({ type: "Pair", url: "git@git.example.com:you/hopkeel-personal.git", ca: null });
   render(<SetupScreen onDone={() => {}} onPaired={() => {}} />);
   expect(await screen.findByRole("heading", { name: "Pair this device" })).toBeInTheDocument();
-  expect(screen.getByLabelText("Personal vault sync address")).toHaveValue(
+  expect(screen.getByLabelText("Personal vault repository address")).toHaveValue(
     "git@git.example.com:you/hopkeel-personal.git",
   );
   expect(setup).not.toHaveBeenCalled();

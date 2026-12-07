@@ -280,7 +280,7 @@ it("invite_shows_the_code_and_text_once_and_copies_the_text", async () => {
   const onClose = vi.fn();
   const { unmount } = render(<Invite vaultId="t1" onClose={onClose} />);
   let fly = screen.getByRole("dialog", { name: "Invite person" });
-  expect(fly).toHaveTextContent("First give them access to the vault on your sync server.");
+  expect(fly).toHaveTextContent("First give them access to the vault's repository.");
   await user.type(within(fly).getByRole("textbox", { name: "Name" }), "Marco");
   expect(fly).toHaveTextContent("They join as a member: they can see and change every host, key and password");
   await user.click(within(fly).getByRole("button", { name: "Create invite" }));
@@ -468,6 +468,6 @@ it("members_page_says_who_can_see_what", async () => {
   await screen.findByRole("table", { name: "Members" });
   const who = screen.getByRole("region", { name: "Who can see what" });
   expect(who).toHaveTextContent(
-    "Every member can see and change everything in this vault. Anyone with access to the sync address can see host names, addresses, usernames and who is on the team; passwords, keys and one-time code secrets stay encrypted to members' devices. If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
+    "Every member can see and change everything in this vault. Anyone with access to the repository can see host names, addresses, usernames and who is on the team; passwords, keys and one-time code secrets stay encrypted to members' devices. If someone leaves, they keep what they could read until then, so Hopkeel lists those credentials to change.",
   );
 });

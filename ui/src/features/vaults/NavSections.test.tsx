@@ -129,7 +129,7 @@ it("the vault heading's right-click menu matches the board", async () => {
     within(menu)
       .getAllByRole("menuitem")
       .map((i) => i.textContent),
-  ).toEqual(["Open vault", "Sync now", "Copy remote URL", "Remove from this computer…"]);
+  ).toEqual(["Open vault", "Sync now", "Copy repository address", "Remove from this computer…"]);
 });
 
 it("new host sends the vault the nav is in, and waits while the vault is unknown", async () => {

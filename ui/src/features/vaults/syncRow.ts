@@ -66,7 +66,7 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
       return {
         kind: "loud",
         tone: "danger",
-        title: "The remote's history was rewritten",
+        title: "The repository's history was rewritten",
         detail: "Nothing was applied or sent",
         buttons: [{ id: "whatnow", label: "What now?" }],
       };
@@ -101,7 +101,7 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
       kind: "loud",
       tone: "warn",
       title: "Sign in to sync",
-      detail: "Hopkeel needs your answer to reach the remote",
+      detail: "Hopkeel needs your answer to reach the repository",
       buttons: [{ id: "signin", label: "Sync now" }],
     };
   if (a?.type === "Error")

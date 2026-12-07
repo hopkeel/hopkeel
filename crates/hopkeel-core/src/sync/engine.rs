@@ -165,15 +165,15 @@ pub fn clone_remote<P: SyncProvider + ?Sized>(
     let store = p.clone_into(dir)?;
     let tip = store
         .get_ref(INCOMING)?
-        .ok_or_else(|| CoreError::NotFound("the remote has no vault yet".into()))?;
+        .ok_or_else(|| CoreError::NotFound("the repository has no vault yet".into()))?;
     if let Some(path) = oversized_in(&*store, None, &tip)? {
         return Err(CoreError::InvalidInput(format!(
-            "the remote holds a file too large for a vault: {path:?}"
+            "the repository holds a file too large for a vault: {path:?}"
         )));
     }
     let meta = store
         .read_at(&tip, crate::policy::META_FILE)?
-        .ok_or_else(|| CoreError::Parse("the remote has no vault.toml".into()))?;
+        .ok_or_else(|| CoreError::Parse("the repository has no vault.toml".into()))?;
     let vault = vault_id(&meta)?;
     let first_use = first_use(&*store, &tip, me)?;
     Ok(Cloned {
@@ -218,16 +218,16 @@ pub fn checkout_trusted(
         .ok_or_else(|| CoreError::NotFound("nothing fetched".into()))?;
     if let Some(path) = oversized_in(store, trust.trusted_head.as_ref(), &tip)? {
         return Err(CoreError::InvalidInput(format!(
-            "the remote holds a file too large for a vault: {path:?}"
+            "the repository holds a file too large for a vault: {path:?}"
         )));
     }
     let a = advance(&*store, trust, &tip)?;
     if a.rewritten {
         return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
     }
-    let head = a
-        .new_head
-        .ok_or_else(|| CoreError::NotFound("nothing in the remote's history is trusted".into()))?;
+    let head = a.new_head.ok_or_else(|| {
+        CoreError::NotFound("nothing in the repository's history is trusted".into())
+    })?;
     let applied = store.range(store.head()?.as_ref(), &head)?;
     store.fast_forward(&head)?;
     let state = if a.unverified.is_empty() {
@@ -414,7 +414,7 @@ pub fn remove_refused<P: SyncProvider + ?Sized>(
     let fetched = p.fetch(v.repo_mut()?)?;
     if fetched.as_ref() != Some(tip) {
         return Err(CoreError::Conflict(
-            "the sync server changed since you looked: look again".into(),
+            "the repository changed since you looked: look again".into(),
         ));
     }
     let mut out = after_fetch(v, p, trust, signer, conflicts_dir, fetched, Some(tip))?;
@@ -808,7 +808,7 @@ pub fn push_my_version<P: SyncProvider + ?Sized>(
     };
     if !rewritten {
         return Err(CoreError::Conflict(
-            "the remote's history is not rewritten any more: sync instead".into(),
+            "the repository's history is not rewritten any more: sync instead".into(),
         ));
     }
     let out = p.push(store, &head, tip.as_ref())?;
@@ -896,9 +896,9 @@ fn first_push<P: SyncProvider + ?Sized>(
             pushed: n,
             ..SyncOutcome::new(SyncState::UpToDate)
         },
-        Ok(PushOutcome::RemoteAhead) => {
-            SyncOutcome::new(SyncState::PushFailed("remote ahead".into()))
-        }
+        Ok(PushOutcome::RemoteAhead) => SyncOutcome::new(SyncState::PushFailed(
+            "the repository has changes you don't have yet".into(),
+        )),
         Ok(PushOutcome::Rejected(m)) => SyncOutcome::new(SyncState::PushFailed(m)),
         Err(e) if offline(&e) => SyncOutcome::new(SyncState::Offline { queued: n }),
         Err(e) => return Err(e),
@@ -1049,7 +1049,9 @@ fn push_own<P: SyncProvider + ?Sized>(
     };
     Ok(match pushed {
         Ok(PushOutcome::Pushed) => Pushed::Count(n),
-        Ok(PushOutcome::RemoteAhead) => Pushed::Failed("remote ahead".into()),
+        Ok(PushOutcome::RemoteAhead) => {
+            Pushed::Failed("the repository has changes you don't have yet".into())
+        }
         Ok(PushOutcome::Rejected(m)) => Pushed::Failed(m),
         Err(e) if offline(&e) => Pushed::Offline(n),
         Err(e) => return Err(e),
@@ -1072,7 +1074,7 @@ fn merge_in(
         .ok_or_else(|| CoreError::Conflict("nothing to merge into".into()))?;
     let base = store
         .merge_base(&head, theirs)?
-        .ok_or_else(|| CoreError::Conflict("the remote's history is unrelated".into()))?;
+        .ok_or_else(|| CoreError::Conflict("the repository's history is unrelated".into()))?;
     let mut files = BTreeMap::new();
     let mut conflicts = vec![];
     let mut took_theirs = false;

@@ -8,11 +8,11 @@ import { canSync, openSyncSettings } from "./vaultActions";
 
 const WHY: Partial<Record<string, string>> = {
   UpToDate: "Everything on this computer is synced.",
-  Offline: "Can't reach the remote. Edits wait on this computer and sync when it's back.",
+  Offline: "Can't reach the repository. Edits wait on this computer and sync when it's back.",
   Behind: "Fetched and verified; the incoming changes apply on the next sync.",
   PushFailed: "Hopkeel gets and checks the new changes, then sends again on its own.",
   Paused: "Sync paused. Your edits wait on this computer.",
-  LocalOnly: "This vault has no remote; it lives on this computer.",
+  LocalOnly: "This vault has no repository; it lives on this computer.",
   NotSynced: "Not synced since you unlocked.",
   HistoryRewritten:
     "Someone replaced the vault's history on {server}. Hopkeel keeps using the version you trust and won't send. Ask an admin to check {server}.",
@@ -51,7 +51,7 @@ export function SyncPopover({
     v.attention?.type === "Error"
       ? v.attention.message
       : v.attention
-        ? "Hopkeel needs your answer to reach the remote. Sync now asks."
+        ? "Hopkeel needs your answer to reach the repository. Sync now asks."
         : v.state.type === "PushFailed"
           ? `${v.state.reason}. ${WHY.PushFailed ?? ""}`
           : WHY[v.state.type]?.split("{server}").join(serverName(v.remote));

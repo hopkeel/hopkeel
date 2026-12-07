@@ -135,8 +135,8 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
     >
       {err && (
         <Callout tone="warn" className="v-fail" role="alert">
-          <b>Couldn't join: {err}.</b> Check your sign-in and that the admin gave you access on the sync server, then
-          try again. Nothing was saved.
+          <b>Couldn't join: {err}.</b> Check your sign-in and that the admin gave you access to the repository, then try
+          again. Nothing was saved.
         </Callout>
       )}
       <p className="dim">Paste the invite you were sent, or open its link.</p>
@@ -168,7 +168,7 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
             </span>
           </div>
           <dl className="m-kv j-kv">
-            <dt>Sync address</dt>
+            <dt>Repository address</dt>
             <dd className="mono">{sum.url}</dd>
             <dt>Admin key</dt>
             <dd className="mono">{sum.admin}</dd>
@@ -176,7 +176,7 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
         </section>
       )}
       {sum && (
-        <SecCard title="Sign in to the remote">
+        <SecCard title="Sign in to the repository">
           <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
         </SecCard>
       )}

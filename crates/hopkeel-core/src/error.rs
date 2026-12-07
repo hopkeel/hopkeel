@@ -69,7 +69,7 @@ pub enum CoreError {
     Unavailable(String),
     /// A sync remote refused or failed the exchange (HTTP status, TLS, redirect, protocol).
     /// Never carries credentials.
-    #[error("the sync server failed: {0}")]
+    #[error("the repository failed: {0}")]
     Remote(String),
     /// This device is not listed in the team vault's members: it is open read-only.
     #[error("this device is not a member of the vault")]

@@ -532,7 +532,7 @@ impl AppState {
         let entry = Registry::load(&self.paths.registry)?
             .get(id)
             .cloned()
-            .ok_or_else(|| AppError::invalid("only a team vault with a remote has invites"))?;
+            .ok_or_else(|| AppError::invalid("only a team vault with a repository has invites"))?;
         let admin_fp = self.with(|u| {
             let o = u
                 .vaults

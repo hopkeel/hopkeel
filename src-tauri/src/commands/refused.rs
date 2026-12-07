@@ -245,7 +245,7 @@ impl AppState {
             let trust = o
                 .trust
                 .as_ref()
-                .ok_or_else(|| AppError::invalid("this vault has no remote"))?;
+                .ok_or_else(|| AppError::invalid("this vault has no repository"))?;
             let (tip, items) = hopkeel_core::sync::refused_preview(&o.vault, trust)?
                 .ok_or_else(|| AppError::new("Conflict", "nothing is refused now: sync first"))?;
             guard(&self.remove_refused).insert(id, tip.clone());
