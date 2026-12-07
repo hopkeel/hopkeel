@@ -1,6 +1,6 @@
 [package]
 name = "hopkeel-git-transport"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "Apache-2.0"
 description = "The workspace's one sanctioned unsafe call (standards RS-04): registering libgit2 transports."

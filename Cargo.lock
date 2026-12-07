@@ -2535,7 +2535,7 @@ dependencies = [
 
 [[package]]
 name = "hopkeel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "age",
  "arboard",
@@ -2568,7 +2568,7 @@ dependencies = [
 
 [[package]]
 name = "hopkeel-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "age",
  "async-trait",
@@ -2614,7 +2614,7 @@ dependencies = [
 
 [[package]]
 name = "hopkeel-git-transport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "git2",
 ]

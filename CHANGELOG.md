@@ -6,6 +6,18 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-06
+
+### Fixed
+
+- **New devices can join older team vaults.** A team vault that an early test build of Hopkeel
+  had given folder access could not be added on a new device: the new copy refused the change
+  that turned folder access on, and every change after it, including the one that made the vault
+  standard again. A device that already had the vault was not affected. After updating, the new
+  device takes those changes at its next sync.
+
+## [0.1.0] - 2026-12-06
+
 ### Added
 
 - **Personal vault.** Hosts, identities, SSH keys and folders live in a vault where every
