@@ -384,7 +384,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0 296px; /* the bar actions (sync center, bell, views, rail) and the window buttons */
+  padding: 0 332px; /* the bar actions (sync center, bell, settings, views, rail) and the window buttons */
   pointer-events: none;
 }
 /* Narrower: the pill gives up exact centring before it gives up its words. */

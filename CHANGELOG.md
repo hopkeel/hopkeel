@@ -19,8 +19,21 @@ All notable changes to Hopkeel are recorded here. The format follows
   from Settings or from the lock screen ("Restore a backup…"). What you had before is kept as the
   newest backup, so a restore can be undone. The copies are on this computer's disk only; to keep
   one elsewhere, back up to a repository.
+- **A Settings button in the title bar.** A cog beside the bell opens Settings, and on macOS the app
+  menu has Settings… ⌘,. The settings icon is a toothed cog everywhere.
+- **More in the command palette.** Each team vault's Open, Sync now, Vault settings, Invite and
+  Members & access, and Add a device, Devices, Recovery key and Make a new recovery key, under their
+  own headings.
 
 ### Changed
+
+- **Member actions say why they're off.** On Members & access, Invite person, Add from key file and
+  each person's actions stay in view when this computer can't use them, greyed, with the reason and
+  what to do: only admins can, this computer isn't added yet (and on which device to add it), or the
+  vault is read-only here.
+- **One name for where vaults sync: repository.** "Remote", "sync address" and "sync server" are now
+  "repository" and "repository address" everywhere, in the app and its messages.
+- **The recovery key is in Settings › Security**, next to the passphrase, instead of Devices.
 
 - **Notes and warnings in dialogs share one look.** Notes, warnings and failure messages are now a
   soft fill with no outline: a neutral tint for notes, the amber notice tint for warnings, all at

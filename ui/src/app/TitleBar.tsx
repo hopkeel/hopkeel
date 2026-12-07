@@ -62,7 +62,9 @@ export function SearchPill({ onOpenPalette }: { onOpenPalette?: () => void }) {
       onClick={onOpenPalette}
     >
       <Icon name="search" />
-      Search or connect
+      <span>
+        Search<span className="pill-more"> or connect</span>
+      </span>
       <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
     </button>
   );

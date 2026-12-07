@@ -1189,6 +1189,9 @@ mockIPC(
       return { stdout, exit: 0, truncated: false, warning: null };
     }
     if (cmd in TWO_STEP_RESULTS) return TWO_STEP_RESULTS[cmd];
+    // Settings › Security's recovery key (F13), in any scene that shows it.
+    if (cmd === "my_keys") return { name: "You", devices: [], fingerprint: "", recovery: "SHA256:Rc7v Hn2q 9pXe 4LmT" };
+    if (cmd === "pending_recovery_updates") return [];
     if (cmd === "submit_unlock_code") {
       // Task 32: 000000 is wrong, 111111 locks out for 30 s, anything else unlocks.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};

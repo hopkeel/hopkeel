@@ -527,11 +527,13 @@
 }
 /* A narrow window (down to its 760 px minimum (720 before the bell took its 36 px)): the pill drops its key hint (still in aria-keyshortcuts and the
    palette) so Hosts, the active tab and "+N" keep room. 134 px: it gave the Sync center button its 36 px. */
+/* 98 px and just "Search": it gave Settings its 36 px (F5). */
 @media (max-width: 899px) {
   .cmd-pill {
-    width: 134px;
+    width: 98px;
   }
-  .cmd-pill kbd {
+  .cmd-pill kbd,
+  .cmd-pill .pill-more {
     display: none;
   }
 }

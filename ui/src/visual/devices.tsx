@@ -45,6 +45,15 @@ function devices(then?: (ready: () => void) => void): Scene {
     },
   };
 }
+function security(then: (ready: () => void) => void): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      useUi.getState().openTool("tool:settings");
+      click(".set-nav-item", "Security", () => when(".dv-rk", () => then(ready)));
+    },
+  };
+}
 const menuFor = (name: string, then: () => void) =>
   when<HTMLElement>(
     ".dv-page .m-t button",
@@ -108,9 +117,10 @@ function devicesScene(scene: string): Scene {
     return devices((ready) =>
       menuFor("work-laptop", () => click("[role=menuitem]", "Rename", done("[role=dialog] input", ready))),
     );
+  // The recovery key is in Security (F13); the scene names stay.
   if (scene === "devices-regen" || scene === "devices-regen-once")
-    return devices((ready) =>
-      click(".dv-page button", "Regenerate", () => {
+    return security((ready) =>
+      click(".set-page button", "Regenerate", () => {
         if (scene === "devices-regen") return done("[role=dialog] .callout", ready)();
         when<HTMLInputElement>("[role=dialog] .typed input", (i) => {
           type(i, "new key");

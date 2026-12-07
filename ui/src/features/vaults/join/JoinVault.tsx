@@ -168,7 +168,7 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
             </span>
           </div>
           <dl className="m-kv j-kv">
-            <dt>Repository address</dt>
+            <dt>Repository</dt>
             <dd className="mono">{sum.url}</dd>
             <dt>Admin key</dt>
             <dd className="mono">{sum.admin}</dd>
