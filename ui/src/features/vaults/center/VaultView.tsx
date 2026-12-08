@@ -16,8 +16,15 @@ import { needs, problemOf, serverLine, stateLine, type FixId } from "./words";
 
 /** When sync can't finish: what happened, what is safe, the one fix, and the details on request. A fill, no outline. */
 function ProblemBlock({ v, onDiscard }: Readonly<{ v: VaultSummaryDto; onDiscard: () => void }>) {
+  // Which words were copied, so a note for another refusal's words never shows.
+  const [copied, setCopied] = useState<{ said: string; ok: boolean } | null>(null);
   const p = problemOf(v);
   if (!p) return null;
+  const copy = (said: string) =>
+    copyText(said).then(
+      () => setCopied({ said, ok: true }),
+      () => setCopied({ said, ok: false }),
+    );
   const run: Record<FixId, () => void> = {
     sync: () => void runSyncNow(v.id),
     settings: () => openVault(v.id, "settings"),
@@ -39,7 +46,7 @@ function ProblemBlock({ v, onDiscard }: Readonly<{ v: VaultSummaryDto; onDiscard
             </button>
           )}
           {p.said && (
-            <button type="button" className="btn btn-sm" onClick={() => void copyText(p.said ?? "").catch(() => {})}>
+            <button type="button" className="btn btn-sm" onClick={() => void copy(p.said ?? "")}>
               Copy the server&apos;s message
             </button>
           )}
@@ -53,6 +60,11 @@ function ProblemBlock({ v, onDiscard }: Readonly<{ v: VaultSummaryDto; onDiscard
               <summary>Show details</summary>
               <span>{p.details}</span>
             </details>
+          )}
+          {p.said && (
+            <span role="status" className="sc-copied">
+              {copied?.said === p.said && (copied.ok ? "Copied" : "Couldn't copy")}
+            </span>
           )}
         </span>
       )}

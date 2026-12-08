@@ -30,8 +30,11 @@ const AUTH = /sign[- ]?in|auth|denied|token|credential|permission|\b40[13]\b/i;
 const pushAuth = (v: VaultSummaryDto) =>
   v.state.type === "PushFailed" && v.state.kind === "Other" && AUTH.test(v.state.reason);
 
-/** What a recognised refusal means and what to do (board UsabilityRefused); null for one the server words alone. */
-const REFUSED: Partial<Record<FailKindDto, { why: string; todo: string; fix: FixId }>> = {
+/** What a recognised refusal means and what to do (board UsabilityRefused); null for one the server words alone.
+ * A full Record, so a new kind fails the type check until it is worded here. */
+const REFUSED: Record<FailKindDto, { why: string; todo: string; fix: FixId } | null> = {
+  // Clears on its own: Hopkeel gets the new changes and sends again.
+  Ahead: null,
   Protected: {
     why: "The server only lets some accounts change main in this vault, and the one Hopkeel signs in with isn't one of them.",
     todo: "Ask a maintainer of {repo} to let that account push to main, or sign in with an account that can.",
@@ -57,6 +60,7 @@ const REFUSED: Partial<Record<FailKindDto, { why: string; todo: string; fix: Fix
     todo: "Remove the large file from the vault, or ask a maintainer to raise the limit.",
     fix: "sync",
   },
+  Other: null,
 };
 export function actionOf(v: VaultSummaryDto): VaultAct | null {
   const s = v.state.type;
@@ -160,7 +164,8 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
             safe:
               s.kind === "Ahead"
                 ? `Hopkeel gets and checks the new changes, then sends again on its own. ${kept("then")}`
-                : `${kept("once the server takes them")} The server's own words below say why.`,
+                : // The server sent no words of its own: the title is all there is to say why.
+                  kept("once the server takes them"),
             fix: { id: "sync", label: "Sync now" },
             details: s.reason,
           };

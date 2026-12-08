@@ -60,7 +60,8 @@ All notable changes to Hopkeel are recorded here. The format follows
   branch", not only "pre-receive hook declined". For the common refusals (a protected branch, an
   account without write access, history replacement turned off, an email rule, a file that's too
   large) it also says in plain words what happened and what to do, and it no longer promises to
-  send again on its own when only the server can let the changes in.
+  send again on its own when only the server can let the changes in. Copy the server's message
+  says whether it copied.
 - Resetting your passphrase with the recovery key now shows the same strength meter as setup and Change passphrase.
 - **The picked option is clear in the light theme.** In choices such as "Git credential helper"
   and "Sealed token", the selected one was hard to tell apart on a light background. It now has a
