@@ -2663,22 +2663,40 @@ mod team_open {
         let id = EntityId::new();
         assert_eq!(p.team_admins(id).unwrap(), None);
         let r = hopkeel_core::vault::TeamAdmins {
-            added_on: "Laptop".into(),
             admins: vec!["SHA256:a".into(), "SHA256:b".into()],
         };
-        p.put_team_admins(id, Some(&r)).unwrap();
+        let (d1, d2) = (EntityId::new(), EntityId::new());
+        // Given out of order: the file holds them sorted.
+        p.put_team_admins(
+            id,
+            &["SHA256:b".into(), "SHA256:a".into()],
+            Some((d1, "one")),
+        )
+        .unwrap();
+        p.put_team_admins(id, &r.admins, Some((d2, "two"))).unwrap();
         assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
         let mut p = reopen(&dp);
         assert_eq!(p.team_admins(id).unwrap(), Some(r.clone()));
+        // Several devices recorded it: the lowest device id's name, the same on every device.
+        let first = if d1.to_string() < d2.to_string() {
+            "one"
+        } else {
+            "two"
+        };
+        assert_eq!(p.team_admins_added_on(id).as_deref(), Some(first));
         // A later build's extra key still reads.
         let file = dp
             .path()
             .join(hopkeel_core::vault::TEAM_ADMINS_DIR)
-            .join(format!("{id}.toml"));
+            .join(id.to_string())
+            .join("admins.toml");
         let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, "admins = [\"SHA256:a\", \"SHA256:b\"]\n");
         std::fs::write(&file, format!("later = 1\n{text}")).unwrap();
         assert_eq!(p.team_admins(id).unwrap(), Some(r));
-        p.put_team_admins(id, None).unwrap();
-        assert_eq!(reopen(&dp).team_admins(id).unwrap(), None);
+        p.remove_team_admins(id).unwrap();
+        let p = reopen(&dp);
+        assert_eq!(p.team_admins(id).unwrap(), None);
+        assert_eq!(p.team_admins_added_on(id), None);
     }
 }

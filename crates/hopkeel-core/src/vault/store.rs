@@ -81,17 +81,28 @@ pub struct TeamListing {
     pub ca_pem: Option<String>,
 }
 
-/// Where the personal vault records each team vault's admins as first trusted: one
-/// `<vault id>.toml` per vault, so two devices adding different vaults never conflict. A sibling
-/// of [`TEAM_LIST_FILE`] because [`TeamListing`] rejects unknown fields (older builds).
+/// Where the personal vault records each team vault's admins: `<vault id>/admins.toml` holds only
+/// the sorted fingerprints, so two devices recording the same set write the same bytes and never
+/// conflict, and `<vault id>/added-on/<device id>.toml` names each device that recorded it (one
+/// path per device). A sibling of [`TEAM_LIST_FILE`] because [`TeamListing`] rejects unknown
+/// fields (older builds).
 pub const TEAM_ADMINS_DIR: &str = ".hopkeel/team-admins";
 
-/// A team vault's admin device fingerprints (`SHA256:`, sorted) as one of this person's devices
-/// trusted them, and that device's name. Unknown keys are ignored, so a later build may add some.
+/// A team vault's admin device fingerprints (`SHA256:`, sorted, no repeats). Unknown keys are
+/// ignored, so a later build may add some.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamAdmins {
-    pub added_on: String,
     pub admins: Vec<String>,
+}
+
+/// `<vault id>/added-on/<device id>.toml`: the device's name when it recorded the admins.
+#[derive(Serialize, Deserialize)]
+struct AddedOn {
+    name: String,
+}
+
+fn team_admins_dir(vault: EntityId) -> PathBuf {
+    PathBuf::from(TEAM_ADMINS_DIR).join(vault.to_string())
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -922,7 +933,7 @@ impl Vault {
     /// Team vault `vault`'s admins as recorded in [`TEAM_ADMINS_DIR`]; None when there is no
     /// record (added on a build that predates it).
     pub fn team_admins(&self, vault: EntityId) -> Result<Option<TeamAdmins>> {
-        let rel = PathBuf::from(TEAM_ADMINS_DIR).join(format!("{vault}.toml"));
+        let rel = team_admins_dir(vault).join("admins.toml");
         if !self.guard.occupied(&rel) {
             return Ok(None);
         }
@@ -931,29 +942,78 @@ impl Vault {
         Ok(Some(toml::from_str(&text)?))
     }
 
-    /// Write team vault `vault`'s admin record, or remove it (`None`), and commit it (joins an
-    /// open batch).
+    /// The device files under `<vault id>/added-on`, by device id (vault-relative paths).
+    fn added_on_files(&self, vault: EntityId) -> Vec<PathBuf> {
+        let dir = team_admins_dir(vault).join("added-on");
+        let mut out: Vec<PathBuf> = fs::read_dir(self.guard.root.join(&dir))
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".toml") && !n.starts_with('.'))
+                    .map(|n| dir.join(n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
+    /// The name of a device that recorded vault `vault`'s admins: the lowest device id's, so
+    /// every device shows the same one. None when none can be read.
+    pub fn team_admins_added_on(&self, vault: EntityId) -> Option<String> {
+        self.added_on_files(vault).iter().find_map(|rel| {
+            let b = self.guard.read(rel).ok()?;
+            let a: AddedOn = toml::from_str(std::str::from_utf8(&b).ok()?).ok()?;
+            Some(a.name)
+        })
+    }
+
+    /// Record vault `vault`'s admins (sorted here), and, with `device` (id, name), that this
+    /// device recorded them; commit it (joins an open batch).
     pub fn put_team_admins(
         &mut self,
         vault: EntityId,
-        record: Option<&TeamAdmins>,
+        admins: &[String],
+        device: Option<(EntityId, &str)>,
     ) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
-        let rel = PathBuf::from(TEAM_ADMINS_DIR).join(format!("{vault}.toml"));
-        match record {
-            Some(r) => {
-                let body = toml::to_string(r).map_err(|e| CoreError::Parse(e.to_string()))?;
-                self.guard.write(&rel, body)?;
-            }
-            None if !self.guard.occupied(&rel) => return Ok(vec![]),
-            None => self.guard.remove(&rel)?,
+        let mut sorted = admins.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        let dir = team_admins_dir(vault);
+        let rel = dir.join("admins.toml");
+        let body = toml::to_string(&TeamAdmins { admins: sorted })
+            .map_err(|e| CoreError::Parse(e.to_string()))?;
+        self.guard.write(&rel, body)?;
+        let mut paths = vec![rel];
+        if let Some((id, name)) = device {
+            let rel = dir.join("added-on").join(format!("{id}.toml"));
+            let body = toml::to_string(&AddedOn {
+                name: name.to_owned(),
+            })
+            .map_err(|e| CoreError::Parse(e.to_string()))?;
+            self.guard.write(&rel, body)?;
+            paths.push(rel);
         }
-        self.commit(
-            "vaults",
-            "update",
-            vec![rel],
-            Some("team vault admins".into()),
-        )
+        self.commit("vaults", "update", paths, Some("team vault admins".into()))
+    }
+
+    /// Remove vault `vault`'s admin record and every device file, and commit it (joins an open
+    /// batch). Nothing to remove: no commit.
+    pub fn remove_team_admins(&mut self, vault: EntityId) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let mut paths = self.added_on_files(vault);
+        let rel = team_admins_dir(vault).join("admins.toml");
+        if self.guard.occupied(&rel) {
+            paths.push(rel);
+        }
+        if paths.is_empty() {
+            return Ok(vec![]);
+        }
+        for p in &paths {
+            self.guard.remove(p)?;
+        }
+        self.commit("vaults", "update", paths, Some("team vault admins".into()))
     }
 
     /// Rename the vault (its `vault.toml` name) and commit it. In a team vault only an admin's

@@ -2253,10 +2253,10 @@ mod tests {
         let w = world().await;
         paired(&w).await;
         let tid = crate::state::parse_id(&w.tid).unwrap();
-        let rec =
-            w.b.with(|u| Ok(u.vaults.personal().team_admins(tid)?))
-                .unwrap();
-        assert!(rec.is_some(), "the record came with the personal vault");
+        assert!(
+            team_record(&w.b, tid).is_some(),
+            "the record came with the personal vault"
+        );
         let out =
             w.b.add_team_vault_checked(emitter(), form(&w.turl))
                 .await
@@ -2268,25 +2268,133 @@ mod tests {
         assert!(w.b.listed_team_vaults().unwrap().is_empty());
     }
 
+    fn team_record(s: &AppState, tid: EntityId) -> Option<Vec<String>> {
+        s.with(|u| Ok(u.vaults.personal().team_admins(tid)?))
+            .unwrap()
+            .map(|r| r.admins)
+    }
+
+    /// A key the team vault lists as one of this person's devices, but that the personal vault
+    /// (signed by this person's devices) doesn't list, is a change: never a pass to auto-add.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_own_device_the_personal_vault_does_not_list_is_a_change() {
+        let w = world().await;
+        paired(&w).await;
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        let stranger = ssh_key::PrivateKey::random(
+            &mut ssh_key::rand_core::OsRng,
+            ssh_key::Algorithm::Ed25519,
+        )
+        .unwrap();
+        let person = keys(&w.a).person();
+        w.a.with(|u| {
+            let v = u.vaults.vault_mut(tid)?;
+            let mut m = v.policy().member(person).unwrap().clone();
+            let mut d = m.devices[0].clone();
+            d.id = EntityId::new();
+            d.name = "not mine".into();
+            d.ssh = stranger.public_key().to_openssh().unwrap();
+            m.devices.push(d);
+            v.put_members(&m)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            round(&w.a, emitter(), tid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        let out =
+            w.b.add_team_vault_checked(emitter(), form(&w.turl))
+                .await
+                .unwrap();
+        let crate::commands::vaults::AddTeamVaultDto::Trust(dto) = out else {
+            panic!("added with a device the personal vault doesn't list: {out:?}");
+        };
+        assert!(
+            matches!(
+                dto.recorded,
+                crate::commands::vaults::AdminRecord::Changed { .. }
+            ),
+            "{:?}",
+            dto.recorded
+        );
+        assert!(dto.admins.iter().any(|a| a.device == "not mine"));
+    }
+
+    /// Pairing is an admin change the approving device verifies: its record follows, so the
+    /// next device isn't told the admins changed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_record_follows_an_admin_change_the_device_verified() {
+        let w = world().await;
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        assert_eq!(team_record(&w.a, tid), Some(vec![fp_of(&w.a)]));
+        paired(&w).await;
+        // The approval sent the change; the next round takes it back as verified.
+        round(&w.a, emitter(), tid, Op::SyncNow).await.unwrap();
+        let rec = team_record(&w.a, tid).unwrap();
+        let mut both = vec![fp_of(&w.a), fp_of(&w.b)];
+        both.sort();
+        assert_eq!(rec, both);
+    }
+
     /// A team vault added before records existed gets one from the next personal round.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_personal_round_backfills_a_missing_admin_record() {
         let w = world().await;
         let tid = crate::state::parse_id(&w.tid).unwrap();
-        let rec = |s: &AppState| {
-            s.with(|u| Ok(u.vaults.personal().team_admins(tid)?))
-                .unwrap()
-        };
-        let before = rec(&w.a).expect("recorded at create");
-        w.a.with(|u| Ok(u.vaults.personal_mut().put_team_admins(tid, None)?))
+        let before = team_record(&w.a, tid).expect("recorded at create");
+        w.a.with(|u| Ok(u.vaults.personal_mut().remove_team_admins(tid)?))
             .unwrap();
-        assert_eq!(rec(&w.a), None);
+        assert_eq!(team_record(&w.a, tid), None);
         let pid = personal_id(&w.a);
         assert_eq!(
             round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap(),
             SyncStateDto::UpToDate
         );
-        assert_eq!(rec(&w.a), Some(before));
+        assert_eq!(team_record(&w.a, tid), Some(before));
+    }
+
+    /// Two devices backfill the same vault before either syncs: the admins file is the same bytes
+    /// and each device names itself at its own path, so the personal vault merges cleanly.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_devices_backfilling_at_once_merge_without_a_conflict() {
+        let w = world().await;
+        paired(&w).await;
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        let pid = personal_id(&w.a);
+        w.b.add_team_vault_checked(emitter(), form(&w.turl))
+            .await
+            .unwrap();
+        for s in [&w.a, &w.b, &w.a] {
+            round(s, emitter(), pid, Op::SyncNow).await.unwrap();
+            round(s, emitter(), tid, Op::SyncNow).await.unwrap();
+        }
+        // The record goes, as if the vault was added on an older build. A's round sends that,
+        // then backfills (not yet sent); B's round takes it, then backfills too: both devices
+        // now hold a record the other hasn't seen.
+        w.a.with(|u| Ok(u.vaults.personal_mut().remove_team_admins(tid)?))
+            .unwrap();
+        for s in [&w.a, &w.b] {
+            assert_eq!(
+                round(s, emitter(), pid, Op::SyncNow).await.unwrap(),
+                SyncStateDto::UpToDate
+            );
+        }
+        let a = team_record(&w.a, tid).expect("A backfilled");
+        assert_eq!(team_record(&w.b, tid), Some(a.clone()), "B backfilled");
+        // Each sends its own: the merge has no conflict.
+        for s in [&w.a, &w.b, &w.a] {
+            let state = round(s, emitter(), pid, Op::SyncNow).await.unwrap();
+            assert_eq!(state, SyncStateDto::UpToDate, "no conflict: {state:?}");
+        }
+        assert_eq!(team_record(&w.a, tid), Some(a.clone()));
+        assert_eq!(team_record(&w.b, tid), Some(a));
+        let name = |s: &AppState| {
+            s.with(|u| Ok(u.vaults.personal().team_admins_added_on(tid)))
+                .unwrap()
+        };
+        assert!(name(&w.a).is_some());
+        assert_eq!(name(&w.a), name(&w.b), "every device names the same one");
     }
 
     /// Nothing is trusted before the user confirms exactly the fingerprint the approval shows.
