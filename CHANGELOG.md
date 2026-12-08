@@ -8,6 +8,12 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ### Added
 
+- **Updates inside Hopkeel, and What's new.** Hopkeel checks for a new version when it starts and once a
+  day. When one is out, a card at the bottom right says "Hopkeel 0.2.1 is ready" with what changes;
+  nothing installs until you choose Install and restart, and Later hides it until the next version.
+  Every download is checked against the signing key built into Hopkeel and refused if it doesn't
+  match. The first time you open a new version, What's new lists what changed in every version since
+  the one you last ran; Settings › About opens it again, next to Check now.
 - **Save feedback.** While a save runs, its button says Saving… and can't be pressed twice. When it
   lands, a quiet toast at the bottom right says so: Saved web-1, Renamed web-1 to frontend-1, Moved
   web-2 to databases, Deleted web-2, from the editors and from rename, move and delete in the lists.

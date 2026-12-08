@@ -1,4 +1,5 @@
 // Dev-only visual harness: fake backend for the mockup comparison. Loaded before the app so its first IPC call is mocked.
+import { updateResult } from "./updates";
 import { DV, NONE, ONE_ADMIN, RECOVERED_TEAM, deviceResult } from "./devicesIpc";
 import { nearbyResult } from "./nearbyIpc";
 import { REVIEW, SUMMARY, reviewResult } from "./reviewIpc";
@@ -1075,6 +1076,7 @@ mockIPC(
       return `backend-${next++}`;
     }
     if (cmd === "passphrase_age_days") return 12;
+    if (cmd === "check_update") return updateResult();
     // Saving… stays on the button: the save never settles.
     if (SCENE === "flyover-saving" && cmd === "save_host") return new Promise(() => {});
     if (M2 && cmd === "rename_key")

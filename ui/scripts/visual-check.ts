@@ -36,6 +36,13 @@ const SCENES: [string, number, number, string?][] = [
   ["flyover-discard", 1400, 820],
   ["flyover-saving", 1400, 820],
   ["save-toasts", 1400, 820],
+  // 0.2 T9b: the update card and its install steps, Settings › About, What's new at launch and from About.
+  ["update-ready", 1400, 820],
+  ["update-installing", 1400, 820],
+  ["update-about", 1400, 820],
+  ["update-about-newest", 1400, 820],
+  ["whats-new", 1400, 820],
+  ["whats-new-about", 1400, 820],
   ["connect-lost", 1400, 820],
   ["connect-retry", 1400, 820],
   ["connect-gaveup", 1400, 820],
