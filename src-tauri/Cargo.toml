@@ -60,7 +60,7 @@ nix = { version = "=0.28.0", default-features = false, features = ["signal"] }
 # capabilities (M3b-R2). Test builds only.
 tauri = { version = "2", features = ["test"] }
 # A test signer names age's recipient type; the version hopkeel-core already pins.
-age = "0.11.5"
+age = "=0.13.0"
 hopkeel-core = { path = "../crates/hopkeel-core", features = ["test-kdf", "mem-engine", "test-ca", "test-support"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }

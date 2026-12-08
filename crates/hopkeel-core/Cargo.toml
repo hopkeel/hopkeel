@@ -23,7 +23,7 @@ test-support = []
 [dependencies]
 # 0.11, not 0.12: age 0.12 needs ml-kem 0.2 (kem =0.3.0-pre.0), russh >=0.60 needs ml-kem 0.3 (kem ^0.3);
 # both kem versions share one semver slot. Return to 0.12+ once age moves to ml-kem 0.3.
-age = "0.11.5"
+age = "=0.13.0"
 async-trait = "0.1"
 bytes = "1"
 # The nearby channel's AEAD (M3-R21): already in the lock through age; one key per direction.
