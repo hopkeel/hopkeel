@@ -19,6 +19,7 @@ vi.mock("../../bindings", () => ({
     createTeamVault: vi.fn(),
     trustFirstUse: vi.fn(async () => ({ id: "t1" })),
     cancelVaultSetup: vi.fn(async () => null),
+    listedTeamVaults: vi.fn(async () => []),
     listHosts: vi.fn(async () => []),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
@@ -93,6 +94,33 @@ it("add_vault_scheme_picks_signin_choices", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Unseal access token" }));
   expect(tok).toHaveAttribute("type", "text");
   expect(screen.getByText(/Include your user name in the URL \(https:\/\/you@host\/…\)/)).toBeInTheDocument();
+});
+
+/** Owner ruling S(c): a vault the personal vault lists with a token named for every device types none. */
+it("a_listed_vault_with_a_named_token_asks_for_none", async () => {
+  vi.mocked(commands.listedTeamVaults).mockResolvedValue([
+    {
+      id: "t9",
+      name: "Platform team",
+      url: "https://git.example.com/platform/v.git",
+      auth_kind: "token",
+      ca_pem: null,
+      token_named: true,
+    },
+  ]);
+  vi.mocked(commands.addTeamVault).mockReturnValue(new Promise(() => {}));
+  render(<AddVault mode="clone" onClose={() => {}} />);
+  await userEvent.type(url(), "https://git.example.com/platform/v.git");
+  await userEvent.click(screen.getByRole("radio", { name: "Sealed token" }));
+  expect(screen.queryByLabelText("Access token")).toBeNull();
+  expect(screen.getByText(/the one all your devices use\. Nothing to type\./)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  expect(commands.addTeamVault).toHaveBeenCalledWith({
+    url: "https://git.example.com/platform/v.git",
+    auth: { type: "Token" },
+    ca_pem: null,
+    token: null,
+  });
 });
 
 it("failure_keeps_fields_and_names_cause", async () => {

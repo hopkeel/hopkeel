@@ -301,6 +301,8 @@ pub struct ListedVaultDto {
     pub url: String,
     pub auth_kind: String,
     pub ca_pem: Option<String>,
+    /// The personal vault names its access token for every device: adding it here types none.
+    pub token_named: bool,
 }
 
 /// Why a device change can't be made in read-only vault `v` (a row's error).
@@ -871,6 +873,7 @@ impl AppState {
                     url: e.map(|e| e.url.clone()).unwrap_or_default(),
                     auth_kind: e.map(|e| e.auth.kind().to_owned()).unwrap_or_default(),
                     ca_pem: e.and_then(|e| e.ca_pem.clone()),
+                    token_named: false,
                 });
             }
             Ok(out)
@@ -1638,6 +1641,7 @@ impl AppState {
                 .into_iter()
                 .filter(|l| u.vaults.get(l.id).is_none())
                 .map(|l| ListedVaultDto {
+                    token_named: u.vaults.personal().token_of(&l.id).ok().flatten().is_some(),
                     id: l.id.to_string(),
                     name: l.name,
                     url: l.url,

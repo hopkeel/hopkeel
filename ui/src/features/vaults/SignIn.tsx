@@ -28,18 +28,19 @@ export function effectiveChoice(url: string, picked: SignInChoice): SignInChoice
 }
 
 /** The AuthDto and token the backend takes; the token only with `Token`. */
-export function toAuth(url: string, v: SignInValue): { auth: AuthDto; token: string | null } {
+export function toAuth(url: string, v: SignInValue, named = false): { auth: AuthDto; token: string | null } {
   const c = effectiveChoice(url, v.choice);
   if (c === "identity") return { auth: { type: "Identity", value: v.identity }, token: null };
-  if (c === "token") return { auth: { type: "Token" }, token: v.token };
+  // A named token (owner ruling S(c)) is the backend's to use when none is typed.
+  if (c === "token") return { auth: { type: "Token" }, token: named && !v.token.trim() ? null : v.token };
   return { auth: { type: c === "helper" ? "CredentialHelper" : "Agent" }, token: null };
 }
 
 /** Why the sign-in is incomplete (null: complete). */
-export function signInGap(url: string, v: SignInValue): string | null {
+export function signInGap(url: string, v: SignInValue, named = false): string | null {
   const c = effectiveChoice(url, v.choice);
   if (c === "identity" && !v.identity) return "Choose an identity";
-  if (c === "token" && !v.token.trim()) return "Enter the access token";
+  if (c === "token" && !named && !v.token.trim()) return "Enter the access token";
   return null;
 }
 
@@ -51,6 +52,7 @@ export function SignIn({
   onChange,
   tokenError,
   noIdentity,
+  named,
 }: Readonly<{
   url: string;
   value: SignInValue;
@@ -58,6 +60,8 @@ export function SignIn({
   tokenError?: string | null;
   /** Before setup there is no Keychain: ssh signs in with the agent only. */
   noIdentity?: boolean;
+  /** The personal vault names this vault's token for every device (owner ruling S(c)): nothing to type. */
+  named?: boolean;
 }>) {
   const identities = useHosts((s) => s.identities).filter((i) => i.auth_type === "key");
   const [shown, setShown] = useState(false);
@@ -94,7 +98,12 @@ export function SignIn({
       {choice === "helper" && (
         <span className="hint dim small">Git asks its credential helper for {host}; nothing is stored here.</span>
       )}
-      {choice === "token" && (
+      {choice === "token" && named && (
+        <span className="hint dim small">
+          Signs in with the access token from your personal vault, the one all your devices use. Nothing to type.
+        </span>
+      )}
+      {choice === "token" && !named && (
         <>
           <label>
             Access token

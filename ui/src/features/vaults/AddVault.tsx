@@ -44,6 +44,19 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
   const waiting = useRef<string | null>(null);
   const live = useRef(true);
   const refresh = useHosts((s) => s.refresh);
+  // Owner ruling S(c): vaults the personal vault lists with a token named for every device.
+  const [namedUrls, setNamedUrls] = useState<readonly string[]>([]);
+  useEffect(() => {
+    let on = true;
+    commands.listedTeamVaults().then(
+      (l) => on && setNamedUrls(l.filter((v) => v.token_named).map((v) => v.url)),
+      () => {},
+    );
+    return () => {
+      on = false;
+    };
+  }, []);
+  const named = mode === "clone" && namedUrls.includes(url.trim());
 
   // Progress of the clone or create in flight; the backend names one step at a time.
   useEffect(() => {
@@ -65,7 +78,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
   const gap =
     (mode === "create" && !name.trim() ? "Enter a vault name" : null) ??
     (!url.trim() ? "Enter the repository address" : null) ??
-    signInGap(url, signin);
+    signInGap(url, signin, named);
   const label = mode === "clone" ? "Clone vault" : "Create vault";
 
   async function submit() {
@@ -73,7 +86,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
     setBusy(true);
     setFail(null);
     setProgress(null);
-    const { auth, token } = toAuth(url, signin);
+    const { auth, token } = toAuth(url, signin, named);
     const form = { url: url.trim(), auth, ca_pem: null, token };
     setSetup({ label: mode === "create" ? name.trim() : (lastSegment(url) ?? "New vault") });
     try {
@@ -255,7 +268,12 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
           </span>
         </SecCard>
         <SecCard title="Sign in to the repository">
-          <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
+          <SignIn
+            url={url}
+            value={{ ...signin, choice: effectiveChoice(url, signin.choice) }}
+            onChange={setSignin}
+            named={named}
+          />
         </SecCard>
         <WhoCanSee />
         {mode === "create" && (
