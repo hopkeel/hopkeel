@@ -713,6 +713,7 @@ const FIRST_USE = {
   commits: 212,
   hosts: 14,
   secrets: 42,
+  recorded: { type: "Unrecorded" },
 };
 const CONFLICT_PATH = "hosts/prod/databases/db-1.toml";
 const CONFLICT_HOSTS = [
@@ -1094,7 +1095,7 @@ mockIPC(
     }
     if (VS) {
       if (cmd === "add_team_vault")
-        return SCENE === "vault-add-https" ? appError("Auth", "sign-in refused") : FIRST_USE;
+        return SCENE === "vault-add-https" ? appError("Auth", "sign-in refused") : { type: "Trust", data: FIRST_USE };
       if (cmd === "create_team_vault")
         return appError("NotEmpty", "that address isn't empty: choose an empty one, or clone it instead");
       if (cmd === "set_personal_remote") return appError("NotEmpty", "That address must be empty");

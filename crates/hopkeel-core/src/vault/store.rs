@@ -81,6 +81,19 @@ pub struct TeamListing {
     pub ca_pem: Option<String>,
 }
 
+/// Where the personal vault records each team vault's admins as first trusted: one
+/// `<vault id>.toml` per vault, so two devices adding different vaults never conflict. A sibling
+/// of [`TEAM_LIST_FILE`] because [`TeamListing`] rejects unknown fields (older builds).
+pub const TEAM_ADMINS_DIR: &str = ".hopkeel/team-admins";
+
+/// A team vault's admin device fingerprints (`SHA256:`, sorted) as one of this person's devices
+/// trusted them, and that device's name. Unknown keys are ignored, so a later build may add some.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamAdmins {
+    pub added_on: String,
+    pub admins: Vec<String>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TeamList {
@@ -903,6 +916,43 @@ impl Vault {
             "update",
             vec![rel],
             Some("team vault list".into()),
+        )
+    }
+
+    /// Team vault `vault`'s admins as recorded in [`TEAM_ADMINS_DIR`]; None when there is no
+    /// record (added on a build that predates it).
+    pub fn team_admins(&self, vault: EntityId) -> Result<Option<TeamAdmins>> {
+        let rel = PathBuf::from(TEAM_ADMINS_DIR).join(format!("{vault}.toml"));
+        if !self.guard.occupied(&rel) {
+            return Ok(None);
+        }
+        let text = String::from_utf8(self.guard.read(&rel)?)
+            .map_err(|_| CoreError::Parse(format!("{} is not UTF-8", rel.display())))?;
+        Ok(Some(toml::from_str(&text)?))
+    }
+
+    /// Write team vault `vault`'s admin record, or remove it (`None`), and commit it (joins an
+    /// open batch).
+    pub fn put_team_admins(
+        &mut self,
+        vault: EntityId,
+        record: Option<&TeamAdmins>,
+    ) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let rel = PathBuf::from(TEAM_ADMINS_DIR).join(format!("{vault}.toml"));
+        match record {
+            Some(r) => {
+                let body = toml::to_string(r).map_err(|e| CoreError::Parse(e.to_string()))?;
+                self.guard.write(&rel, body)?;
+            }
+            None if !self.guard.occupied(&rel) => return Ok(vec![]),
+            None => self.guard.remove(&rel)?,
+        }
+        self.commit(
+            "vaults",
+            "update",
+            vec![rel],
+            Some("team vault admins".into()),
         )
     }
 

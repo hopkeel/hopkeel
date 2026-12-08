@@ -78,7 +78,15 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
     setSetup({ label: mode === "create" ? name.trim() : (lastSegment(url) ?? "New vault") });
     try {
       if (mode === "clone") {
-        const dto = await commands.addTeamVault(form);
+        const out = await commands.addTeamVault(form);
+        // The admins match what another of this person's devices trusted: added without asking.
+        if (out.type === "Added") {
+          setSetup(null);
+          await refresh();
+          if (live.current) onClose();
+          return;
+        }
+        const dto = out.data;
         if (!live.current) {
           setSetup(null);
           return void commands.cancelVaultSetup(dto.vault_id).catch(() => {});
@@ -305,6 +313,11 @@ function FirstSync({ dto, error }: Readonly<{ dto: FirstUseDto; error: string | 
                 {s.detail && <div className="dim small">{s.detail}</div>}
                 {s.state === "Current" && (
                   <>
+                    {dto.recorded.type === "Changed" && (
+                      <Callout tone="warn" role="status">
+                        This vault's admins have changed since it was added on {dto.recorded.added_on}. Its admins now:
+                      </Callout>
+                    )}
                     <p className="dim small">
                       From now on Hopkeel only accepts changes these admin devices allow. Compare the fingerprints with
                       their owners, in person or on a call.

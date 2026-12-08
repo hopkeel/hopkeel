@@ -2656,4 +2656,29 @@ mod team_open {
         assert_eq!(p.team_list().unwrap(), vec![l]);
         assert!(p.load_errors().is_empty());
     }
+
+    #[test]
+    fn a_team_vaults_admin_record_round_trips_and_ignores_unknown_keys() {
+        let (dp, mut p) = new_vault();
+        let id = EntityId::new();
+        assert_eq!(p.team_admins(id).unwrap(), None);
+        let r = hopkeel_core::vault::TeamAdmins {
+            added_on: "Laptop".into(),
+            admins: vec!["SHA256:a".into(), "SHA256:b".into()],
+        };
+        p.put_team_admins(id, Some(&r)).unwrap();
+        assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+        let mut p = reopen(&dp);
+        assert_eq!(p.team_admins(id).unwrap(), Some(r.clone()));
+        // A later build's extra key still reads.
+        let file = dp
+            .path()
+            .join(hopkeel_core::vault::TEAM_ADMINS_DIR)
+            .join(format!("{id}.toml"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("later = 1\n{text}")).unwrap();
+        assert_eq!(p.team_admins(id).unwrap(), Some(r));
+        p.put_team_admins(id, None).unwrap();
+        assert_eq!(reopen(&dp).team_admins(id).unwrap(), None);
+    }
 }

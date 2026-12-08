@@ -205,8 +205,11 @@ export const commands = {
 	rotateKey: (keyId: string, newKey: NewKeyForm, removal: string | null, onEvent: Channel<KeyEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("rotate_key", { keyId, newKey, removal, onEvent }, options),
 	extExec: (route: RouteTarget, ext: string, command: string, args: string[], options?: InvokeOptions) => __TAURI_INVOKE<ExecOutput>("ext_exec", { route, ext, command, args }, options),
 	listVaults: (options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto[]>("list_vaults", undefined, options),
-	/**  Clones a team vault and stops before trust: progress arrives as `VAULT_EVENT`. */
-	addTeamVault: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<FirstUseDto>("add_team_vault", { form }, options),
+	/**
+	 *  Clones a team vault and stops before trust, unless its admins match the personal vault's
+	 *  record: then it is added. Progress arrives as `VAULT_EVENT`.
+	 */
+	addTeamVault: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<AddTeamVaultDto>("add_team_vault", { form }, options),
 	/**  Creates a team vault in an empty repository: progress arrives as `VAULT_EVENT`. */
 	createTeamVault: (name: string, form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("create_team_vault", { name, form }, options),
 	/**
@@ -496,6 +499,12 @@ export type ActivityRoundDto = {
 };
 
 /**
+ *  `add_team_vault`: the stepper waiting for trust, or the vault already added because its
+ *  admins match the personal vault's record.
+ */
+export type AddTeamVaultDto = { type: "Trust"; data: FirstUseDto } | { type: "Added"; data: VaultSummaryDto };
+
+/**
  *  Add or create a team vault. `token` is sealed into the personal vault and never sent back.
  *  No `Debug`: it can carry a token.
  */
@@ -514,6 +523,15 @@ export type AdminDto = {
 	/**  This device key signed the vault's anchor: the one the trust pin is checked against. */
 	signed_anchor: boolean,
 };
+
+/**  The personal vault's record of a team vault's admins, against the admins at its head. */
+export type AdminRecord = 
+/**  No record (added on an older build, or never added): ask as for any vault. */
+{ type: "Unrecorded" } | 
+/**  The same admins: the vault is added without asking. */
+{ type: "Same" } | 
+/**  Other admins than when it was added on `added_on`: ask, saying so. */
+{ type: "Changed"; added_on: string };
 
 export type AppError = {
 	kind: string,
@@ -1021,6 +1039,11 @@ export type FirstUseDto = {
 	commits: number,
 	hosts: number,
 	secrets: number,
+	/**
+	 *  The admins here against those the personal vault recorded when another of this
+	 *  person's devices added the vault.
+	 */
+	recorded: AdminRecord,
 };
 
 /**  Who will be able to read what lands in `folder`. */

@@ -21,7 +21,7 @@ use hopkeel_core::sync::transport::{
 };
 use hopkeel_core::sync::{self as engine, review, PushOutcome, SyncProvider, SyncState};
 use hopkeel_core::vault::paths::SECRETS_DIR;
-use hopkeel_core::vault::{TeamListing, Vault};
+use hopkeel_core::vault::{TeamAdmins, TeamListing, Vault};
 use hopkeel_core::verify::TeamView;
 use hopkeel_core::verify::{FirstUse, TrustState};
 use secrecy::SecretString;
@@ -264,6 +264,63 @@ pub struct FirstUseDto {
     pub commits: u32,
     pub hosts: u32,
     pub secrets: u32,
+    /// The admins here against those the personal vault recorded when another of this
+    /// person's devices added the vault.
+    pub recorded: AdminRecord,
+}
+
+/// The personal vault's record of a team vault's admins, against the admins at its head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "type")]
+pub enum AdminRecord {
+    /// No record (added on an older build, or never added): ask as for any vault.
+    Unrecorded,
+    /// The same admins: the vault is added without asking.
+    Same,
+    /// Other admins than when it was added on `added_on`: ask, saying so.
+    Changed { added_on: String },
+}
+
+/// `add_team_vault`: the stepper waiting for trust, or the vault already added because its
+/// admins match the personal vault's record.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(tag = "type", content = "data")]
+pub enum AddTeamVaultDto {
+    Trust(FirstUseDto),
+    Added(VaultSummaryDto),
+}
+
+/// The sorted admin device fingerprints [`FirstUse`] shows: what the personal vault records for
+/// a team vault, and what a new device compares with it.
+fn admin_fingerprints(f: &FirstUse) -> Vec<String> {
+    let set: BTreeSet<String> = f.admins.iter().map(|a| a.2.clone()).collect();
+    set.into_iter().collect()
+}
+
+/// The admins at `head` as trust on first use would show them.
+fn admins_at(store: &dyn VaultStore, head: &ChangeId) -> Result<Vec<String>> {
+    Ok(admin_fingerprints(&hopkeel_core::verify::first_use(
+        store, head, None,
+    )?))
+}
+
+/// `f`'s admins against `record`. A record that can't be read asks, as a missing one does.
+fn compare_admins(f: &FirstUse, record: Option<TeamAdmins>) -> AdminRecord {
+    match record {
+        None => AdminRecord::Unrecorded,
+        Some(r) => {
+            let mut was = r.admins;
+            was.sort();
+            was.dedup();
+            if was == admin_fingerprints(f) {
+                AdminRecord::Same
+            } else {
+                AdminRecord::Changed {
+                    added_on: r.added_on,
+                }
+            }
+        }
+    }
 }
 
 /// One step of a clone or create reached; `url` says which form it belongs to.
@@ -471,6 +528,7 @@ fn first_use_dto(
     host: &str,
     f: &FirstUse,
     c: (u32, u32, u32),
+    recorded: AdminRecord,
 ) -> FirstUseDto {
     let (commits, hosts, secrets) = c;
     let step = |label: String, detail: Option<String>, state| StepDto {
@@ -532,6 +590,7 @@ fn first_use_dto(
         commits,
         hosts,
         secrets,
+        recorded,
     }
 }
 
@@ -938,7 +997,10 @@ impl AppState {
                         .and_then(|t| t.get("name")?.as_str().map(str::to_owned))
                         .unwrap_or_default();
                     let n = counts(&*c.store, &c.tip)?;
-                    let dto = first_use_dto(c.vault, &name, &host, &c.first_use, n);
+                    let record =
+                        s.with(|u| Ok(u.vaults.personal().team_admins(c.vault).ok().flatten()))?;
+                    let recorded = compare_admins(&c.first_use, record);
+                    let dto = first_use_dto(c.vault, &name, &host, &c.first_use, n, recorded);
                     if s.with(|u| Ok(u.vaults.get(c.vault).is_some()))?
                         || guard(&s.setups).contains_key(&c.vault)
                     {
@@ -984,6 +1046,67 @@ impl AppState {
             Ok(dto)
         })
         .await
+    }
+
+    /// `add_team_vault`, then trusted at once when the admins at the vault's head are the ones
+    /// the personal vault recorded (another of this person's devices trusted them).
+    pub async fn add_team_vault_checked(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        form: AddVaultForm,
+    ) -> Result<AddTeamVaultDto> {
+        let dto = self.add_team_vault(emitter, form).await?;
+        if dto.recorded != AdminRecord::Same {
+            return Ok(AddTeamVaultDto::Trust(dto));
+        }
+        let id = parse_id(&dto.vault_id)?;
+        blocking(self, move |s| s.trust_setup(id, None))
+            .await
+            .map(AddTeamVaultDto::Added)
+    }
+
+    /// Records the admins of every team vault this device trusts that the personal vault has no
+    /// record of (added before records existed), from its trusted head. Best effort: run after
+    /// a personal round, so a record another device wrote has arrived first.
+    pub(crate) fn backfill_team_admins(&self, u: &mut Unlocked) {
+        let Ok(reg) = Registry::load(&self.paths.registry) else {
+            return;
+        };
+        let personal = u.vaults.personal();
+        if personal.read_only() {
+            return;
+        }
+        let pid = personal.id();
+        let missing: Vec<(EntityId, TeamAdmins)> = u
+            .vaults
+            .iter()
+            .filter(|o| o.vault.id() != pid)
+            .filter(|o| reg.get(o.vault.id()).is_some_and(|e| e.joining.is_none()))
+            .filter(|o| matches!(personal.team_admins(o.vault.id()), Ok(None)))
+            .filter_map(|o| {
+                let head = o.trust.as_ref()?.trusted_head.as_ref()?;
+                let admins = admins_at(o.vault.store()?, head).ok()?;
+                Some((
+                    o.vault.id(),
+                    TeamAdmins {
+                        added_on: u.keys.device_name().to_owned(),
+                        admins,
+                    },
+                ))
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let _ = u.vaults.personal_mut().batch(
+            |_| "vaults: record team vault admins".to_string(),
+            |v| {
+                for (id, r) in &missing {
+                    v.put_team_admins(*id, Some(r))?;
+                }
+                Ok(())
+            },
+        );
     }
 
     /// What the stepper shows for a clone waiting for trust.
@@ -1145,6 +1268,16 @@ impl AppState {
                 ));
             }
             let old_list = u.vaults.personal().team_list()?;
+            // The admins this device just trusted, unless the record already says so.
+            let old_record = u.vaults.personal().team_admins(id).ok().flatten();
+            let record = match (vault.store(), trust.trusted_head.as_ref()) {
+                (Some(st), Some(h)) => admins_at(st, h).ok().map(|admins| TeamAdmins {
+                    added_on: u.keys.device_name().to_owned(),
+                    admins,
+                }),
+                _ => None,
+            }
+            .filter(|r| old_record.as_ref().map(|o| &o.admins) != Some(&r.admins));
             // A line another device of this person wrote (M3-R13) is replaced by this one.
             let mut list = old_list.clone();
             list.retain(|l| l.id != id);
@@ -1171,6 +1304,9 @@ impl AppState {
                         l.auth_kind = auth.kind().to_owned();
                     }
                     v.put_team_list(&list)?;
+                    if let Some(r) = &record {
+                        v.put_team_admins(id, Some(r))?;
+                    }
                     Ok(auth)
                 },
             )?;
@@ -1186,6 +1322,9 @@ impl AppState {
                             v.delete_secret(*secret)?;
                         }
                         v.put_team_list(&old_list)?;
+                        if record.is_some() {
+                            v.put_team_admins(id, old_record.as_ref())?;
+                        }
                         Ok(())
                     },
                 );
@@ -1559,6 +1698,7 @@ impl AppState {
                         v.delete_secret(*secret)?;
                     }
                     v.put_team_list(&list)?;
+                    v.put_team_admins(id, None)?;
                     Ok(())
                 },
             )?;
@@ -1895,6 +2035,12 @@ impl AppState {
                         state: out.state.clone(),
                         unverified: out.unverified.len(),
                     });
+                }
+                if res
+                    .as_ref()
+                    .is_ok_and(|out| out.state == SyncState::UpToDate)
+                {
+                    s.backfill_team_admins(u);
                 }
                 Ok(Some(res))
             })
@@ -2586,16 +2732,17 @@ pub async fn list_vaults(state: State<'_, Arc<AppState>>) -> Result<Vec<VaultSum
     blocking(state.inner(), move |s| s.list_vaults()).await
 }
 
-/// Clones a team vault and stops before trust: progress arrives as `VAULT_EVENT`.
+/// Clones a team vault and stops before trust, unless its admins match the personal vault's
+/// record: then it is added. Progress arrives as `VAULT_EVENT`.
 #[tauri::command]
 #[specta::specta]
 pub async fn add_team_vault(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     form: AddVaultForm,
-) -> Result<FirstUseDto> {
+) -> Result<AddTeamVaultDto> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
-    state.inner().add_team_vault(emitter, form).await
+    state.inner().add_team_vault_checked(emitter, form).await
 }
 
 /// Creates a team vault in an empty repository: progress arrives as `VAULT_EVENT`.
@@ -2991,7 +3138,14 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        let dto = first_use_dto(c.vault, "A", "h", &c.first_use, (0, 0, 0));
+        let dto = first_use_dto(
+            c.vault,
+            "A",
+            "h",
+            &c.first_use,
+            (0, 0, 0),
+            AdminRecord::Unrecorded,
+        );
         guard(&s.setups).insert(
             aid,
             Setup {
@@ -4434,5 +4588,144 @@ pub(crate) mod tests {
                 "Your vault has changes that need review before it can be sent."
             )
         );
+    }
+
+    fn record_of(s: &AppState, id: EntityId) -> Option<TeamAdmins> {
+        s.with(|u| Ok(u.vaults.personal().team_admins(id)?))
+            .unwrap()
+    }
+
+    fn put_record(s: &AppState, id: EntityId, r: &TeamAdmins) {
+        s.with(|u| Ok(u.vaults.personal_mut().put_team_admins(id, Some(r))?))
+            .unwrap();
+    }
+
+    fn device_of(s: &AppState) -> String {
+        s.with(|u| Ok(u.keys.device_name().to_owned())).unwrap()
+    }
+
+    /// A creates a team vault: its personal vault records the admins and the device. B stands in
+    /// for A's newly paired device: the record arrives as it would by sync.
+    async fn recorded_team() -> (
+        (tempfile::TempDir, tempfile::TempDir),
+        String,
+        Arc<AppState>,
+        EntityId,
+        TeamAdmins,
+    ) {
+        let (r, url) = bare();
+        let (d, a) = app().await;
+        let team = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&team.id).unwrap();
+        let rec = record_of(&a, id).expect("recorded when the vault was created");
+        assert_eq!(rec.added_on, device_of(&a));
+        assert_eq!(rec.admins.len(), 1);
+        assert!(rec.admins[0].starts_with("SHA256:"), "{rec:?}");
+        ((r, d), url, a, id, rec)
+    }
+
+    #[tokio::test]
+    async fn a_listed_vault_whose_admins_match_the_record_is_added_without_asking() {
+        let (_r, url, _a, id, rec) = recorded_team().await;
+        let (_d, b) = app().await;
+        put_record(&b, id, &rec);
+        let before = commits(&b);
+        let out = b
+            .add_team_vault_checked(emitter(), form(&url))
+            .await
+            .unwrap();
+        let AddTeamVaultDto::Added(v) = out else {
+            panic!("asked although the admins match: {out:?}");
+        };
+        assert_eq!(v.id, id.to_string());
+        assert!(guard(&b.setups).is_empty(), "nothing waits for trust");
+        assert_eq!(pending_dirs(&b), 0);
+        assert!(b.list_vaults().unwrap().iter().any(|r| r.id == v.id));
+        let trust = TrustState::load(&b.paths.trust, id).unwrap();
+        assert_eq!(trust.admins, rec.admins, "pinned to the recorded admins");
+        // The record stands as written on the device that added it.
+        assert_eq!(record_of(&b, id), Some(rec));
+        assert_eq!(commits(&b), before + 1, "one commit: the team list");
+    }
+
+    #[tokio::test]
+    async fn a_listed_vault_whose_admins_changed_asks_and_says_where_it_was_added() {
+        let (_r, url, _a, id, rec) = recorded_team().await;
+        let (_d, b) = app().await;
+        let old = TeamAdmins {
+            added_on: "Old laptop".into(),
+            admins: vec!["SHA256:someone-else".into()],
+        };
+        put_record(&b, id, &old);
+        let out = b
+            .add_team_vault_checked(emitter(), form(&url))
+            .await
+            .unwrap();
+        let AddTeamVaultDto::Trust(dto) = out else {
+            panic!("added although the admins changed: {out:?}");
+        };
+        assert_eq!(
+            dto.recorded,
+            AdminRecord::Changed {
+                added_on: "Old laptop".into()
+            }
+        );
+        // Who the admins are now.
+        let now: Vec<&str> = dto.admins.iter().map(|a| a.fingerprint.as_str()).collect();
+        assert_eq!(now, vec![rec.admins[0].as_str()]);
+        assert!(guard(&b.setups).contains_key(&id), "waits for trust");
+        // Trusted here: the record is now what this device trusted.
+        b.trust_first_use(dto.vault_id).unwrap();
+        let mut now = rec;
+        now.added_on = device_of(&b);
+        assert_eq!(record_of(&b, id), Some(now));
+    }
+
+    #[tokio::test]
+    async fn a_listed_vault_with_no_record_asks_as_before_and_records_once_trusted() {
+        let (_r, url, _a, id, rec) = recorded_team().await;
+        let (_d, b) = app().await;
+        let out = b
+            .add_team_vault_checked(emitter(), form(&url))
+            .await
+            .unwrap();
+        let AddTeamVaultDto::Trust(dto) = out else {
+            panic!("added with no record: {out:?}");
+        };
+        assert_eq!(dto.recorded, AdminRecord::Unrecorded);
+        assert_eq!(dto.steps.len(), STEPS as usize);
+        assert_eq!(dto.steps[4].state, StepState::Current);
+        assert!(guard(&b.setups).contains_key(&id), "waits for trust");
+        b.trust_first_use(dto.vault_id).unwrap();
+        let mut now = rec;
+        now.added_on = device_of(&b);
+        assert_eq!(record_of(&b, id), Some(now));
+    }
+
+    #[tokio::test]
+    async fn a_vault_trusted_before_records_existed_is_backfilled_and_removal_drops_it() {
+        let (_r, _url, a, id, rec) = recorded_team().await;
+        a.with(|u| Ok(u.vaults.personal_mut().put_team_admins(id, None)?))
+            .unwrap();
+        assert_eq!(record_of(&a, id), None);
+        a.with(|u| {
+            a.backfill_team_admins(u);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(record_of(&a, id), Some(rec));
+        // Nothing missing: no commit.
+        let before = commits(&a);
+        a.with(|u| {
+            a.backfill_team_admins(u);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(commits(&a), before);
+        a.remove_vault(id.to_string()).unwrap();
+        assert_eq!(record_of(&a, id), None);
     }
 }
