@@ -929,14 +929,23 @@ fn move_into_self_is_conflict() {
 }
 
 #[test]
-fn move_onto_existing_is_conflict() {
+fn move_onto_existing_is_a_taken_name() {
     let (d, mut v) = new_vault();
     v.put_host(&folder(&["a", "x"]), host("A")).unwrap();
     v.put_host(&folder(&["b", "x"]), host("B")).unwrap();
     let before = commits(d.path());
+    let e = v
+        .move_folder(&folder(&["a", "x"]), &folder(&["b"]))
+        .unwrap_err();
+    // Its own kind, so the UI keeps it inline; other conflicts (into itself, above) stay Conflict.
+    assert_eq!(e.kind(), "NameTaken", "{e}");
+    assert_eq!(e.to_string(), "b/x already exists");
+    assert_eq!(commits(d.path()), before);
+    v.put_host(&folder(&["a", "y"]), host("C")).unwrap();
+    let before = commits(d.path());
     assert!(matches!(
-        v.move_folder(&folder(&["a", "x"]), &folder(&["b"])),
-        Err(CoreError::Conflict(_))
+        v.rename_folder(&folder(&["a", "x"]), "y"),
+        Err(CoreError::NameTaken(_))
     ));
     assert_eq!(commits(d.path()), before);
     assert!(matches!(
@@ -946,20 +955,20 @@ fn move_onto_existing_is_conflict() {
 }
 
 #[test]
-fn move_onto_a_folder_differing_only_in_case_is_conflict() {
+fn move_onto_a_folder_differing_only_in_case_is_a_taken_name() {
     let (d, mut v) = new_vault();
     v.put_host(&folder(&["a", "db"]), host("A")).unwrap();
     v.put_host(&folder(&["b", "DB"]), host("B")).unwrap();
     let before = commits(d.path());
     assert!(matches!(
         v.move_folder(&folder(&["a", "db"]), &folder(&["b"])),
-        Err(CoreError::Conflict(_))
+        Err(CoreError::NameTaken(_))
     ));
     assert_eq!(commits(d.path()), before);
 }
 
 #[test]
-fn a_new_folder_differing_only_in_case_from_a_sibling_is_conflict() {
+fn a_new_folder_differing_only_in_case_from_a_sibling_is_a_taken_name() {
     let (d, mut v) = new_vault();
     let a = host("A");
     v.put_host(&folder(&["prod"]), a.clone()).unwrap();
@@ -967,7 +976,7 @@ fn a_new_folder_differing_only_in_case_from_a_sibling_is_conflict() {
     v.put_host(&folder(&["dev"]), host("D")).unwrap();
     let before = commits(d.path());
     let clash = |r: Result<Vec<PathBuf>, CoreError>| match r {
-        Err(CoreError::Conflict(m)) => assert!(m.contains("already exists"), "{m}"),
+        Err(CoreError::NameTaken(m)) => assert!(m.contains("already exists"), "{m}"),
         r => panic!("{r:?}"),
     };
     clash(v.put_host(&folder(&["Prod"]), host("B")));
@@ -1613,7 +1622,7 @@ fn rename_folder_renames_hosts_settings_and_tunnels_in_one_commit() {
 }
 
 #[test]
-fn rename_folder_same_name_is_a_no_op_and_clashes_are_conflicts() {
+fn rename_folder_same_name_is_a_no_op_and_clashes_are_taken_names() {
     let (d, mut v) = new_vault();
     v.put_host(&folder(&["a"]), host("A")).unwrap();
     v.put_host(&folder(&["b"]), host("B")).unwrap();
@@ -1623,7 +1632,7 @@ fn rename_folder_same_name_is_a_no_op_and_clashes_are_conflicts() {
         assert!(
             matches!(
                 v.rename_folder(&folder(&["a"]), to),
-                Err(CoreError::Conflict(_))
+                Err(CoreError::NameTaken(_))
             ),
             "{to}"
         );

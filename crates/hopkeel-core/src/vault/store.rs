@@ -1756,7 +1756,7 @@ impl Vault {
                 let mut all = self.hosts().map(|(g, _)| g).chain(self.folders.keys());
                 if let Some(g) = all.find(|g| under_any_case(g, &p)) {
                     let have = FolderPath::new(g.segments()[..=i].to_vec())?;
-                    return Err(CoreError::Conflict(format!(
+                    return Err(CoreError::NameTaken(format!(
                         "{} already exists as {}",
                         folder_label(&p),
                         folder_label(&have)
@@ -1913,7 +1913,7 @@ impl Vault {
         if self.hosts().any(|(f, _)| under_any_case(f, &to))
             || self.folders.keys().any(|f| under_any_case(f, &to))
         {
-            return Err(CoreError::Conflict(format!(
+            return Err(CoreError::NameTaken(format!(
                 "{} already exists",
                 folder_label(&to)
             )));
