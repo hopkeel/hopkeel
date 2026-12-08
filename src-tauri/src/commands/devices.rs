@@ -2262,7 +2262,7 @@ mod tests {
                 .await
                 .unwrap();
         assert!(
-            matches!(out, crate::commands::vaults::AddTeamVaultDto::Added(ref v) if v.id == w.tid),
+            matches!(out, crate::commands::vaults::AddTeamVaultDto::Added { ref vault, .. } if vault.id == w.tid),
             "{out:?}"
         );
         assert!(w.b.listed_team_vaults().unwrap().is_empty());
@@ -2310,14 +2310,15 @@ mod tests {
         let crate::commands::vaults::AddTeamVaultDto::Trust(dto) = out else {
             panic!("added with a device the personal vault doesn't list: {out:?}");
         };
-        assert!(
-            matches!(
-                dto.recorded,
-                crate::commands::vaults::AdminRecord::Changed { .. }
-            ),
-            "{:?}",
-            dto.recorded
-        );
+        let stranger_fp = stranger
+            .public_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string();
+        let crate::commands::vaults::AdminRecord::Changed { new_admins, .. } = &dto.recorded else {
+            panic!("{:?}", dto.recorded);
+        };
+        // Only the stranger is new: B's own listed device isn't.
+        assert_eq!(new_admins, &vec![stranger_fp]);
         assert!(dto.admins.iter().any(|a| a.device == "not mine"));
     }
 

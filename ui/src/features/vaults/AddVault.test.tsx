@@ -41,7 +41,7 @@ const FIRST: FirstUseDto = {
     { label: "Downloaded the vault", detail: null, state: "Done" },
     { label: "Found you in the member list", detail: null, state: "Done" },
     { label: "Trust the vault's admins", detail: null, state: "Current" },
-    { label: "Check 212 changes", detail: null, state: "Pending" },
+    { label: "Check the commits against the trusted list", detail: null, state: "Pending" },
     { label: "Unlock the hosts you can read", detail: null, state: "Pending" },
     { label: "Finish", detail: null, state: "Pending" },
   ],
@@ -235,25 +235,51 @@ it("the_clone_or_create_choice_takes_the_arrow_keys", async () => {
 });
 
 it("a_vault_whose_admins_match_the_record_is_added_without_the_trust_prompt", async () => {
+  const line = "Added because its admins are the same as when it was added on work-laptop.";
   vi.mocked(commands.addTeamVault).mockResolvedValueOnce({
     type: "Added",
-    // as: the flyover reads nothing of the added vault
-    data: { id: "t1" } as VaultSummaryDto,
+    data: {
+      // as: the flyover reads nothing of the added vault
+      vault: { id: "t1" } as VaultSummaryDto,
+      steps: {
+        ...FIRST,
+        recorded: { type: "Same", added_on: "work-laptop" },
+        steps: FIRST.steps.map((s) => ({
+          ...s,
+          state: "Done" as const,
+          detail: s.state === "Current" ? line : s.detail,
+        })),
+      },
+    },
   });
   const onClose = vi.fn();
   render(<AddVault mode="clone" onClose={onClose} />);
   await userEvent.type(url(), "git@git.example.com:p/v.git");
   await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
-  await waitFor(() => expect(onClose).toHaveBeenCalled());
-  expect(screen.queryByText("Trust the vault's admins")).toBeNull();
+  // The steps ticked through, the trust step says why: no question and no button.
+  const step = (await screen.findByText(line)).closest("li")!;
+  expect(step).toHaveAttribute("data-state", "Done");
+  expect(within(step).getByText("Trust the vault's admins")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Trust and finish" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Cancel setup" })).toBeNull();
+  expect(screen.queryByText(/SHA256:/)).toBeNull();
+  // It closes by itself.
+  await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 3000 });
   expect(commands.trustFirstUse).not.toHaveBeenCalled();
   expect(commands.cancelVaultSetup).not.toHaveBeenCalled();
 });
 
-it("changed_admins_say_where_the_vault_was_added_and_who_they_are_now", async () => {
+it("changed_admins_say_where_the_vault_was_added_and_mark_who_is_new", async () => {
   vi.mocked(commands.addTeamVault).mockResolvedValueOnce({
     type: "Trust",
-    data: { ...FIRST, recorded: { type: "Changed", added_on: "work-laptop" } },
+    data: {
+      ...FIRST,
+      admins: [
+        ...FIRST.admins,
+        { name: "Sam", device: "sam-laptop", fingerprint: "SHA256:Vb2r", signed_anchor: false },
+      ],
+      recorded: { type: "Changed", added_on: "work-laptop", new_admins: ["SHA256:Vb2r"] },
+    },
   });
   render(<AddVault mode="clone" onClose={() => {}} />);
   await userEvent.type(url(), "git@git.example.com:p/v.git");
@@ -261,7 +287,14 @@ it("changed_admins_say_where_the_vault_was_added_and_who_they_are_now", async ()
   expect(
     await screen.findByText("This vault's admins have changed since it was added on work-laptop. Its admins now:"),
   ).toBeInTheDocument();
-  expect(screen.getByText("SHA256:4dQk")).toBeInTheDocument();
+  expect(screen.getByText(/Compare Sam's fingerprint with Sam, in person or on a call\./)).toBeInTheDocument();
+  // Sam's row is marked New; the others aren't.
+  const sam = screen.getByText("SHA256:Vb2r").closest("li")!;
+  expect(sam).toHaveAttribute("data-new", "true");
+  expect(within(sam).getByText("New")).toBeInTheDocument();
+  const priya = screen.getByText("SHA256:4dQk").closest("li")!;
+  expect(priya).not.toHaveAttribute("data-new");
+  expect(screen.getAllByText("New")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Trust and finish" })).toBeInTheDocument();
 });
 
@@ -272,4 +305,6 @@ it("no_record_asks_as_before_without_the_changed_note", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
   expect(await screen.findByText("step 4 of 7")).toBeInTheDocument();
   expect(screen.queryByText(/have changed since/)).toBeNull();
+  expect(screen.getByText(/Compare the fingerprints with their owners, in person or on a call\./)).toBeInTheDocument();
+  expect(screen.queryByText("New")).toBeNull();
 });

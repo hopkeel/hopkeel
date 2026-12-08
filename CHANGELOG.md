@@ -9,10 +9,12 @@ All notable changes to Hopkeel are recorded here. The format follows
 ### Added
 
 - **Team vaults add themselves on a new device.** When you add a team vault, your personal vault
-  remembers its admins. On a device you pair later, a team vault whose admins are still the same is
-  added without asking you to trust them again. If they have changed, Hopkeel says so, names the
-  device the vault was added on and shows who the admins are now, then asks as before. Vaults added
-  on an earlier version are remembered the next time your personal vault syncs.
+  remembers its admins, and keeps up when they change in ways your devices can check. On a device
+  you pair later, a team vault whose admins are still the same is added without a question: the
+  setup steps tick through, say it was added because its admins match those on the device it was
+  added on, and close. If they have changed, Hopkeel says so, names that device, marks each new
+  admin as New and asks you to compare their fingerprint with them before you trust it. Vaults
+  added on an earlier version are remembered the next time your personal vault syncs.
 - **Reset this computer, with Undo.** Settings › General › Danger zone sets Hopkeel aside on this
   computer, as if newly installed. Before it runs, it lists what only this computer holds: a
   personal vault with no repository, changes never sent, a team vault's last admin device. You type

@@ -93,7 +93,6 @@
   gap: 4px 12px;
   padding: 6px 8px;
   background: var(--input-bg);
-  border: 1px solid var(--line);
   border-radius: 6px;
 }
 .v-anchor {
@@ -103,6 +102,22 @@
   border-radius: 4px;
   color: var(--accent-text);
   font-size: 11px;
+}
+/* Admins changed since the vault was recorded (UsabilityAutoAdd): the sentence, and the new admins' rows. */
+.v-msg {
+  margin: 8px 0 0;
+  font-weight: 500;
+}
+.v-admins > li[data-new] {
+  background: color-mix(in srgb, var(--warning) 22%, var(--input-bg));
+}
+.v-admins > li[data-new] .v-admin-name {
+  font-weight: 600;
+}
+.v-new {
+  color: var(--warning);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 /* Vault tab (M3VaultHome): a section nav beside the page. */

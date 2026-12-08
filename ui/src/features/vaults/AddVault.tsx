@@ -40,6 +40,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
   const [progress, setProgress] = useState<VaultProgress | null>(null);
   const [fail, setFail] = useState<Failure | null>(null);
   const [pending, setPending] = useState<FirstUseDto | null>(null);
+  const [added, setAdded] = useState<FirstUseDto | null>(null);
   const [trustErr, setTrustErr] = useState<string | null>(null);
   const waiting = useRef<string | null>(null);
   const live = useRef(true);
@@ -83,7 +84,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
         if (out.type === "Added") {
           setSetup(null);
           await refresh();
-          if (live.current) onClose();
+          if (live.current) setAdded(out.data.steps);
           return;
         }
         const dto = out.data;
@@ -138,15 +139,19 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
     }
   }
 
+  const repoLine = url
+    .trim()
+    .replace(/^[a-z+]+:\/\//i, "")
+    .replace(/^[^@/]*@/, "")
+    .replace(/\.git$/, "");
+
+  if (added) return <AddedQuietly dto={added} subtitle={repoLine} onClose={onClose} />;
+
   if (pending)
     return (
       <Flyover
         title="Add team vault"
-        subtitle={url
-          .trim()
-          .replace(/^[a-z+]+:\/\//i, "")
-          .replace(/^[^@/]*@/, "")
-          .replace(/\.git$/, "")}
+        subtitle={repoLine}
         onClose={() => void cancelSetup()}
         footer={
           <>
@@ -292,7 +297,7 @@ function FirstSync({ dto, error }: Readonly<{ dto: FirstUseDto; error: string | 
   return (
     <>
       <p>
-        First sync of <b>{dto.name}</b>. Nothing is shown in Hosts until the access list is trusted.
+        First sync of <b>{dto.name}</b>.{at >= 0 && " Nothing is shown in Hosts until the access list is trusted."}
       </p>
       <section className="sec-card" aria-labelledby="first-sync" aria-live="polite">
         <div className="sec-head">
@@ -311,30 +316,7 @@ function FirstSync({ dto, error }: Readonly<{ dto: FirstUseDto; error: string | 
                   <span className="v-sronly"> ({s.state.toLowerCase()})</span>
                 </div>
                 {s.detail && <div className="dim small">{s.detail}</div>}
-                {s.state === "Current" && (
-                  <>
-                    {dto.recorded.type === "Changed" && (
-                      <Callout tone="warn" role="status">
-                        This vault's admins have changed since it was added on {dto.recorded.added_on}. Its admins now:
-                      </Callout>
-                    )}
-                    <p className="dim small">
-                      From now on Hopkeel only accepts changes these admin devices allow. Compare the fingerprints with
-                      their owners, in person or on a call.
-                    </p>
-                    <ul className="v-admins">
-                      {dto.admins.map((a) => (
-                        <li key={a.fingerprint}>
-                          <span>
-                            {a.name} · {a.device}
-                            {a.signed_anchor && <span className="v-anchor">signed the first version</span>}
-                          </span>
-                          <span className="mono">{a.fingerprint}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
+                {s.state === "Current" && <TrustAdmins dto={dto} />}
               </div>
             </li>
           ))}
@@ -346,5 +328,65 @@ function FirstSync({ dto, error }: Readonly<{ dto: FirstUseDto; error: string | 
         </p>
       )}
     </>
+  );
+}
+
+/** "Compare Sam's fingerprint with Sam": the admins new since the vault was recorded, or every owner when none is. */
+function compareLine(names: readonly string[]): string {
+  if (names.length === 0) return "Compare the fingerprints with their owners, in person or on a call.";
+  if (names.length === 1) return `Compare ${names[0]}'s fingerprint with ${names[0]}, in person or on a call.`;
+  const owners = names.map((n) => `${n}'s`);
+  const list = `${owners.slice(0, -1).join(", ")} and ${owners[owners.length - 1]}`;
+  return `Compare ${list} fingerprints with them, in person or on a call.`;
+}
+
+/** The trust step's admins. When they changed since the vault was recorded, the new ones are marked and named. */
+function TrustAdmins({ dto }: Readonly<{ dto: FirstUseDto }>) {
+  const changed = dto.recorded.type === "Changed" ? dto.recorded : null;
+  const isNew = (fp: string) => changed?.new_admins.includes(fp) ?? false;
+  const newNames = [...new Set(dto.admins.filter((a) => isNew(a.fingerprint)).map((a) => a.name))];
+  return (
+    <>
+      <p className="dim small">
+        From now on Hopkeel only accepts changes these admin devices allow. {compareLine(newNames)}
+      </p>
+      {changed && (
+        <p className="v-msg">
+          This vault's admins have changed since it was added on {changed.added_on}. Its admins now:
+        </p>
+      )}
+      <ul className="v-admins">
+        {dto.admins.map((a) => (
+          <li key={a.fingerprint} data-new={isNew(a.fingerprint) || undefined}>
+            <span>
+              <span className="v-admin-name">{a.name}</span> · {a.device}
+              {a.signed_anchor && <span className="v-anchor">signed the first version</span>}
+            </span>
+            <span className="mono">{a.fingerprint}</span>
+            {isNew(a.fingerprint) && <span className="v-new">New</span>}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** How long the ticked-through stepper of a vault added without asking stays before it closes. */
+export const ADDED_CLOSE_MS = 1600;
+
+/** A vault whose admins match the record: the stepper ticked through, no question and no button, then it closes. */
+function AddedQuietly({
+  dto,
+  subtitle,
+  onClose,
+}: Readonly<{ dto: FirstUseDto; subtitle: string; onClose: () => void }>) {
+  useEffect(() => {
+    const t = window.setTimeout(onClose, ADDED_CLOSE_MS);
+    return () => window.clearTimeout(t);
+  }, [onClose]);
+  return (
+    <Flyover title="Add team vault" subtitle={subtitle} onClose={onClose}>
+      <FirstSync dto={dto} error={null} />
+    </Flyover>
   );
 }

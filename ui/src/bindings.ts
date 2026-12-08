@@ -500,9 +500,12 @@ export type ActivityRoundDto = {
 
 /**
  *  `add_team_vault`: the stepper waiting for trust, or the vault already added because its
- *  admins match the personal vault's record.
+ *  admins match the personal vault's record (`steps`: the stepper, every step done).
  */
-export type AddTeamVaultDto = { type: "Trust"; data: FirstUseDto } | { type: "Added"; data: VaultSummaryDto };
+export type AddTeamVaultDto = { type: "Trust"; data: FirstUseDto } | { type: "Added"; data: {
+	vault: VaultSummaryDto,
+	steps: FirstUseDto,
+} };
 
 /**
  *  Add or create a team vault. `token` is sealed into the personal vault and never sent back.
@@ -528,10 +531,13 @@ export type AdminDto = {
 export type AdminRecord = 
 /**  No record (added on an older build, or never added): ask as for any vault. */
 { type: "Unrecorded" } | 
-/**  The same admins: the vault is added without asking. */
-{ type: "Same" } | 
-/**  Other admins than when it was added on `added_on`: ask, saying so. */
-{ type: "Changed"; added_on: string };
+/**  The same admins as when it was added on `added_on`: the vault is added without asking. */
+{ type: "Same"; added_on: string } | 
+/**
+ *  Other admins than when it was added on `added_on`: ask, saying so. `new_admins`: the
+ *  fingerprints the record doesn't hold (this person's own listed devices aside).
+ */
+{ type: "Changed"; added_on: string; new_admins: string[] };
 
 export type AppError = {
 	kind: string,

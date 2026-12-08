@@ -275,19 +275,26 @@ pub struct FirstUseDto {
 pub enum AdminRecord {
     /// No record (added on an older build, or never added): ask as for any vault.
     Unrecorded,
-    /// The same admins: the vault is added without asking.
-    Same,
-    /// Other admins than when it was added on `added_on`: ask, saying so.
-    Changed { added_on: String },
+    /// The same admins as when it was added on `added_on`: the vault is added without asking.
+    Same { added_on: String },
+    /// Other admins than when it was added on `added_on`: ask, saying so. `new_admins`: the
+    /// fingerprints the record doesn't hold (this person's own listed devices aside).
+    Changed {
+        added_on: String,
+        new_admins: Vec<String>,
+    },
 }
 
 /// `add_team_vault`: the stepper waiting for trust, or the vault already added because its
-/// admins match the personal vault's record.
+/// admins match the personal vault's record (`steps`: the stepper, every step done).
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(tag = "type", content = "data")]
 pub enum AddTeamVaultDto {
     Trust(FirstUseDto),
-    Added(VaultSummaryDto),
+    Added {
+        vault: Box<VaultSummaryDto>,
+        steps: FirstUseDto,
+    },
 }
 
 /// The sorted admin device fingerprints [`FirstUse`] shows: what the personal vault records for
@@ -358,10 +365,19 @@ fn compare_admins(
         v.into_iter().filter(|x| !mine.contains(x)).collect()
     };
     let own_ok = mine_there.is_some_and(|t| t.is_subset(mine));
-    if own_ok && others(was) == others(admin_fingerprints(f)) {
-        AdminRecord::Same
+    let (was, now) = (others(was), others(admin_fingerprints(f)));
+    if own_ok && was == now {
+        AdminRecord::Same { added_on }
     } else {
-        AdminRecord::Changed { added_on }
+        // A device of this person's that the personal vault doesn't list is new too.
+        let new_admins = admin_fingerprints(f)
+            .into_iter()
+            .filter(|x| !was.contains(x) && !mine.contains(x))
+            .collect();
+        AdminRecord::Changed {
+            added_on,
+            new_admins,
+        }
     }
 }
 
@@ -604,7 +620,7 @@ fn first_use_dto(
         },
         step("Trust the vault's admins".into(), None, StepState::Current),
         step(
-            format!("Check {commits} changes against the trusted list"),
+            "Check the commits against the trusted list".to_owned(),
             Some("Unverified ones wait for review; they never change what you use".into()),
             StepState::Pending,
         ),
@@ -1099,14 +1115,24 @@ impl AppState {
         emitter: Arc<dyn Emitter>,
         form: AddVaultForm,
     ) -> Result<AddTeamVaultDto> {
-        let dto = self.add_team_vault(emitter, form).await?;
-        if dto.recorded != AdminRecord::Same {
+        let mut dto = self.add_team_vault(emitter, form).await?;
+        let AdminRecord::Same { added_on } = &dto.recorded else {
             return Ok(AddTeamVaultDto::Trust(dto));
-        }
+        };
+        let line =
+            format!("Added because its admins are the same as when it was added on {added_on}.");
         let id = parse_id(&dto.vault_id)?;
-        blocking(self, move |s| s.trust_setup(id, None))
-            .await
-            .map(AddTeamVaultDto::Added)
+        let vault = blocking(self, move |s| s.trust_setup(id, None)).await?;
+        for st in &mut dto.steps {
+            if st.state == StepState::Current {
+                st.detail = Some(line.clone());
+            }
+            st.state = StepState::Done;
+        }
+        Ok(AddTeamVaultDto::Added {
+            vault: Box::new(vault),
+            steps: dto,
+        })
     }
 
     /// Records the admins of every team vault this device trusts that the personal vault has no
@@ -4737,10 +4763,22 @@ pub(crate) mod tests {
             .add_team_vault_checked(emitter(), form(&url))
             .await
             .unwrap();
-        let AddTeamVaultDto::Added(v) = out else {
+        let AddTeamVaultDto::Added { vault: v, steps } = out else {
             panic!("asked although the admins match: {out:?}");
         };
         assert_eq!(v.id, id.to_string());
+        // The stepper, every step done; the trust step says why nothing was asked.
+        assert!(steps.steps.iter().all(|s| s.state == StepState::Done));
+        assert_eq!(
+            steps.steps[4].detail.as_deref(),
+            Some(
+                format!(
+                    "Added because its admins are the same as when it was added on {}.",
+                    device_of(&a)
+                )
+                .as_str()
+            )
+        );
         assert!(guard(&b.setups).is_empty(), "nothing waits for trust");
         assert_eq!(pending_dirs(&b), 0);
         assert!(b.list_vaults().unwrap().iter().any(|r| r.id == v.id));
@@ -4767,7 +4805,8 @@ pub(crate) mod tests {
         assert_eq!(
             dto.recorded,
             AdminRecord::Changed {
-                added_on: "Old laptop".into()
+                added_on: "Old laptop".into(),
+                new_admins: rec.clone(),
             }
         );
         // Who the admins are now.
