@@ -1,3 +1,5 @@
+import { VAULT_EVENT } from "../bindings";
+import { emit } from "@tauri-apps/api/event";
 // Task 15u: harness scenes for M3Devices (A, B), M3Pairing (both sides, wrong code, expired, success) and M3Recovery
 // (1, 2a, 2b, 3, 4a, 4b, 5, 5a, 5b, 6, 7, 8), checked by scripts/visual-check.ts. The mocked backend is in
 // devicesIpc.ts; each scene drives the real UI to the board's state and calls `ready`.
@@ -183,7 +185,7 @@ function newScene(scene: string): Scene {
   return {
     focus: null,
     after: (ready) =>
-      click(".gate button", "Pair this device", () => {
+      click(".gate button", "I already use Hopkeel", () => {
         fill("Personal vault repository address", "git@git.example.com:you/hopkeel-personal.git");
         fill("Passphrase for this device", "correct horse battery staple");
         fill("Confirm passphrase", "correct horse battery staple");
@@ -228,7 +230,51 @@ function recoverScene(scene: string): Scene {
   };
 }
 
+/** FirstRunStart, RestoreFromRepo 2–6: the start screen's three ways in, then each restore step. */
+function restoreScene(scene: string): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      if (scene === "firstrun-start") return done(".fr-choices", ready)();
+      click(".gate button", "Restore from my repository", () => {
+        if (scene === "restore-repo") {
+          fill("Repository address", "git@git.example.com:you/hopkeel-personal.git");
+          settled(ready);
+          return;
+        }
+        fill("Repository address", "git@git.example.com:you/hopkeel-personal.git");
+        requestAnimationFrame(() =>
+          click(".gate button", "Next", () => {
+            fill("Name this device", "home-pc");
+            fill("Passphrase for this computer", "correct horse battery staple");
+            const key = document.querySelector<HTMLInputElement>(".rr-key input");
+            if (key) type(key, "AGE-SECRET-KEY-1RESTOREDEMO");
+            if (scene === "restore-key") {
+              settled(ready);
+              return;
+            }
+            requestAnimationFrame(() =>
+              click(".gate button", "Restore", () => {
+                if (scene === "restore-running") {
+                  const url = "git@git.example.com:you/hopkeel-personal.git";
+                  void emit(VAULT_EVENT, { url, step: 1, label: "Connected to git.example.com" })
+                    .then(() => emit(VAULT_EVENT, { url, step: 2, label: "Downloaded your personal vault" }))
+                    .then(() => emit(VAULT_EVENT, { url, step: 3, label: "Opened it with your recovery key" }))
+                    .then(done(".rr-steps li:nth-child(3)", ready));
+                  return;
+                }
+                done(scene === "restore-recent" ? ".rr-devs" : ".rr-teams", ready)();
+              }),
+            );
+          }),
+        );
+      });
+    },
+  };
+}
+
 export function deviceScene(scene: string): Scene | null {
+  if (scene === "firstrun-start" || scene.startsWith("restore-")) return restoreScene(scene);
   if (scene.startsWith("devices-")) return devicesScene(scene);
   if (scene.startsWith("pair-add")) return addScene(scene);
   if (scene.startsWith("pair-")) return newScene(scene);

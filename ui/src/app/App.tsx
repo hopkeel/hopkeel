@@ -35,6 +35,8 @@ import { PickTray } from "../features/split/PickTray";
 import { Sketch } from "../features/split/Sketch";
 import { RecoverScreen } from "../features/unlock/RecoverScreen";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
+import { Tour } from "../features/onboarding/Tour";
+import { startTour } from "../features/onboarding/tour";
 import { SetupScreen } from "../features/unlock/SetupScreen";
 import { CodeScreen } from "../features/unlock/CodeScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";
@@ -408,6 +410,8 @@ export function App() {
         onDone={() => {
           setRecovery(null);
           setStatus("Unlocked");
+          // FirstRunTour: only after a first setup (a paired or restored computer has used Hopkeel before).
+          startTour(true);
         }}
       />
     );
@@ -457,6 +461,7 @@ export function App() {
         {/* Mounted closed too, so its close can play (it shrinks back into the pill). */}
         <CommandPalette open={palette} onClose={() => setPalette(false)} />
         <WorkingOverlay />
+        <Tour />
       </>
     );
   }

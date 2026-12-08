@@ -463,7 +463,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
                 </>
               )}
             </nav>
-            <div className="toolbar" role="toolbar" aria-label="Hosts actions">
+            <div className="toolbar" role="toolbar" aria-label="Hosts actions" data-tour="hosts-actions">
               <Segmented
                 mode="pressed"
                 aria-label="Layout"

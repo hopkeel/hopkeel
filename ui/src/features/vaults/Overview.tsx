@@ -6,6 +6,7 @@ import { openJoin } from "./join/JoinVault";
 import { useRotationLists } from "./members/CredentialsToRotate";
 import { leftText } from "./members/rotationText";
 import { NoticeRow } from "./NoticeRow";
+import { NotMember } from "../onboarding/NotMember";
 import { pushMine, runSyncNow } from "./sync";
 import { openVault } from "./store";
 
@@ -64,6 +65,7 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
   return (
     <div className="v-cards">
       {s.read_only_reason?.type === "FolderAccess" && <NoticeRow>{s.read_only_reason.message}</NoticeRow>}
+      {s.read_only_reason?.type === "NotAMember" && <NotMember o={o} />}
       <Recovered s={s} />
       {s.replace_remote && <ReplaceRemote s={s} />}
       {s.joining && (

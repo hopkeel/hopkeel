@@ -30,7 +30,7 @@ pub use members::{DeviceChange, DeviceReplacement};
 mod recovery;
 mod reseal;
 mod rotation;
-pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVERY};
+pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, Unopened, PRE_RECOVERY};
 pub use rotation::{RotationItemView, RotationPlan, RotationView};
 
 const GITIGNORE: &str = ".gitignore";

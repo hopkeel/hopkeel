@@ -57,6 +57,7 @@ export function SearchPill({ onOpenPalette }: { onOpenPalette?: () => void }) {
   return (
     <button
       className="cmd-pill"
+      data-tour="palette"
       aria-label="Search or connect"
       aria-keyshortcuts={IS_MAC ? "Meta+K" : "Control+K"}
       onClick={onOpenPalette}
@@ -92,6 +93,7 @@ export function BarActions({ onOpenPalette, pill = true }: { onOpenPalette?: () 
         shortcut={keyOf("Settings")}
         bar
         className="bar-btn"
+        data-tour="settings"
         aria-pressed={active === "tool:settings"}
         onClick={() => useUi.getState().openTool("tool:settings")}
       />

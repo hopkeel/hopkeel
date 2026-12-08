@@ -1067,6 +1067,73 @@ fn regenesis_lists_only_the_new_device_reseals_and_verifies_from_scratch() {
     assert_eq!(parent(&v, &head(&v)), g);
 }
 
+/// Restore (owner ruling 2, 2026-12-07): a secret the recovery key can't open is named by what
+/// uses it and left exactly as it was, while every other secret is restored. Recover's own
+/// `regenesis` still refuses the whole re-genesis for it.
+#[test]
+fn regenesis_carry_on_names_what_the_recovery_key_cannot_open_and_restores_the_rest() {
+    let d0 = TempDir::new().unwrap();
+    let (ks, rk) =
+        KeyStore::create_with_work_factor(d0.path(), &SecretString::from("p"), "laptop", 1)
+            .unwrap();
+    let ks = Arc::new(ks);
+    let d = TempDir::new().unwrap();
+    let mut v = Vault::create(d.path(), "personal", Some(ks.clone())).unwrap();
+    v.anchor_if_needed(&ks.recovery_recipient()).unwrap();
+    let (ok, _) = v
+        .put_secret(SecretString::from("opens"), &[ks.device_recipient()])
+        .unwrap();
+    let (stale, _) = v
+        .put_secret(SecretString::from("stale"), &[ks.device_recipient()])
+        .unwrap();
+    v.put_identity(password_identity("db-backup", stale))
+        .unwrap();
+    // Sealed by a device that never knew this recovery key: only that device opens it.
+    let only_device = hopkeel_core::crypto::secrets::seal(
+        &secrecy::SecretSlice::from(b"stale".to_vec()),
+        &[ks.device_recipient()],
+    )
+    .unwrap();
+    std::fs::write(d.path().join(secret_path(stale)), &only_device).unwrap();
+    drop(v);
+    let new = Arc::new(
+        KeyStore::recover_with_work_factor(
+            d0.path(),
+            rk.display(),
+            &SecretString::from("q"),
+            None,
+            1,
+        )
+        .unwrap(),
+    );
+    let mut v = Vault::open(d.path(), Some(new.clone())).unwrap();
+    let before = head(&v);
+    assert_eq!(
+        v.regenesis(rk.identity()).unwrap_err().kind(),
+        "Conflict",
+        "Recover keeps refusing"
+    );
+    assert_eq!(head(&v), before, "nothing was changed");
+    let (g, unopened) = v.regenesis_carry_on(rk.identity()).unwrap();
+    assert_eq!(
+        unopened
+            .iter()
+            .map(|u| (u.secret, u.label.as_str(), u.kind.as_str()))
+            .collect::<Vec<_>>(),
+        [(stale, "db-backup", "password")]
+    );
+    assert!(v.store().unwrap().parents(&g).unwrap().is_empty());
+    assert_eq!(
+        open_as(d.path(), ok, new.device_identity()).as_deref(),
+        Some("opens")
+    );
+    assert_eq!(
+        std::fs::read(d.path().join(secret_path(stale))).unwrap(),
+        only_device,
+        "left exactly as it was"
+    );
+}
+
 #[test]
 fn team_vault_is_never_regenesised_in_core() {
     let mut t = team();

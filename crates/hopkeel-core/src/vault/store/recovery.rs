@@ -10,7 +10,7 @@ use secrecy::SecretSlice;
 use super::{embed, now, self_admin_member, sha256_hex, Vault};
 use crate::change::{FileHash, Kind, Manifest, Signed};
 use crate::model::EntityId;
-use crate::policy::{secret_of, Role, MEMBERS_DIR};
+use crate::policy::{secret_of, Readers, Role, MEMBERS_DIR};
 use crate::store::{ChangeId, VaultStore};
 use crate::{CoreError, Result};
 
@@ -25,6 +25,24 @@ impl Vault {
     /// kept under `PRE_RECOVERY`. Refused for a team vault (never re-genesised). Nothing is
     /// written unless every secret opens; a failed commit puts the files back.
     pub fn regenesis(&mut self, recovery: &age::x25519::Identity) -> Result<ChangeId> {
+        Ok(self.regenesis_with(recovery, false)?.0)
+    }
+
+    /// `regenesis` for a restore from the repository (owner ruling 2, 2026-12-07): a secret the
+    /// recovery key can't open is left exactly as it is, not re-sealed, and named in the result
+    /// (by what references it) while the rest is restored.
+    pub fn regenesis_carry_on(
+        &mut self,
+        recovery: &age::x25519::Identity,
+    ) -> Result<(ChangeId, Vec<Unopened>)> {
+        self.regenesis_with(recovery, true)
+    }
+
+    fn regenesis_with(
+        &mut self,
+        recovery: &age::x25519::Identity,
+        carry_on: bool,
+    ) -> Result<(ChangeId, Vec<Unopened>)> {
         if self.team {
             return Err(CoreError::Conflict(
                 "a team vault is never re-created: ask an admin to re-add this device".into(),
@@ -46,17 +64,34 @@ impl Vault {
         let rel = PathBuf::from(MEMBERS_DIR).join(format!("{}.toml", member.slug));
         // Every secret opened before anything is written.
         let mut plain: Vec<(PathBuf, EntityId, SecretSlice<u8>)> = vec![];
+        let mut unopened = vec![];
         for path in self.list_secrets()? {
             let Some(id) = secret_of(&path) else { continue };
             let p = PathBuf::from(&path);
-            let opened =
-                crate::crypto::secrets::open(&self.guard.read(&p)?, recovery).map_err(|_| {
-                    CoreError::Conflict(format!(
+            match crate::crypto::secrets::open(&self.guard.read(&p)?, recovery) {
+                Ok(opened) => plain.push((p, id, opened)),
+                Err(_) if carry_on => unopened.push(id),
+                Err(_) => {
+                    return Err(CoreError::Conflict(format!(
                         "{path} can't be opened with the recovery key: nothing was changed"
-                    ))
-                })?;
-            plain.push((p, id, opened));
+                    )))
+                }
+            }
         }
+        let unopened: Vec<Unopened> = {
+            let r = Readers::new(&self.policy, self)?;
+            unopened
+                .into_iter()
+                .map(|secret| {
+                    let (label, kind) = r.label(secret);
+                    Unopened {
+                        secret,
+                        label,
+                        kind,
+                    }
+                })
+                .collect()
+        };
         if let Some(h) = &old_head {
             let stamp = ulid::Ulid::generate().to_string().to_lowercase();
             self.repo_mut()?
@@ -86,7 +121,7 @@ impl Vault {
             Ok(id) => {
                 self.sealed.clear();
                 self.reload()?;
-                Ok(id)
+                Ok((id, unopened))
             }
             Err(e) => {
                 let e = self.undone(&paths, e);
@@ -154,6 +189,17 @@ impl Vault {
         self.writes += 1;
         Ok(id)
     }
+}
+
+/// A secret a restore left as it was because the recovery key didn't open it: what references
+/// it, never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unopened {
+    pub secret: EntityId,
+    /// The first referrer's label ("unused secret …" when nothing references it).
+    pub label: String,
+    /// What the referrer is: "host", "key", "identity", "folder" or "secret".
+    pub kind: String,
 }
 
 /// A change to a person's recovery key, by whom (for the "your recovery key was changed" notice

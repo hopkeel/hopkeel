@@ -22,6 +22,7 @@ pub mod outbox;
 pub mod prompt;
 pub mod refused;
 pub mod reset;
+pub mod restore;
 pub mod rotation;
 pub mod run;
 pub mod run_on_connect;

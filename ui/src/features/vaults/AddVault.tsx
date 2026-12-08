@@ -1,6 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { VAULT_EVENT, VAULT_SETUP_STEPS, commands, type FirstUseDto, type VaultProgress } from "../../bindings";
+import {
+  VAULT_EVENT,
+  VAULT_SETUP_STEPS,
+  commands,
+  type FirstUseDto,
+  type FoundVaultDto,
+  type VaultProgress,
+} from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { errText, useHosts } from "../../state/hosts";
 import { BlockedHint, Flyover, SecCard } from "../hosts/common";
@@ -10,9 +17,12 @@ import "./vaults.css";
 import { WhoCanSee } from "./WhoCanSee";
 import { Segmented } from "../../app/Segmented";
 import { Callout } from "../../app/Callout";
+import { MemberRoutes } from "../onboarding/MemberRoutes";
+import { openJoin } from "./join/JoinVault";
 
 type Mode = "clone" | "create";
-type Failure = { msg: string; notEmpty: boolean };
+/** `found`: Create new was refused because the address holds a team vault, which this names (FirstRunVaultFound). */
+type Failure = { msg: string; notEmpty: boolean; found?: FoundVaultDto | null };
 
 const isProgress = (x: unknown): x is VaultProgress =>
   typeof x === "object" &&
@@ -21,6 +31,9 @@ const isProgress = (x: unknown): x is VaultProgress =>
   typeof x.step === "number" &&
   "label" in x &&
   typeof x.label === "string";
+
+const orList = (names: readonly string[]) =>
+  names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
 
 const lastSegment = (url: string) =>
   url
@@ -118,10 +131,16 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
     } catch (e) {
       setSetup(null);
       const m = isAppError(e) ? e.message : errText(e);
-      setFail({
-        msg: m.replace(/^that address isn't empty.*/, "that address isn't empty"),
-        notEmpty: isAppError(e) && e.kind === "NotEmpty",
-      });
+      const notEmpty = isAppError(e) && e.kind === "NotEmpty";
+      // A team vault there (not someone's personal one): name it and who to ask. Unreadable: the plain refusal.
+      const found =
+        notEmpty && mode === "create"
+          ? await commands.foundTeamVault(form).then(
+              (f) => (f.name && f.name !== "personal" ? f : null),
+              () => null,
+            )
+          : null;
+      setFail({ msg: m.replace(/^that address isn't empty.*/, "that address isn't empty"), notEmpty, found });
     } finally {
       if (live.current) setBusy(false);
     }
@@ -212,7 +231,8 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
           void submit();
         }}
       >
-        {fail && (
+        {fail?.found && <VaultFound found={fail.found} onInvite={() => (onClose(), openJoin())} />}
+        {fail && !fail.found && (
           <Callout as="div" tone="warn" className="v-fail" role="alert">
             <b>
               Couldn't {mode === "clone" ? "clone" : "create"}: {fail.msg}.
@@ -406,5 +426,25 @@ function AddedQuietly({
     <Flyover title="Add team vault" subtitle={subtitle} onClose={onClose}>
       <FirstSync dto={dto} error={null} />
     </Flyover>
+  );
+}
+
+/** Board FirstRunVaultFound: Create new found a team vault at the address. Its name, the two ways in, and who to ask. */
+function VaultFound({ found, onInvite }: Readonly<{ found: FoundVaultDto; onInvite: () => void }>) {
+  return (
+    <section className="fr-guide" role="alert" aria-labelledby="fr-vf-h">
+      <h3 id="fr-vf-h">This address already holds a team vault: {found.name}</h3>
+      <p className="dim">Only its members can open it, and this computer isn't one yet. Choose what fits you:</p>
+      <MemberRoutes
+        pairText={`Pair this computer with that device. ${found.name} comes across with your other vaults.`}
+        inviteText="Paste it to ask to join. An admin approves, then Hopkeel finishes joining on its own."
+        onInvite={onInvite}
+      />
+      <p className="fr-small dim">
+        <b>Neither</b>
+        <br />
+        {`Ask an admin of ${found.name}${found.admins.length > 0 ? ` (${orList(found.admins)})` : ""} for an invite.`}
+      </p>
+    </section>
   );
 }

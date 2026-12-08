@@ -24,6 +24,11 @@ export const commands = {
 	resetComputer: (webview: string, options?: InvokeOptions) => __TAURI_INVOKE<ResetDto>("reset_computer", { webview }, options),
 	lastReset: (options?: InvokeOptions) => __TAURI_INVOKE<ResetDto | null>("last_reset", undefined, options),
 	undoReset: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("undo_reset", undefined, options),
+	/**
+	 *  Restore from a repository: the personal vault comes back with the recovery key (see the
+	 *  module doc). Only from the start screen.
+	 */
+	restoreFromRepository: (passphrase: string, deviceName: string, recoveryKey: string, form: AddVaultForm, replace: boolean, options?: InvokeOptions) => __TAURI_INVOKE<RestoreDto>("restore_from_repository", { passphrase, deviceName, recoveryKey, form, replace }, options),
 	listBackups: (options?: InvokeOptions) => __TAURI_INVOKE<BackupDto[]>("list_backups", undefined, options),
 	backUpNow: (options?: InvokeOptions) => __TAURI_INVOKE<BackupDto>("back_up_now", undefined, options),
 	/**  The day's backup is running inside an unlock. */
@@ -212,6 +217,8 @@ export const commands = {
 	addTeamVault: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<AddTeamVaultDto>("add_team_vault", { form }, options),
 	/**  Creates a team vault in an empty repository: progress arrives as `VAULT_EVENT`. */
 	createTeamVault: (name: string, form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("create_team_vault", { name, form }, options),
+	/**  The vault at an address Create new refused: its name and its admins, to say who to ask. */
+	foundTeamVault: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<FoundVaultDto>("found_team_vault", { form }, options),
 	/**
 	 *  Gives the personal vault a remote: refuses a non-empty repository, pushes the whole history
 	 *  and syncs from then on. Progress arrives as `VAULT_EVENT`.
@@ -1085,6 +1092,12 @@ export type FolderSettingsForm = {
 	startup_seen?: string | null,
 };
 
+/**  The vault an address already holds (FirstRunVaultFound): its name and its admins' names. */
+export type FoundVaultDto = {
+	name: string,
+	admins: string[],
+};
+
 /**
  *  What adding a server gave: the server, and whether this call added it (false: it was
  *  already listed at that address, and undoing this add must leave it).
@@ -1813,6 +1826,13 @@ export type ReadOnlyReason =
 /**  This device (or person) isn't a member at the trusted head. */
 { type: "NotAMember" };
 
+/**  One of this person's devices that changed the personal vault recently. */
+export type RecentDeviceDto = {
+	name: string,
+	/**  Unix seconds of its last change. */
+	last_change: number,
+};
+
 /**  What a successful recovery changed beyond the passphrase. */
 export type Recovered = {
 	/**  Two-step unlock was on and recovery turned it off (its key was sealed to the old device key). */
@@ -2001,6 +2021,40 @@ export type ResolveDto = {
 	next: string | null,
 	/**  The round after the resolve (None if it couldn't run). */
 	state: SyncStateDto | null,
+};
+
+export type RestoreDto = 
+/**
+ *  Nothing was changed: these devices still use the vault. Pair from one of them, or
+ *  confirm none works and restore again with `replace`.
+ */
+{ type: "OtherDevices"; data: RecentDeviceDto[] } | { type: "Restored"; data: RestoredDto };
+
+export type RestoredDto = {
+	/**  This device's name. */
+	device: string,
+	unopened: UnopenedDto[],
+	teams: RestoredTeamDto[],
+	/**
+	 *  The repository now holds this computer's history. False: it couldn't be sent yet, and the
+	 *  personal vault offers "Replace the repository's history" as after a recovery.
+	 */
+	replaced: boolean,
+};
+
+/**  A team vault the personal vault lists, as the restore left it. */
+export type RestoredTeamDto = {
+	name: string,
+	/**  The repository's server. */
+	server: string,
+	/**  Added (read-only until an admin re-adds this device). False: `note` says why not. */
+	added: boolean,
+	/**
+	 *  Who can approve this device: the vault's admins other than this person, else this
+	 *  person's admin devices by name.
+	 */
+	approvers: string[],
+	note: string | null,
 };
 
 export type RevokedDto = {
@@ -2472,6 +2526,13 @@ export type TwoStepStatus = {
 	on: boolean,
 	/**  Unix seconds; null when off or when the file cannot be read. */
 	set_up_at: number | null,
+};
+
+/**  A secret the recovery key didn't open: what references it, never its value. */
+export type UnopenedDto = {
+	/**  The host, key, identity or folder that uses it. */
+	label: string,
+	kind: string,
 };
 
 export type ValueDto = {

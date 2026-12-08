@@ -270,6 +270,30 @@ it("team_vault_after_recovery_shows_the_named_reason_read_only_and_share_my_keys
   expect(screen.queryByText(MSG)).toBeNull();
 });
 
+it("a team vault that doesn't list this computer explains it, offers both ways in and its facts (FirstRunNotMember)", async () => {
+  const nm = summary({
+    name: "Platform team",
+    remote: "git@git.example.com:platform/hopkeel-vault.git",
+    read_only: true,
+    read_only_reason: { type: "NotAMember" },
+  });
+  useHosts.setState({ vaults: [nm] });
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: nm }));
+  render(<VaultTab />);
+  const guide = await screen.findByRole("region", { name: "This computer isn't a member of Platform team yet" });
+  expect(guide).toHaveTextContent("Nothing is wrong with the vault.");
+  expect(within(guide).getByRole("button", { name: "Use invite code" })).toBeInTheDocument();
+  expect(guide).toHaveTextContent("Servergit.example.com");
+  expect(guide).toHaveTextContent("AdminsPriya");
+  expect(guide).toHaveTextContent("Last change");
+  // Pair this computer explains that pairing replaces this computer's setup, then leads to Reset this computer.
+  await userEvent.click(within(guide).getByRole("button", { name: "Pair this computer" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Go to Reset this computer" }));
+  expect(useUi.getState().settingsFocus).toBe("reset");
+  await userEvent.click(within(guide).getByRole("button", { name: "Remove it from this computer" }));
+  expect(useVaultTab.getState().tab).toMatchObject({ section: "settings" });
+});
+
 it("after_recovery_replacing_the_remote_history_needs_a_round_then_a_confirm", async () => {
   const mine = summary({ id: "t1", role: "owner", replace_remote: true });
   useHosts.setState({ vaults: [mine] });

@@ -154,6 +154,13 @@ const SCENES: [string, number, number, string?][] = [
   ["vault-add-changed", 1400, 820],
   ["vault-create", 1400, 820],
   ["vault-create-fail", 1400, 820],
+  // T9 (FirstRunVaultFound, FirstRunNotMember, FirstRunTour): Create new at an address holding a team vault; a team
+  // vault that doesn't list this computer; the tour's welcome, a step and "You're set".
+  ["vault-create-found", 1400, 820],
+  ["vault-not-member", 1400, 820],
+  ["vault-tour-welcome", 1400, 820],
+  ["vault-tour-step", 1400, 820],
+  ["vault-tour-done", 1400, 820],
   ["vault-overview", 1400, 820],
   ["vault-settings-admin", 1400, 1000],
   ["vault-settings-member", 1400, 1000],
@@ -243,6 +250,13 @@ const SCENES: [string, number, number, string?][] = [
     "pair-add-expired",
     "pair-added",
     "pair-new",
+    // FirstRunStart, RestoreFromRepo 2–6 (T4): the start screen; restore's address, key, a recent device, progress, done.
+    "firstrun-start",
+    "restore-repo",
+    "restore-key",
+    "restore-recent",
+    "restore-running",
+    "restore-done",
     "pair-check",
     "pair-done",
     "pair-expired",
@@ -469,6 +483,10 @@ const atRest = (ms: number) => `(async () => {
 const ACCEPTED: [RegExp, string][] = [
   [/^WRAP: span\.irow-label /, "the flyover's label column is 100 px by design (hosts.css .flyover .irow)"],
   [/^WRAP: td\.mono\.ht-route /, "a route wraps at its hop separators when the flyover narrows the list"],
+  [
+    /^WRAP: button\.fr-choice[. ]/,
+    "a first-run choice is a title over its sentence, as the FirstRunStart board draws it",
+  ],
 ];
 /** Real findings another task owns: printed, not failing until that task lands; then delete the entry. */
 const EXPECTED: [RegExp, string][] = [];

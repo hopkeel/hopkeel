@@ -21,7 +21,7 @@ type Store = {
   cardsOpen: string | null;
   /** A Settings section asked for from elsewhere; Settings shows and focuses it, then clears this. */
   settingsFocus:
-    "local" | "passphrase" | "security" | "extensions" | "vaults" | "devices" | "regenerate" | "tabs" | null;
+    "local" | "passphrase" | "security" | "extensions" | "vaults" | "devices" | "regenerate" | "tabs" | "reset" | null;
   /** The extension whose page Settings › Extensions should open (a card's "Extension settings…"). */
   extensionFocus: string | null;
   /** The editor open in the side flyover (one for the whole window: it stays open across tab switches). */

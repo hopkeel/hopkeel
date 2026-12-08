@@ -1,0 +1,64 @@
+/* Board FirstRunTour: a veil over the app, a cut-out over what a step points at, and a card. Fills only. */
+.tour-veil {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: start center;
+  padding-top: 160px;
+  z-index: calc(var(--z-menu) + 5);
+  background: rgba(0, 0, 0, 0.45);
+}
+/* With a spotlight the veil is the spot's own shadow, so the element shows through. */
+.tour-veil[data-spot] {
+  background: transparent;
+}
+.tour-spot {
+  position: fixed;
+  border-radius: 8px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.tour-card {
+  position: fixed;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+}
+.tour-card.tour-mid {
+  position: static;
+}
+.tour-card.tour-done {
+  width: 420px;
+}
+.tour-card h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.tour-card p {
+  margin: 0;
+  line-height: 1.5;
+}
+.tour-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tour-gap {
+  flex: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tour-spot,
+  .tour-card:not(.tour-mid) {
+    transition:
+      left var(--motion-base) var(--ease-out),
+      top var(--motion-base) var(--ease-out),
+      width var(--motion-base) var(--ease-out),
+      height var(--motion-base) var(--ease-out);
+  }
+}

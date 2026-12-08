@@ -8,6 +8,24 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ### Added
 
+- **A first screen with three ways in.** A new computer asks whether you're new to Hopkeel, already
+  use it on another device (pair), or want to restore from your repository.
+- **A short tour after first setup.** "Your vault is ready" offers a one-minute look around: six
+  steps point at the vault menu, adding hosts, Search or connect, the Keychain, Settings and Add
+  team vault, then "You're set" leads to Import or to a team vault. Skip it any time; type "tour"
+  in Search or connect to see it again.
+- **Help when a team vault doesn't list this computer.** Its Overview says what that means and
+  offers both ways in: pair with a device that's a member (after resetting this computer), or use
+  an invite code. It still shows the server, the admins and the last change.
+- **Create new names the vault it found.** When the address already holds a team vault, Add team
+  vault says which one, offers the same two ways in, and names its admins to ask for an invite.
+- **Restore from my repository.** When none of your devices can approve a new computer, your
+  recovery key brings your personal vault back from the repository it backs up to. Hopkeel first
+  checks whether a device of yours synced in the last 30 days and offers to pair from it instead;
+  it replaces the vault's history only after you type to confirm none of them works. Your old
+  devices are cut off and can be paired again. An item the recovery key can't open doesn't stop
+  the restore: it's named so you can open it elsewhere or enter it again. Your team vaults are
+  added again, read-only until one of their admins approves the restored computer.
 - **Save feedback.** While a save runs, its button says Saving… and can't be pressed twice. When it
   lands, a quiet toast at the bottom right says so: Saved web-1, Renamed web-1 to frontend-1, Moved
   web-2 to databases, Deleted web-2, from the editors and from rename, move and delete in the lists.

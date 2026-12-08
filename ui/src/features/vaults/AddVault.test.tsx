@@ -17,6 +17,10 @@ vi.mock("../../bindings", () => ({
   commands: {
     addTeamVault: vi.fn(),
     createTeamVault: vi.fn(),
+    // Unreadable by default: the plain NotEmpty refusal.
+    foundTeamVault: vi.fn(async () => {
+      throw { kind: "Network", message: "unreachable", details: null };
+    }),
     trustFirstUse: vi.fn(async () => ({ id: "t1" })),
     cancelVaultSetup: vi.fn(async () => null),
     listedTeamVaults: vi.fn(async () => []),
@@ -196,6 +200,29 @@ it("create_failure_keeps_fields_and_offers_clone_instead", async () => {
   expect(screen.getByRole("radio", { name: "Clone existing" })).toBeChecked();
   expect(url()).toHaveValue("git@git.example.com:p/v.git");
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("create at an address holding a team vault names it, the two ways in and who to ask (FirstRunVaultFound)", async () => {
+  vi.mocked(commands.createTeamVault).mockRejectedValueOnce({
+    kind: "NotEmpty",
+    message: "that address isn't empty: choose an empty one, or clone it instead",
+    details: null,
+  });
+  vi.mocked(commands.foundTeamVault).mockResolvedValueOnce({ name: "Platform team", admins: ["Priya", "Marco"] });
+  render(<AddVault mode="create" onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Vault name"), "Mine");
+  await userEvent.type(url(), "https://git.example.com/platform/hopkeel-vault.git");
+  await userEvent.click(screen.getByRole("button", { name: "Create vault" }));
+  const found = await screen.findByRole("alert");
+  expect(found).toHaveTextContent("This address already holds a team vault: Platform team");
+  expect(found).toHaveTextContent("Platform team comes across with your other vaults.");
+  expect(found).toHaveTextContent("Ask an admin of Platform team (Priya or Marco) for an invite.");
+  expect(within(found).getByRole("button", { name: "Use invite code" })).toBeInTheDocument();
+  // Pairing would replace this computer's setup: it says so first.
+  await userEvent.click(within(found).getByRole("button", { name: "Pair this computer" }));
+  expect(await screen.findByRole("dialog", { name: "Pair this computer" })).toHaveTextContent(
+    "Pairing replaces this computer's setup",
+  );
 });
 
 it("progress_events_show_step_n_of_7_while_cloning", async () => {

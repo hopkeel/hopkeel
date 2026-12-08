@@ -430,7 +430,11 @@ export function FolderTree({
           </li>
         )}
         <li role="none">
-          <button className="link-btn tree-new" onClick={() => requestEditor({ kind: "vault", mode: "clone" })}>
+          <button
+            className="link-btn tree-new"
+            data-tour="team"
+            onClick={() => requestEditor({ kind: "vault", mode: "clone" })}
+          >
             <Icon name="add" />
             Add team vault
           </button>

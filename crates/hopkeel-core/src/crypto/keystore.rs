@@ -685,19 +685,7 @@ impl KeyStore {
         let _ = fs::remove_file(&new_age);
         let _ = fs::remove_file(&new_pub);
         res?;
-        // The device key is replaced: team vaults name the reason until an admin re-adds it. A
-        // failed marker write only loses the named reason (they still read as not a member).
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        if let Ok(body) = toml::to_string(&RecoveredFile {
-            at,
-            cleared: vec![],
-        }) {
-            let _ = replace(dir, RECOVERED_FILE, body.as_bytes(), |a, b| {
-                fs::rename(a, b)
-            });
-        }
+        Self::mark_recovered(dir);
         Ok(KeyStore {
             id: f.id,
             person,
@@ -797,6 +785,23 @@ impl KeyStore {
             ),
         };
         Ok((p.device_id, person))
+    }
+
+    /// This device key was made by a recovery or a restore: team vaults name the reason until an
+    /// admin re-adds it. A failed marker write only loses the named reason (they still read as
+    /// not a member).
+    pub fn mark_recovered(dir: &Path) {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        if let Ok(body) = toml::to_string(&RecoveredFile {
+            at,
+            cleared: vec![],
+        }) {
+            let _ = replace(dir, RECOVERED_FILE, body.as_bytes(), |a, b| {
+                fs::rename(a, b)
+            });
+        }
     }
 
     /// Whether `rk` is the recovery key `dir/recovery.pub` names (checked before recovery dials

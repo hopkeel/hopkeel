@@ -52,6 +52,7 @@ export function VaultMenu({ className }: Readonly<{ className: string }>) {
       {/* The name is the tooltip too: below 1100 px the tab shows only the dot (owner R1 review F8). */}
       <Menu.Trigger
         className={className}
+        data-tour="vault"
         aria-label={`${look.name}, switch vault`}
         title={`${look.name}, switch vault`}
       >

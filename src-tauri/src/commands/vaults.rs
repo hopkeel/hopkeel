@@ -55,6 +55,13 @@ pub enum AuthDto {
     Token,
 }
 
+/// The vault an address already holds (FirstRunVaultFound): its name and its admins' names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct FoundVaultDto {
+    pub name: String,
+    pub admins: Vec<String>,
+}
+
 /// Add or create a team vault. `token` is sealed into the personal vault and never sent back.
 /// No `Debug`: it can carry a token.
 #[derive(Deserialize, Type)]
@@ -732,7 +739,7 @@ fn https_user(url: &str) -> Option<String> {
     auth.rsplit_once('@').map(|(u, _)| u.to_owned())
 }
 
-fn progress(e: &dyn Emitter, url: &str, step: u32, label: &str) {
+pub(crate) fn progress(e: &dyn Emitter, url: &str, step: u32, label: &str) {
     e.vault(&VaultProgress {
         url: url.to_owned(),
         step,
@@ -1212,6 +1219,18 @@ impl AppState {
         emitter: Arc<dyn Emitter>,
         form: AddVaultForm,
     ) -> Result<FirstUseDto> {
+        self.add_team_vault_as(emitter, form, BTreeSet::new()).await
+    }
+
+    /// `add_team_vault`, comparing the admins with `also_mine` counted as this person's own
+    /// devices too. Only a restore passes any: the devices its verified personal vault listed
+    /// before it started again on this computer (they're still this person's in the team vault).
+    pub(crate) async fn add_team_vault_as(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        form: AddVaultForm,
+        also_mine: BTreeSet<String>,
+    ) -> Result<FirstUseDto> {
         // A vault the personal vault lists with a named token signs in with it: nothing to type
         // on another device of the same person (owner ruling S(c)).
         let named = if matches!(form.auth, AuthDto::Token) && form.token.is_none() {
@@ -1259,7 +1278,9 @@ impl AppState {
                         .and_then(|t| t.get("name")?.as_str().map(str::to_owned))
                         .unwrap_or_default();
                     let n = counts(&*c.store, &c.tip)?;
-                    let (record, mine) = s.with(|u| Ok((record_for(u, c.vault), my_devices(u))))?;
+                    let (record, mut mine) =
+                        s.with(|u| Ok((record_for(u, c.vault), my_devices(u))))?;
+                    mine.extend(also_mine);
                     let basis = record.as_ref().and_then(|r| {
                         verified_basis(&*c.store, c.vault, &c.tip, &c.first_use, r, keys.person())
                     });
@@ -1319,7 +1340,18 @@ impl AppState {
         emitter: Arc<dyn Emitter>,
         form: AddVaultForm,
     ) -> Result<AddTeamVaultDto> {
-        let mut dto = self.add_team_vault(emitter, form).await?;
+        self.add_team_vault_checked_as(emitter, form, BTreeSet::new())
+            .await
+    }
+
+    /// `add_team_vault_checked` with `add_team_vault_as`'s `also_mine`.
+    pub(crate) async fn add_team_vault_checked_as(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        form: AddVaultForm,
+        also_mine: BTreeSet<String>,
+    ) -> Result<AddTeamVaultDto> {
+        let mut dto = self.add_team_vault_as(emitter, form, also_mine).await?;
         let AdminRecord::Same { added_on } = &dto.recorded else {
             return Ok(AddTeamVaultDto::Trust(dto));
         };
@@ -1708,6 +1740,49 @@ impl AppState {
                 .ok_or_else(|| AppError::not_found("vault"))?;
             Ok(summary(u, o, &reg, &self.paths.conflicts, &self.paths.keys))
         })
+    }
+
+    /// FirstRunVaultFound: what the vault at `form`'s address calls itself, and its admins' names,
+    /// after Create new was refused there (NotEmpty). Read from a clone that is removed at once,
+    /// unverified: it only names the vault and who to ask, and nothing of it is kept or trusted.
+    pub async fn found_team_vault(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        form: AddVaultForm,
+    ) -> Result<FoundVaultDto> {
+        let (url, signin, ca) = check_form(form)?;
+        self.with(|_| Ok(()))?;
+        let helper = ApprovedSlot::default();
+        let ctx = self
+            .transport(emitter, &url, &signin, ca, true, &helper)
+            .await?;
+        let dir = self
+            .paths
+            .teams
+            .join(format!("pending-{}", EntityId::new()));
+        blocking(self, move |s| {
+            let res: Result<_> = (|| {
+                let remote = engine::remote(ctx, None);
+                let c = engine::clone_remote(&*remote, &dir, None)?;
+                let name = c
+                    .store
+                    .read_at(&c.tip, hopkeel_core::policy::META_FILE)?
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .and_then(|t| t.parse::<toml::Table>().ok())
+                    .and_then(|t| t.get("name")?.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let mut admins: Vec<String> = vec![];
+                for (person, ..) in c.first_use.admins {
+                    if !admins.contains(&person) {
+                        admins.push(person);
+                    }
+                }
+                Ok(FoundVaultDto { name, admins })
+            })();
+            remove_under(&s.paths.teams, &dir);
+            res
+        })
+        .await
     }
 
     /// Creates a team vault in an empty repository (anything else is refused before a file is
@@ -3467,6 +3542,18 @@ pub async fn add_team_vault(
     state.inner().add_team_vault_checked(emitter, form).await
 }
 
+/// The vault at an address Create new refused: its name and its admins, to say who to ask.
+#[tauri::command]
+#[specta::specta]
+pub async fn found_team_vault(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    form: AddVaultForm,
+) -> Result<FoundVaultDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    state.inner().found_team_vault(emitter, form).await
+}
+
 /// Creates a team vault in an empty repository: progress arrives as `VAULT_EVENT`.
 #[tauri::command]
 #[specta::specta]
@@ -3768,6 +3855,17 @@ pub(crate) mod tests {
         assert_eq!(pending_dirs(&s2), 0);
         assert_eq!(commits(&s2), before);
         assert!(!s2.paths.registry.exists());
+        // FirstRunVaultFound: the refused address names its vault and who to ask; nothing stays.
+        let found = s2.found_team_vault(emitter(), form(&url)).await.unwrap();
+        assert_eq!(
+            found,
+            FoundVaultDto {
+                name: "Platform team".into(),
+                admins: vec!["test".into()]
+            }
+        );
+        assert_eq!(pending_dirs(&s2), 0);
+        assert_eq!(s2.list_vaults().unwrap().len(), 1);
     }
 
     #[tokio::test]

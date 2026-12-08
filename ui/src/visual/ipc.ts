@@ -652,6 +652,7 @@ const TEAM = {
   ready_to_send: SCENE === "owner-r2-ready" ? 2 : SCENE === "owner-r3-d1" || SCENE === "owner-r3-d2" ? 1 : 0,
   helper_sign_in: SCENE === "owner-r2-helper",
   ...(SCENE === "recovered-team" ? RECOVERED_TEAM : {}),
+  ...(SCENE === "vault-not-member" ? { read_only: true, read_only_reason: { type: "NotAMember" } } : {}),
   ...(SCENE === "simple-folder-access"
     ? {
         read_only: true,
@@ -1147,6 +1148,11 @@ mockIPC(
       }
       if (cmd === "create_team_vault")
         return appError("NotEmpty", "that address isn't empty: choose an empty one, or clone it instead");
+      // FirstRunVaultFound: the refused address holds Platform team; elsewhere it can't be read (the plain refusal).
+      if (cmd === "found_team_vault")
+        return SCENE === "vault-create-found"
+          ? { name: "Platform team", admins: ["Priya", "Marco"] }
+          : appError("Network", "the repository could not be reached");
       if (cmd === "set_personal_remote") return appError("NotEmpty", "That address must be empty");
       if (cmd === "vault_overview") {
         const a =

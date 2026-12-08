@@ -3,18 +3,24 @@ import { useEffect, useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { LINK_EVENT, commands, type DeepLinkDto } from "../../bindings";
 import { PairThisDevice } from "../onboarding/PairThisDevice";
+import { RestoreFromRepo } from "../onboarding/RestoreFromRepo";
+import { Choice } from "../onboarding/RouteIcons";
+import "../onboarding/firstrun.css";
 import { GateMark } from "./GateMark";
 import { UndoReset } from "./UndoReset";
 import { LABELS, length, MIN, StrengthMeter, strength } from "./passphrase";
 import "./unlock.css";
 
 type PairLink = { url: string; ca: string | null } | null;
+type Screen = "start" | "new" | "restore";
 
-/** The start screen: set up Hopkeel here, or pair this device with the Hopkeel on another one. A `hopkeel://pair` link
- * opens Pair this device prefilled behind it (nothing starts until the person presses Start pairing). */
+/** The start screen (boards FirstRunStart, RestoreFromRepo 1): new to Hopkeel, pair with the Hopkeel on another
+ * device, or restore from the repository. A `hopkeel://pair` link opens Pair this device prefilled behind it (nothing
+ * starts until the person presses Start pairing). */
 export function SetupScreen({ onDone, onPaired }: { onDone: (recoveryKey: string) => void; onPaired: () => void }) {
   const [pair, setPair] = useState<{ link: PairLink } | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [screen, setScreen] = useState<Screen>("start");
   useEffect(() => {
     const show = (l: DeepLinkDto | null) => {
       if (l?.type === "Pair") setPair({ link: { url: l.url, ca: l.ca } });
@@ -36,18 +42,64 @@ export function SetupScreen({ onDone, onPaired }: { onDone: (recoveryKey: string
         }}
       />
     );
-  return <Setup onDone={onDone} note={note} onPair={() => setPair({ link: null })} />;
+  if (screen === "new") return <Setup onDone={onDone} onBack={() => setScreen("start")} />;
+  if (screen === "restore")
+    return (
+      <RestoreFromRepo onRestored={onPaired} onPair={() => setPair({ link: null })} onBack={() => setScreen("start")} />
+    );
+  return (
+    <Start
+      note={note}
+      onNew={() => setScreen("new")}
+      onPair={() => setPair({ link: null })}
+      onRestore={() => setScreen("restore")}
+    />
+  );
 }
 
-function Setup({
-  onDone,
+function Start({
   note,
+  onNew,
   onPair,
-}: {
-  onDone: (recoveryKey: string) => void;
-  note: string | null;
-  onPair: () => void;
-}) {
+  onRestore,
+}: Readonly<{ note: string | null; onNew: () => void; onPair: () => void; onRestore: () => void }>) {
+  return (
+    <main className="gate">
+      <section className="card fr-start" aria-labelledby="fr-h">
+        <UndoReset />
+        <GateMark busy={false} />
+        <div className="fr-head">
+          <h1 id="fr-h">Welcome to Hopkeel</h1>
+          <p>Is this the first computer you're setting up, or do you already use Hopkeel on another one?</p>
+        </div>
+        <div className="fr-choices">
+          <Choice icon="plus" title="I'm new to Hopkeel" onClick={onNew}>
+            Make a new vault on this computer. You'll choose a passphrase and get a recovery key to keep safe.
+          </Choice>
+          <Choice icon="devices" title="I already use Hopkeel" onClick={onPair}>
+            Add this computer to your vault. You approve it on your other device, and your hosts, keys and team vaults
+            come across.
+          </Choice>
+          <Choice icon="restore" title="Restore from my repository" onClick={onRestore}>
+            None of your other devices can approve this one. Bring your personal vault back from its repository with
+            your recovery key.
+          </Choice>
+        </div>
+        {note && (
+          <p role="status" className="err">
+            {note}
+          </p>
+        )}
+        <p className="fr-small">
+          Joining a team for the first time? Start with <b>I'm new to Hopkeel</b>, then use the invite code your admin
+          sent you.
+        </p>
+      </section>
+    </main>
+  );
+}
+
+function Setup({ onDone, onBack }: Readonly<{ onDone: (recoveryKey: string) => void; onBack: () => void }>) {
   const [pass, setPass] = useState("");
   const [again, setAgain] = useState("");
   // The OS hostname needs a Tauri plugin we have no permission for; left empty on purpose.
@@ -73,7 +125,6 @@ function Setup({
   return (
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="setup-h">
-        <UndoReset />
         <GateMark busy={busy} />
         <h1 id="setup-h">Set up Hopkeel</h1>
         <p>
@@ -103,20 +154,14 @@ function Setup({
             {err}
           </p>
         )}
-        <button className="btn btn-primary" type="submit" disabled={busy}>
-          Create vault
-        </button>
-        {note && (
-          <p role="status" className="err">
-            {note}
-          </p>
-        )}
-        <p className="pair-link">
-          Already use Hopkeel on another device?{" "}
-          <button type="button" className="link-btn" onClick={onPair}>
-            Pair this device
+        <div className="row">
+          <button className="btn btn-primary" type="submit" disabled={busy}>
+            Create vault
           </button>
-        </p>
+          <button className="btn" type="button" disabled={busy} onClick={onBack}>
+            Back
+          </button>
+        </div>
       </form>
     </main>
   );

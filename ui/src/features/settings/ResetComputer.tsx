@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { commands, type VaultOverviewDto, type VaultSummaryDto } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { errText, useHosts } from "../../state/hosts";
@@ -83,8 +83,16 @@ export function useLosses(): { losses: Loss[] | null; again: () => void } {
 /** Settings › General › Danger zone: Reset this computer (owner SS-R2, plan 0.2 T2). */
 export function ResetSection() {
   const [open, setOpen] = useState(false);
+  // "Pair this computer" (FirstRunNotMember, FirstRunVaultFound) lands here: shown, then the request is cleared.
+  const wanted = useUi((s) => s.settingsFocus === "reset");
+  const at = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!wanted) return;
+    at.current?.scrollIntoView?.({ block: "center" });
+    useUi.setState({ settingsFocus: null });
+  }, [wanted]);
   return (
-    <div className="set-danger">
+    <div className="set-danger" ref={at}>
       <h3>Danger zone</h3>
       <div className="set-row">
         <div className="set-text">

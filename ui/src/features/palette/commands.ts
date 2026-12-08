@@ -1,4 +1,5 @@
 import { keyOf } from "../../app/shortcuts";
+import { startTour } from "../onboarding/tour";
 import { reopenClosed, useClosedTabs, useUnseen } from "../../app/sessionMarks";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
@@ -160,6 +161,12 @@ for (const [k, title, key, what] of [
     hidden: () => useUi.getState().active !== "hosts" || !clipActions()[k],
     run: () => clipActions()[k]?.(),
   });
+registerCommand({
+  id: "help.tour",
+  title: "Show me around",
+  keywords: ["tour", "help", "start", "guide", "welcome"],
+  run: () => startTour(false),
+});
 registerCommand({
   id: "import.ssh",
   title: "Import ~/.ssh/config",

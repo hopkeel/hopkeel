@@ -7,6 +7,8 @@ export const NONE = Symbol("none");
 export const DV =
   SCENE.startsWith("devices-") ||
   SCENE.startsWith("pair-") ||
+  SCENE.startsWith("firstrun-start") ||
+  SCENE.startsWith("restore-") ||
   SCENE.startsWith("recover-") ||
   SCENE === "recovered-team" ||
   SCENE.startsWith("members-replace") ||
@@ -20,6 +22,12 @@ export const PRE_UNLOCK = [
   "pair-new-nearby",
   "pair-check-nearby",
   "devices-undo",
+  "firstrun-start",
+  "restore-repo",
+  "restore-key",
+  "restore-recent",
+  "restore-running",
+  "restore-done",
 ].includes(SCENE)
   ? "Setup"
   : SCENE.startsWith("recover-") || SCENE === "devices-backup-pick" || SCENE === "devices-restored"
@@ -165,6 +173,7 @@ export const ONE_ADMIN = SCENE === "members-oneadmin";
 export function deviceResult(cmd: string): unknown {
   if (!DV) return NONE;
   if (cmd === "app_status" && PRE_UNLOCK) return PRE_UNLOCK;
+  if (cmd === "restore_from_repository") return restoreResult();
   if (cmd === "recover")
     return Promise.reject({ kind: "OtherDevices", message: "Another of your devices is listed.", details: null });
   if (cmd === "approve_pairing" && SCENE === "pair-add-expired")
@@ -174,4 +183,23 @@ export function deviceResult(cmd: string): unknown {
       details: null,
     });
   return cmd in RESULTS ? RESULTS[cmd] : NONE;
+}
+
+/** RestoreFromRepo 3, 5, 6: a device synced two days ago; the restore under way (it never ends); restored. */
+function restoreResult(): unknown {
+  if (SCENE === "restore-recent")
+    return {
+      type: "OtherDevices",
+      data: [{ name: "work-laptop", last_change: Math.floor(Date.now() / 1000) - 2 * 86400 }],
+    };
+  if (SCENE === "restore-running") return new Promise(() => {});
+  return {
+    type: "Restored",
+    data: {
+      device: "home-pc",
+      unopened: [{ label: "db-backup", kind: "password" }],
+      teams: [{ name: "Platform team", server: "git.example.com", added: true, approvers: ["Marco"], note: null }],
+      replaced: true,
+    },
+  };
 }

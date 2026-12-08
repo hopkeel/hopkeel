@@ -13,7 +13,7 @@ mod storage_seam;
 
 use commands::{
     activity, backup, changes, conflicts, devices, edit, env_clip, ext, grab, guac, hosts, invites,
-    keys, links, local, members, nearby, outbox, prompt, refused, reset, rotation, run,
+    keys, links, local, members, nearby, outbox, prompt, refused, reset, restore, rotation, run,
     run_on_connect, session, sftp, signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
@@ -33,6 +33,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             reset::reset_computer,
             reset::last_reset,
             reset::undo_reset,
+            restore::restore_from_repository,
             backup::list_backups,
             backup::back_up_now,
             backup::backup_running,
@@ -133,6 +134,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vaults::list_vaults,
             vaults::add_team_vault,
             vaults::create_team_vault,
+            vaults::found_team_vault,
             vaults::set_personal_remote,
             vaults::remove_personal_remote,
             vaults::first_use,

@@ -1629,7 +1629,7 @@ impl AppState {
         clippy::too_many_arguments,
         reason = "one call site; each is a distinct input"
     )]
-    fn become_paired(
+    pub(crate) fn become_paired(
         &self,
         dir: PathBuf,
         trust: hopkeel_core::verify::TrustState,
@@ -1984,7 +1984,7 @@ pub async fn add_my_device(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commands::vault::AppStatus;
     use crate::commands::vaults::tests::{app, bare, emitter, form, host, send};
@@ -2020,10 +2020,10 @@ mod tests {
             .to_string()
     }
 
-    const PASS: &str = "correct horse battery";
+    pub(crate) const PASS: &str = "correct horse battery";
 
     /// A fresh install at the start screen (nothing set up).
-    fn fresh() -> (tempfile::TempDir, Arc<AppState>) {
+    pub(crate) fn fresh() -> (tempfile::TempDir, Arc<AppState>) {
         let (d, s) = crate::state::test_support::state();
         (d, Arc::new(s))
     }
@@ -2044,28 +2044,28 @@ mod tests {
             .unwrap()
     }
 
-    fn personal_id(s: &AppState) -> EntityId {
+    pub(crate) fn personal_id(s: &AppState) -> EntityId {
         s.with(|u| Ok(u.vaults.personal().id())).unwrap()
     }
 
     /// Ana with a synced personal vault holding one secret, and a team vault ("Platform"); a
     /// fresh install `b` beside her.
-    struct World {
-        _rp: tempfile::TempDir,
-        _rt: tempfile::TempDir,
-        purl: String,
-        turl: String,
-        a: Arc<AppState>,
-        _da: tempfile::TempDir,
-        tid: String,
-        secret: EntityId,
-        b: Arc<AppState>,
-        _db: tempfile::TempDir,
+    pub(crate) struct World {
+        pub(crate) _rp: tempfile::TempDir,
+        pub(crate) _rt: tempfile::TempDir,
+        pub(crate) purl: String,
+        pub(crate) turl: String,
+        pub(crate) a: Arc<AppState>,
+        pub(crate) _da: tempfile::TempDir,
+        pub(crate) tid: String,
+        pub(crate) secret: EntityId,
+        pub(crate) b: Arc<AppState>,
+        pub(crate) _db: tempfile::TempDir,
         /// Ana's recovery key (text).
-        rk: String,
+        pub(crate) rk: String,
     }
 
-    async fn world() -> World {
+    pub(crate) async fn world() -> World {
         let (rp, purl) = bare();
         let (rt, turl) = bare();
         let (da, a) = crate::state::test_support::state();

@@ -1,3 +1,4 @@
+import { useTour } from "../features/onboarding/tour";
 // Task 10b: harness scenes for the team-vault screens (M3AddVault, M3NewTeamVault, M3VaultHome, M3VaultSettings,
 // M3RemoveVault, and the Hosts nav with a team section), checked by scripts/visual-check.ts. The mocked backend is
 // in ipc.ts (VS); each scene drives the real UI to the board's state and calls `ready`.
@@ -516,6 +517,17 @@ export function vaultScene(scene: string): Scene | null {
   if (scene.startsWith("summary-")) return summary(scene);
   if (scene.startsWith("vault-add") || scene.startsWith("vault-create")) return add(scene);
   if (scene === "vault-overview") return tab("overview");
+  // FirstRunNotMember: a team vault that doesn't list this computer.
+  if (scene === "vault-not-member") return tab("overview", (ready) => when(".fr-guide", () => settled(ready)));
+  // FirstRunTour: the welcome, step 3 on the palette pill, and "You're set".
+  if (scene.startsWith("vault-tour-"))
+    return {
+      focus: null,
+      after: (ready) => {
+        useTour.setState({ step: scene === "vault-tour-welcome" ? 0 : scene === "vault-tour-step" ? 3 : 7 });
+        when(scene === "vault-tour-step" ? ".tour-spot" : ".tour-card", () => settled(ready));
+      },
+    };
   if (scene === "vault-settings-admin" || scene === "vault-settings-member") return tab("settings");
   if (scene === "vault-remove" || scene === "vault-remove-clean")
     return tab("settings", (ready) =>

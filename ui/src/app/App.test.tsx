@@ -46,6 +46,7 @@ it("clears the recovery key from the DOM after continue", async () => {
   appStatus.mockResolvedValue("Setup");
   setup.mockResolvedValue("SECRET-KEY-TEXT");
   render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: /I'm new to Hopkeel/ }));
   await userEvent.type(await screen.findByLabelText("Passphrase"), "a-long-enough-pass");
   await userEvent.type(screen.getByLabelText("Confirm passphrase"), "a-long-enough-pass");
   await userEvent.click(screen.getByRole("button", { name: /create/i }));
@@ -113,7 +114,7 @@ it("a crashed terminal panel is contained, says its session ended, and Reload re
 it("a device paired from the start screen goes straight to the app, with no recovery key screen", async () => {
   appStatus.mockResolvedValue("Setup");
   render(<App />);
-  await userEvent.click(await screen.findByRole("button", { name: "Pair this device" }));
+  await userEvent.click(await screen.findByRole("button", { name: /I already use Hopkeel/ }));
   await userEvent.click(screen.getByRole("button", { name: "paired-stub" }));
   expect(await screen.findByText("hosts-stub")).toBeInTheDocument();
   expect(screen.queryByText(/Your recovery key/)).toBeNull();

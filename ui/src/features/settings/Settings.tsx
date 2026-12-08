@@ -50,6 +50,7 @@ export function Settings() {
     devices: "Devices",
     regenerate: "Security",
     tabs: "General",
+    reset: "General",
   } as const;
   const want = focus ? wanted[focus] : null;
   if (want && section !== want) setSection(want);

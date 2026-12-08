@@ -19,7 +19,11 @@ import { SetupScreen } from "./SetupScreen";
 
 beforeEach(() => setup.mockReset());
 
+const pick = (name: RegExp) => userEvent.click(screen.getByRole("button", { name }));
+const NEW = /I'm new to Hopkeel/;
+
 async function fill(a: string, b: string) {
+  await pick(NEW);
   await userEvent.type(screen.getByLabelText("Passphrase"), a);
   await userEvent.type(screen.getByLabelText("Confirm passphrase"), b);
   await userEvent.click(screen.getByRole("button", { name: /create/i }));
@@ -47,6 +51,7 @@ it("SetupScreen passes the recovery key up on success", async () => {
 it("counts the passphrase in characters, as the backend does", async () => {
   render(<SetupScreen onDone={() => {}} onPaired={() => {}} />);
   const six = "😀".repeat(6); // 12 UTF-16 units, 6 characters
+  await pick(NEW);
   await userEvent.type(screen.getByLabelText("Passphrase"), six);
   await userEvent.type(screen.getByLabelText("Confirm passphrase"), six);
   await userEvent.click(screen.getByRole("button", { name: "Create vault" }));
@@ -63,12 +68,14 @@ it("a pair link opens Pair this device prefilled, behind the start screen, and s
   );
   expect(setup).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Back" }));
-  expect(screen.getByRole("heading", { name: "Set up Hopkeel" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Welcome to Hopkeel" })).toBeInTheDocument();
 });
 
-it("the start screen offers Pair this device", async () => {
+it("the start screen offers three ways in, and I already use Hopkeel pairs", async () => {
   render(<SetupScreen onDone={() => {}} onPaired={() => {}} />);
-  await userEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+  expect(screen.getByRole("button", { name: NEW })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Restore from my repository/ })).toBeInTheDocument();
+  await pick(/I already use Hopkeel/);
   expect(screen.getByRole("heading", { name: "Pair this device" })).toBeInTheDocument();
   // Before setup there is no Keychain: an ssh remote signs in with the agent only.
   expect(screen.queryByRole("radio", { name: "Identity from the Keychain" })).toBeNull();
