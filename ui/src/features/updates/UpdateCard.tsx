@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon } from "../../app/icons";
+import { useSettings } from "../../state/tabs";
 import { Notes } from "./Notes";
 import { install, later, useUpdates, type InstallStep } from "./updates";
 import "./updates.css";
@@ -13,6 +14,8 @@ export function UpdateCard() {
   const hidden = useUpdates((s) => s.later);
   const installing = useUpdates((s) => s.installing);
   const error = useUpdates((s) => s.installError);
+  // Tabs come back after the restart only when Restore open tabs is on; otherwise the card says nothing about them.
+  const restoreTabs = useSettings((s) => s.restoreTabs);
   if (found?.kind !== "Ready" || (hidden === found.version && !installing)) return null;
   const v = found.version;
   return (
@@ -34,7 +37,8 @@ export function UpdateCard() {
             </>
           )}
           <p className="upd-small">
-            Nothing installs until you choose Install and restart. Open tabs reconnect after the restart.
+            Nothing installs until you choose Install and restart.
+            {restoreTabs && " Open tabs reconnect after the restart."}
           </p>
           {error && (
             <p role="alert" className="upd-err">

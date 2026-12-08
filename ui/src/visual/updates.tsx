@@ -4,6 +4,7 @@
 import type { UpdateCheck } from "../bindings";
 import { useUpdates } from "../features/updates/updates";
 import { LAST_KEY } from "../features/updates/whatsNewState";
+import { useSettings } from "../state/tabs";
 import { useUi } from "../state/ui";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
@@ -58,7 +59,11 @@ export function updateScene(scene: string): Scene | null {
   // Every scene has run this version already: What's new opens only where a scene asks for it.
   localStorage.setItem(LAST_KEY, scene === "whats-new" ? "0.1.0" : APP_VERSION);
   localStorage.removeItem("hopkeel.updateLater");
-  if (scene === "update-ready") return { focus: null, after: (ready) => when(".upd-card", () => settled(ready)) };
+  // update-ready keeps Restore open tabs on (the card says tabs reconnect); -no-restore turns it off (it doesn't).
+  if (scene === "update-ready" || scene === "update-ready-no-restore") {
+    useSettings.setState({ restoreTabs: scene === "update-ready" });
+    return { focus: null, after: (ready) => when(".upd-card", () => settled(ready)) };
+  }
   if (scene === "update-installing")
     return {
       focus: null,

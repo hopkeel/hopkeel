@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { commands } from "../../bindings";
+import { useSettings } from "../../state/tabs";
 import { AboutUpdates, checkedWhen } from "./AboutUpdates";
 import { UpdateCard } from "./UpdateCard";
 import { LATER_KEY, checkNow, useUpdates, watchUpdates } from "./updates";
@@ -29,6 +30,7 @@ beforeEach(() => {
     installError: null,
     later: null,
   });
+  useSettings.setState({ restoreTabs: true });
   vi.mocked(commands.checkUpdate).mockResolvedValue(READY);
 });
 
@@ -142,4 +144,15 @@ it("updates_are_checked_at_launch_and_once_a_day", async () => {
   expect(commands.checkUpdate).toHaveBeenCalledTimes(2);
   vi.useRealTimers();
   expect(commands.installUpdate).not.toHaveBeenCalled();
+});
+
+it("the_card_says_tabs_reconnect_only_when_restore_open_tabs_is_on", async () => {
+  await act(() => checkNow());
+  render(<UpdateCard />);
+  const note = () => screen.getByText(/^Nothing installs until you choose Install and restart\./);
+  expect(note()).toHaveTextContent(
+    "Nothing installs until you choose Install and restart. Open tabs reconnect after the restart.",
+  );
+  act(() => useSettings.setState({ restoreTabs: false }));
+  expect(note().textContent).toBe("Nothing installs until you choose Install and restart.");
 });
