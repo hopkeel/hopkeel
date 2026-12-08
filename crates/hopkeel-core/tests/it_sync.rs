@@ -14,7 +14,7 @@ use hopkeel_core::ssh::known_hosts::KnownHosts;
 use hopkeel_core::ssh::{Connection, Hop, ResolvedAuth};
 use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
 use hopkeel_core::sync::transport::{
-    account_of, dial_strict, Credential, HttpsCtx, RemoteUrl, TransportCtx,
+    account_of, account_of_login, dial_strict, Credential, HttpsCtx, RemoteUrl, TransportCtx,
 };
 use hopkeel_core::sync::{GitRemote, PushOutcome, SyncProvider, INCOMING};
 use hopkeel_core::CoreError;
@@ -560,6 +560,17 @@ async fn gitea_names_the_account_a_token_signs_in_as() {
         got,
         (Some("priya".into()), Some("marco".into()), None, None)
     );
+}
+
+/// What git's credential helper would give for Gitea (a user and a token as the password) names
+/// the account too.
+#[tokio::test(flavor = "multi_thread")]
+async fn gitea_names_the_account_a_credential_helper_login_signs_in_as() {
+    if !enabled() {
+        return;
+    }
+    let got = blocking(|| account_of_login(GITEA, Some(&ca_pem()), "priya", &token("priya"))).await;
+    assert_eq!(got.as_deref(), Some("priya"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

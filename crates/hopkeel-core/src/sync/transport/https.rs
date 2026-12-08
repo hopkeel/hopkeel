@@ -122,54 +122,112 @@ pub(crate) fn agent(
 }
 
 /// The forges' who-am-I calls, tried in order on the repository's own host: Gitea and Forgejo,
-/// GitLab, GitHub (owner decision, R02). shortcut: a forge under a sub-path or GitHub's separate
-/// API host is not found, so the server decides; add those only on the owner's word.
-const WHOAMI: [&str; 3] = ["/api/v1/user", "/api/v4/user", "/user"];
+/// GitLab, GitHub Enterprise, GitHub (owner decision, R02). shortcut: a forge under a sub-path is
+/// not found, so the server decides; add that only on the owner's word.
+const WHOAMI: [&str; 4] = ["/api/v1/user", "/api/v4/user", "/api/v3/user", "/user"];
 /// A who-am-I answer is a small JSON object; anything larger is not one.
 const WHOAMI_MAX: u64 = 64 << 10;
+/// The whole lookup, every endpoint and sign-in form together, ends by then: a stalling host
+/// holds the command that asks no longer than this.
+const WHOAMI_DEADLINE: Duration = Duration::from_secs(8);
 
-/// The account an access token signs in as on the forge behind https remote `url`, asked over the
-/// same strict TLS as the git transport (`ca_pem` pinned, no redirects, https only). The token
-/// travels only in the `Authorization` header, to `url`'s own host. Best effort: `None` when no
-/// endpoint answers 200 with an account name (an unknown server, a refused token, the network).
-pub fn account_of(url: &str, ca_pem: Option<&str>, token: &SecretString) -> Option<String> {
+/// Where `url`'s account is asked: github.com's API lives on api.github.com (ruling, R02); every
+/// other host is asked on its own origin. `None` for anything but an https URL.
+fn whoami_urls(url: &str) -> Option<Vec<String>> {
     let (base, _) = origin(url)?;
-    if token.expose_secret().contains(char::is_control) {
-        return None;
-    }
-    let agent = agent(ca_pem, Duration::from_secs(10)).ok()?;
-    let auth = Zeroizing::new(format!("Bearer {}", token.expose_secret()));
-    WHOAMI.iter().find_map(|path| {
-        let r = agent
-            .get(&format!("{base}{path}"))
-            .header("Authorization", auth.as_str())
-            .header("Accept", "application/json")
-            .config()
-            .timeout_global(Some(Duration::from_secs(15)))
-            .build()
-            .call()
-            .ok()?;
-        if r.status().as_u16() != 200 {
-            return None;
-        }
-        let body = r
-            .into_body()
-            .with_config()
-            .limit(WHOAMI_MAX)
-            .read_to_string()
-            .ok()?;
-        account_in(&body)
+    Some(if base == "https://github.com:443" {
+        vec!["https://api.github.com/user".to_owned()]
+    } else {
+        WHOAMI.iter().map(|p| format!("{base}{p}")).collect()
     })
 }
 
+/// The account an access token signs in as on the forge behind https remote `url`, asked over the
+/// same strict TLS as the git transport (`ca_pem` pinned, no redirects, https only). The token
+/// travels only in the `Authorization` header, to `url`'s own host (github.com: api.github.com).
+/// Best effort: `None` when no endpoint answers 200 with an account name (an unknown server, a
+/// refused token, the network) within [`WHOAMI_DEADLINE`].
+pub fn account_of(url: &str, ca_pem: Option<&str>, token: &SecretString) -> Option<String> {
+    let t = token.expose_secret();
+    if t.contains(char::is_control) {
+        return None;
+    }
+    let bearer = Zeroizing::new(format!("Bearer {t}"));
+    whoami(url, ca_pem, &[bearer], WHOAMI_DEADLINE)
+}
+
+/// [`account_of`] for what git's credential helper gave: the password as a token first, then the
+/// user and password as Basic auth (forges that take a password or a token in its place).
+pub fn account_of_login(
+    url: &str,
+    ca_pem: Option<&str>,
+    user: &str,
+    pass: &SecretString,
+) -> Option<String> {
+    let p = pass.expose_secret();
+    if p.contains(char::is_control) || user.contains(char::is_control) {
+        return None;
+    }
+    let raw = Zeroizing::new(format!("{user}:{p}"));
+    let auths = [
+        Zeroizing::new(format!("Bearer {p}")),
+        Zeroizing::new(format!("Basic {}", Base64::encode_string(raw.as_bytes()))),
+    ];
+    whoami(url, ca_pem, &auths, WHOAMI_DEADLINE)
+}
+
+/// Asks each who-am-I endpoint with each `Authorization` value in turn until one names an account
+/// or `limit` has passed since the start.
+fn whoami(
+    url: &str,
+    ca_pem: Option<&str>,
+    auths: &[Zeroizing<String>],
+    limit: Duration,
+) -> Option<String> {
+    let urls = whoami_urls(url)?;
+    let end = std::time::Instant::now() + limit;
+    let agent = agent(ca_pem, limit).ok()?;
+    urls.iter()
+        .flat_map(|u| auths.iter().map(move |a| (u, a)))
+        .find_map(|(u, auth)| {
+            let left = end.checked_duration_since(std::time::Instant::now())?;
+            if left.is_zero() {
+                return None;
+            }
+            let r = agent
+                .get(u)
+                .header("Authorization", auth.as_str())
+                .header("Accept", "application/json")
+                .config()
+                .timeout_global(Some(left))
+                .build()
+                .call()
+                .ok()?;
+            if r.status().as_u16() != 200 {
+                return None;
+            }
+            let body = r
+                .into_body()
+                .with_config()
+                .limit(WHOAMI_MAX)
+                .read_to_string()
+                .ok()?;
+            account_in(&body)
+        })
+}
+
 /// The account name in a who-am-I answer: `login` (Gitea, Forgejo, GitHub) or `username`
-/// (GitLab). Shown to people, so a name with control characters or over 100 characters is none.
+/// (GitLab). Shown to people as who they are, so only a forge login's own characters pass
+/// (`[A-Za-z0-9._@+-]`, 1 to 100): no bidi, zero-width or look-alike letters to spoof a name.
 fn account_in(body: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     ["login", "username"].iter().find_map(|k| {
-        let name = v.get(k)?.as_str()?.trim();
-        (!name.is_empty() && name.chars().count() <= 100 && !name.contains(char::is_control))
-            .then(|| name.to_owned())
+        let name = v.get(k)?.as_str()?;
+        ((1..=100).contains(&name.len())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._@+-".contains(c)))
+        .then(|| name.to_owned())
     })
 }
 
@@ -630,11 +688,8 @@ mod tests {
 /// A local TLS server (the Gitea fixture's certificate, `localhost`) for the transport tests.
 #[cfg(test)]
 pub(crate) mod server_tests {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::io::Read;
     use std::path::PathBuf;
-    use std::sync::mpsc::{channel, Receiver};
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     // Only the helper tests use these, and they run a shell script: unix only.
@@ -645,76 +700,7 @@ pub(crate) mod server_tests {
     use super::super::{register, ApprovedSlot, Credential, HttpsCtx, RemoteUrl, TransportCtx};
     use super::*;
 
-    fn ca_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/gitea/ca")
-    }
-
-    pub(crate) fn ca_pem() -> String {
-        std::fs::read_to_string(ca_dir().join("ca.pem")).unwrap()
-    }
-
-    /// Answers each connection's request with `reply(request)` (raw bytes; `None` stalls after
-    /// sending nothing more). Requests are reported on the channel.
-    pub(crate) fn serve(
-        reply: impl Fn(&str) -> Vec<u8> + Send + 'static,
-        stall_after: bool,
-    ) -> (u16, Receiver<String>) {
-        use rustls::pki_types::pem::PemObject;
-        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-        let certs: Vec<_> = CertificateDer::pem_file_iter(ca_dir().join("server.pem"))
-            .unwrap()
-            .map(|c| c.unwrap())
-            .collect();
-        let key = PrivateKeyDer::from_pem_file(ca_dir().join("server.key")).unwrap();
-        let cfg = Arc::new(
-            rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .unwrap(),
-        );
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            for tcp in l.incoming() {
-                let Ok(tcp) = tcp else { return };
-                let mut s = rustls::StreamOwned::new(
-                    rustls::ServerConnection::new(cfg.clone()).unwrap(),
-                    tcp,
-                );
-                let mut req = vec![];
-                let mut b = [0u8; 1];
-                while !req.ends_with(b"\r\n\r\n") {
-                    match s.read(&mut b) {
-                        Ok(1) => req.push(b[0]),
-                        _ => break,
-                    }
-                }
-                let req = String::from_utf8_lossy(&req).into_owned();
-                // Drain the body: closing with unread bytes resets the connection on Windows,
-                // before the client reads the reply.
-                let body = req
-                    .lines()
-                    .filter_map(|l| l.split_once(':'))
-                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                    .and_then(|(_, v)| v.trim().parse::<u64>().ok())
-                    .unwrap_or(0);
-                let _ = std::io::copy(&mut (&mut s).take(body), &mut std::io::sink());
-                let out = reply(&req);
-                let _ = tx.send(req);
-                let _ = s.write_all(&out);
-                let _ = s.flush();
-                if stall_after {
-                    std::thread::sleep(Duration::from_secs(10));
-                }
-            }
-        });
-        (port, rx)
-    }
+    pub(crate) use crate::testing::{ca_pem, serve};
 
     #[test]
     fn a_stalled_body_times_out() {
@@ -752,6 +738,11 @@ pub(crate) mod server_tests {
             r#"{"name":"Priya"}"#,
             r#"["login"]"#,
             "{\"login\":\"a\\u0007b\"}",
+            // Spoofing: a right-to-left override, a zero-width space, a look-alike letter.
+            "{\"login\":\"priya\\u202eops\"}",
+            "{\"login\":\"pri\\u200bya\"}",
+            "{\"login\":\"pr\\u0456ya\"}",
+            r#"{"login":"priya ops"}"#,
         ] {
             assert_eq!(account_in(none), None, "{none}");
         }
@@ -759,6 +750,88 @@ pub(crate) mod server_tests {
             account_in(&format!(r#"{{"login":"{}"}}"#, "a".repeat(101))),
             None
         );
+    }
+
+    /// github.com is asked on api.github.com; every other host, Enterprise included, on its own.
+    #[test]
+    fn whoami_goes_to_the_remotes_own_host_or_githubs_api() {
+        assert_eq!(
+            whoami_urls("https://github.com/team/vault.git").unwrap(),
+            vec!["https://api.github.com/user"]
+        );
+        assert_eq!(
+            whoami_urls("https://someone@GitHub.com:443/team/vault.git").unwrap(),
+            vec!["https://api.github.com/user"]
+        );
+        for (url, base) in [
+            (
+                "https://git.example.com/t/v.git",
+                "https://git.example.com:443",
+            ),
+            (
+                "https://github.com.example.com/t/v.git",
+                "https://github.com.example.com:443",
+            ),
+            (
+                "https://gh.example.com:8443/t/v.git",
+                "https://gh.example.com:8443",
+            ),
+            ("https://github.com:8443/t/v.git", "https://github.com:8443"),
+        ] {
+            let urls = whoami_urls(url).unwrap();
+            assert_eq!(urls.len(), 4, "{url}");
+            assert!(
+                urls.iter().all(|u| u.starts_with(&format!("{base}/"))),
+                "{urls:?}"
+            );
+            assert!(urls.contains(&format!("{base}/api/v3/user")), "{urls:?}");
+        }
+        assert_eq!(whoami_urls("ssh://git@github.com/t/v.git"), None);
+    }
+
+    /// A host that never answers holds the whole lookup no longer than its deadline.
+    #[test]
+    fn a_stalling_host_ends_the_lookup_at_the_deadline() {
+        let (port, _rx) = serve(|_| Vec::new(), true);
+        let t = Instant::now();
+        let got = whoami(
+            &format!("https://localhost:{port}/v.git"),
+            Some(&ca_pem()),
+            &[Zeroizing::new("Bearer t".to_owned())],
+            Duration::from_millis(800),
+        );
+        assert_eq!(got, None);
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    }
+
+    /// What git's credential helper gave: the password as a token, then as Basic auth.
+    #[test]
+    fn a_helper_login_is_tried_as_a_token_then_basic() {
+        let (port, rx) = serve(
+            |req| {
+                if req.contains("Basic ") && req.starts_with("GET /api/v1/user ") {
+                    let b = r#"{"login":"priya"}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len())
+                        .into_bytes()
+                } else {
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_vec()
+                }
+            },
+            false,
+        );
+        let url = format!("https://localhost:{port}/v.git");
+        let got = account_of_login(&url, Some(&ca_pem()), "priya", &SecretString::from("pw"));
+        assert_eq!(got.as_deref(), Some("priya"));
+        let reqs: Vec<String> = rx.try_iter().collect();
+        assert_eq!(reqs.len(), 2, "{reqs:?}");
+        assert!(
+            reqs[0]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer pw"),
+            "{}",
+            reqs[0]
+        );
+        assert!(reqs[1].contains("Basic cHJpeWE6cHc="), "{}", reqs[1]);
     }
 
     /// Endpoints in order on the remote's own host, the token in the header only, a redirect
