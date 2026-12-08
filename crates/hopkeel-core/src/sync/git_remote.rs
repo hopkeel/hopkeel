@@ -196,7 +196,7 @@ fn no_ansi(s: &str) -> String {
 }
 
 const HIDDEN: &str = "[hidden]";
-/// A query or `key=value` key that names a secret.
+/// A key that names a secret (`private_token=`, `Private-Token:`, `"password":`).
 const SECRET_KEYS: [&str; 8] = [
     "token",
     "pass",
@@ -207,54 +207,103 @@ const SECRET_KEYS: [&str; 8] = [
     "sig",
     "credential",
 ];
-/// Prefixes of well-known access tokens.
-const TOKEN_PREFIXES: [&str; 7] = [
+/// Prefixes of well-known access tokens (GitLab, GitHub, Slack).
+const TOKEN_PREFIXES: [&str; 18] = [
     "glpat-",
+    "glptt-",
+    "glrt-",
+    "gldt-",
+    "glcbt-",
+    "glsoat-",
+    "gloas-",
+    "glft-",
     "ghp_",
     "gho_",
     "ghs_",
+    "ghu_",
+    "ghr_",
     "github_pat_",
     "xoxb-",
     "xoxp-",
+    "xoxa-",
+    "xoxe-",
 ];
 
-/// `s` with anything that looks like a secret hidden, word by word: a URL's `user:password@` (with or without a
-/// scheme), the value of a `key=value` whose key names a secret (`private_token=`, `password=`), the word after
-/// `Bearer` or `Basic` (and after `token` when it looks like one), and a word with a well-known token prefix.
+/// Whether `k` (quotes and a trailing `:` or `=` aside) names a secret.
+fn secret_key(k: &str) -> bool {
+    let k = k
+        .trim_matches(|c: char| "\"'`:=,{}[]()".contains(c))
+        .to_ascii_lowercase();
+    !k.is_empty() && SECRET_KEYS.iter().any(|s| k.contains(s))
+}
+
+/// `s` with anything that looks like a secret hidden, word by word. A server's refusal never needs such words, so
+/// the rule is broad rather than a list of formats:
+/// - after `Bearer`, `Basic` or `token`, and after a key naming a secret written `key:` or `"key":`, the next word;
+/// - the value of `key=value`, `key:value` and `"key":"value"` inside a word when the key names a secret;
+/// - a URL's `user:password@`, with or without a scheme, however many URLs a word holds;
+/// - any piece shaped like a secret: 20+ characters mixing letters and digits, a run of 32+ hex digits, a JWT, or a
+///   well-known token prefix.
 fn redact(s: &str) -> String {
     let mut out: Vec<String> = Vec::new();
+    let mut hide_next = false;
+    let mut after_token = false;
     for w in s.split_whitespace() {
-        let prev = out.last().map(|p| p.to_ascii_lowercase());
-        let tokenish = w.len() >= 16
-            && w.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-        let hide = match prev.as_deref() {
-            Some("bearer" | "basic") => true,
-            Some("token") => tokenish,
-            _ => false,
-        };
-        out.push(if hide {
+        // After "token", a plain word ("your token has expired") stays; anything else (quoted, digits, `+/=`) goes.
+        let plain = w.chars().all(|c| c.is_ascii_alphabetic());
+        let bare = w
+            .trim_matches(|c: char| "\"'`,;()[]{}".contains(c))
+            .to_ascii_lowercase();
+        // "Authorization: Bearer x": the scheme stays, the word after it goes.
+        let scheme = matches!(bare.as_str(), "bearer" | "basic");
+        out.push(if (hide_next && !scheme) || (after_token && !plain) {
             HIDDEN.to_owned()
         } else {
-            no_tokens(&no_secret_pairs(&no_userinfo(w)))
+            no_secret_pieces(&no_secret_pairs(&no_userinfo(w)))
         });
+        after_token = bare == "token";
+        hide_next = scheme || (bare.ends_with(':') && !bare.contains("//") && secret_key(&bare));
     }
     out.join(" ")
 }
 
-/// `w` with each well-known token in it hidden, wherever it sits (in quotes, after `=` or `:`).
-fn no_tokens(w: &str) -> String {
+/// Whether `p` (letters, digits and `+/=_-~.`) is shaped like a secret.
+fn secret_shaped(p: &str) -> bool {
+    let core = p.trim_matches(|c: char| ".=".contains(c));
+    let (letters, digits) = (
+        core.chars().any(|c| c.is_ascii_alphabetic()),
+        core.chars().any(|c| c.is_ascii_digit()),
+    );
+    let mut hex_run = 0usize;
+    let mut longest_hex = 0usize;
+    for c in core.chars() {
+        hex_run = if c.is_ascii_hexdigit() {
+            hex_run + 1
+        } else {
+            0
+        };
+        longest_hex = longest_hex.max(hex_run);
+    }
+    let jwt = core.starts_with("eyJ") && core.split('.').filter(|x| !x.is_empty()).count() >= 3;
+    let prefixed = TOKEN_PREFIXES
+        .iter()
+        .any(|t| core.starts_with(t) && core.len() > t.len());
+    prefixed
+        || jwt
+        || longest_hex >= 32
+        || (core.len() >= 20 && letters && digits && !core.contains('.'))
+}
+
+/// `w` with each secret-shaped piece hidden, wherever it sits (in quotes, after `=` or `:`).
+fn no_secret_pieces(w: &str) -> String {
     let mut out = String::with_capacity(w.len());
     let mut part = String::new();
     let flush = |part: &mut String, out: &mut String| {
-        let token = TOKEN_PREFIXES
-            .iter()
-            .any(|p| part.starts_with(p) && part.len() > p.len());
-        out.push_str(if token { HIDDEN } else { part });
+        out.push_str(if secret_shaped(part) { HIDDEN } else { part });
         part.clear();
     };
     for c in w.chars() {
-        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+        if c.is_ascii_alphanumeric() || "+=_-~.".contains(c) {
             part.push(c);
         } else {
             flush(&mut part, &mut out);
@@ -265,40 +314,73 @@ fn no_tokens(w: &str) -> String {
     out
 }
 
-/// `w` with a `user:password@` taken out: after a `://`, from the authority (up to `/`, `?` or `#`); with no
-/// scheme, when a `:` comes before the first `@` and no `/` before it (`oauth2:TOKEN@host`, not `git@host:path`).
+/// `w` with every URL's `user:password@` taken out. After a `://`, the userinfo ends at the last `@` when the
+/// user part before its first `:` is plain (so a password may hold `/ ? #`), else the authority ends at `/ ? #`
+/// (`https://host?email=a@b` keeps its query). With no scheme, when a `:` comes before the first `@` and no `/`
+/// before it (`oauth2:TOKEN@host`, not `git@host:path`).
 fn no_userinfo(w: &str) -> String {
-    if let Some(i) = w.find("://") {
-        let (head, rest) = w.split_at(i + 3);
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        return match rest[..end].rfind('@') {
-            Some(at) => format!("{head}{}", &rest[at + 1..]),
-            None => w.to_owned(),
+    let Some(i) = w.find("://") else {
+        return match w.find('@') {
+            Some(at) if w[..at].contains(':') && !w[..at].contains('/') => w[at + 1..].to_owned(),
+            _ => w.to_owned(),
         };
-    }
-    match w.find('@') {
-        Some(at) if w[..at].contains(':') && !w[..at].contains('/') => w[at + 1..].to_owned(),
-        _ => w.to_owned(),
-    }
+    };
+    let (head, rest) = w.split_at(i + 3);
+    // The rest of this URL runs to the next one's scheme, if the word holds another.
+    let next = rest
+        .find("://")
+        .and_then(|j| {
+            rest[..j]
+                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '.' && c != '-')
+        })
+        .map_or(rest.len(), |k| k + 1);
+    let (url, more) = rest.split_at(next);
+    let end = url.find(['/', '?', '#']).unwrap_or(url.len());
+    let user_plain = |u: &str| {
+        u.split(':')
+            .next()
+            .is_some_and(|x| !x.contains(['/', '?', '#']))
+    };
+    let cut = match url.rfind('@') {
+        Some(at) if url[..at].contains(':') && user_plain(&url[..at]) => Some(at),
+        _ => url[..end].rfind('@'),
+    };
+    let url = cut.map_or(url, |at| &url[at + 1..]);
+    format!(
+        "{head}{url}{}",
+        if more.is_empty() {
+            String::new()
+        } else {
+            no_userinfo(more)
+        }
+    )
 }
 
-/// `w` with the value of each `key=value` (split at `?`, `&` and `;`) hidden when the key names a secret.
+/// `w` with the value of each `key=value` or `key:value` (split at `?`, `&`, `;` and `,`) hidden when the key names
+/// a secret, JSON's `"key":"value"` included.
 fn no_secret_pairs(w: &str) -> String {
     let mut out = String::with_capacity(w.len());
-    for part in w.split_inclusive(['?', '&', ';']) {
+    for part in w.split_inclusive(['?', '&', ';', ',']) {
         let (body, sep) = match part.char_indices().last() {
-            Some((i, c)) if "?&;".contains(c) => (&part[..i], &part[i..]),
+            Some((i, c)) if "?&;,".contains(c) => (&part[..i], &part[i..]),
             _ => (part, ""),
         };
-        match body.split_once('=') {
-            Some((k, _))
-                if SECRET_KEYS
-                    .iter()
-                    .any(|s| k.to_ascii_lowercase().contains(s)) =>
-            {
-                out.push_str(k);
-                out.push('=');
+        // `://` is a scheme, not a pair.
+        let at = body
+            .char_indices()
+            .find(|&(i, c)| (c == '=' || c == ':') && !body[i..].starts_with("://"))
+            .map(|(i, _)| i);
+        match at {
+            Some(i) if secret_key(&body[..i]) && i + 1 < body.len() => {
+                let value = &body[i + 1..];
+                // Brackets closing around the value stay, and quotes around it.
+                let inner = value.trim_end_matches(['}', ']']);
+                let quote = inner.chars().next().filter(|c| "\"'".contains(*c));
+                out.push_str(&body[..=i]);
+                out.extend(quote);
                 out.push_str(HIDDEN);
+                out.extend(quote.filter(|q| inner.len() > 1 && inner.ends_with(*q)));
+                out.push_str(&value[inner.len()..]);
             }
             _ => out.push_str(body),
         }
@@ -791,6 +873,68 @@ mod tests {
             ("password=hunter2;user=bob", "password=[hidden];user=bob"),
         ] {
             assert_eq!(redact(raw), want, "{raw}");
+        }
+    }
+
+    /// Review 2026-12-07: every shape that leaked is hidden, and refusal wording a person needs stays.
+    #[test]
+    fn every_secret_shape_the_review_found_is_hidden() {
+        let hex40 = "0123456789abcdef0123456789abcdef01234567";
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJlLXZhbHVl";
+        for (said, secret) in [
+            (format!("Private-Token: {hex40}"), hex40.to_owned()),
+            ("X-Access-Token: x9".to_owned(), "x9".to_owned()),
+            (format!("token: {hex40}"), hex40.to_owned()),
+            ("password: hunter2".to_owned(), "hunter2".to_owned()),
+            (r#"{"password":"hunter2"}"#.to_owned(), "hunter2".to_owned()),
+            (
+                r#"{"password": "hunter2"}"#.to_owned(),
+                "hunter2".to_owned(),
+            ),
+            (r#"header "Bearer abc""#.to_owned(), "abc".to_owned()),
+            ("invalid token '0123abcd'".to_owned(), "0123abcd".to_owned()),
+            ("token abc+def/ghi==".to_owned(), "abc+def/ghi==".to_owned()),
+            (
+                format!("bad credentials {hex40} rejected"),
+                hex40.to_owned(),
+            ),
+            (format!("session {jwt} expired"), jwt.to_owned()),
+            ("used ghu_abc123 here".to_owned(), "ghu_abc123".to_owned()),
+            ("used glrt-abc123 here".to_owned(), "glrt-abc123".to_owned()),
+            (
+                "used glsoat-abc123 here".to_owned(),
+                "glsoat-abc123".to_owned(),
+            ),
+            (
+                "key a1b2c3d4e5f6g7h8i9j0k1l2 refused".to_owned(),
+                "a1b2c3d4e5f6g7h8i9j0k1l2".to_owned(),
+            ),
+            (
+                "see https://a@b:p4/ss?w#rd@git.example.com/x".to_owned(),
+                "p4/ss?w#rd".to_owned(),
+            ),
+            (
+                "from https://u:pw1@h.example/x,https://v:pw2@h.example/y".to_owned(),
+                "pw2".to_owned(),
+            ),
+        ] {
+            let r = redact(&said);
+            assert!(!r.contains(&secret), "{said} -> {r}");
+            assert!(r.contains(HIDDEN) || !r.contains('@'), "{said} -> {r}");
+        }
+        assert_eq!(
+            redact(r#"{"password":"hunter2"}"#),
+            r#"{"password":"[hidden]"}"#
+        );
+        for plain in [
+            "your token has expired",
+            "Not allowed to push to protected branch main",
+            "Author's email 'priya@example.com' does not follow the pattern",
+            "https://git.example.com/team/vault.git",
+            "https://host?email=a@b",
+            "coverage 80% (needs 90%)",
+        ] {
+            assert_eq!(redact(plain), plain);
         }
     }
 
