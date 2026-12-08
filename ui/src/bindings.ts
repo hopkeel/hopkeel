@@ -2555,10 +2555,11 @@ export type VaultSummaryDto = {
 	 */
 	helper_sign_in: boolean,
 	/**
-	 *  A revoked device of this person could open this team vault's access token: its name, until
-	 *  the token is replaced on any of their devices (board UsabilityTokenFollows 3).
+	 *  Revoked devices of this person that could open a token still named for this team vault, by
+	 *  name, until that token is replaced on any of their devices (board UsabilityTokenFollows 3).
+	 *  Left out when none.
 	 */
-	token_readable_by?: string | null,
+	token_readable_by?: string[],
 };
 
 export type ViewForm = {

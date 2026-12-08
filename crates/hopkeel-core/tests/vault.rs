@@ -2713,31 +2713,54 @@ mod team_open {
     fn a_token_note_holds_until_the_token_is_replaced() {
         let (dp, mut p) = new_vault();
         let (team, old, new) = (EntityId::new(), EntityId::new(), EntityId::new());
+        let dev = EntityId::new();
         p.set_token_of(&team, Some(&old)).unwrap();
-        assert_eq!(p.token_note(&team).unwrap(), None);
+        assert!(p.token_notes(&team).unwrap().is_empty());
         assert!(!p
-            .put_token_note(&team, &old, "old-laptop")
+            .put_token_note(&team, &old, &dev, "old-laptop")
             .unwrap()
             .is_empty());
         assert!(
-            p.put_token_note(&team, &old, "old-laptop")
+            p.put_token_note(&team, &old, &dev, "old-laptop")
                 .unwrap()
                 .is_empty(),
             "no change, no commit"
         );
-        assert_eq!(
-            reopen(&dp).token_note(&team).unwrap().as_deref(),
-            Some("old-laptop")
-        );
+        assert_eq!(reopen(&dp).token_notes(&team).unwrap(), ["old-laptop"]);
+        assert!(p.tidy_token_notes(&team).unwrap().is_empty(), "still holds");
         p.set_token_of(&team, Some(&new)).unwrap();
-        assert_eq!(p.token_note(&team).unwrap(), None, "replaced");
-        assert!(!p.clear_token_note(&team).unwrap().is_empty());
-        assert!(p.clear_token_note(&team).unwrap().is_empty(), "none left");
+        assert!(p.token_notes(&team).unwrap().is_empty(), "replaced");
+        assert!(!p.tidy_token_notes(&team).unwrap().is_empty());
+        assert!(p.tidy_token_notes(&team).unwrap().is_empty(), "none left");
         let file = dp
             .path()
             .join(hopkeel_core::vault::TOKEN_NOTE_DIR)
-            .join(format!("{team}.toml"));
+            .join(team.to_string())
+            .join(old.to_string())
+            .join(format!("{dev}.toml"));
         assert!(!file.exists());
         assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+    }
+
+    /// Review 2026-12-07: two pending tokens each carry their own note, and each lapses only when its
+    /// own token is no longer named; two revoked devices are two notes, said once each.
+    #[test]
+    fn two_pending_tokens_are_each_noted_and_lapse_on_their_own() {
+        let (_dp, mut p) = new_vault();
+        let (team, x, y) = (EntityId::new(), EntityId::new(), EntityId::new());
+        let (c, d) = (EntityId::new(), EntityId::new());
+        p.set_tokens_of(&team, &[x, y]).unwrap();
+        p.put_token_note(&team, &x, &c, "old-laptop").unwrap();
+        p.put_token_note(&team, &y, &c, "old-laptop").unwrap();
+        p.put_token_note(&team, &x, &d, "spare").unwrap();
+        assert_eq!(p.token_notes(&team).unwrap(), ["old-laptop", "spare"]);
+        // Y replaced, X still named: X's notes stay.
+        p.set_tokens_of(&team, &[x]).unwrap();
+        p.tidy_token_notes(&team).unwrap();
+        assert_eq!(p.token_notes(&team).unwrap(), ["old-laptop", "spare"]);
+        // X replaced too: nothing left.
+        p.set_tokens_of(&team, &[EntityId::new()]).unwrap();
+        p.tidy_token_notes(&team).unwrap();
+        assert!(p.token_notes(&team).unwrap().is_empty());
     }
 }

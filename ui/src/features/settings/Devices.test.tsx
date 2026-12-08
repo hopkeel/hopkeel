@@ -137,20 +137,29 @@ it("revoking a device that could open a team vault's token offers to replace it 
   vi.mocked(commands.revokeDevice).mockResolvedValueOnce({
     vaults: [row({})],
     rotate: [{ secret: "s9", label: "Access token for Platform team", kind: "access token" }],
-    tokens: [{ vault_id: "t1", name: "Platform team", url: "https://git.example.com/platform/vault.git", here: true }],
+    tokens: [
+      { vault_id: "t1", name: "Platform team", url: "https://git.example.com/platform/vault.git", here: true },
+      { vault_id: "t2", name: "Data team", url: "https://git.example.com/data/vault.git", here: true },
+    ],
   });
   render(<Devices />);
   const m = await menuOf("old-laptop");
   await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "old-laptop");
   await userEvent.click(screen.getByRole("button", { name: "Revoke old-laptop" }));
-  const done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
+  let done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
   expect(done).toHaveTextContent(
     "old-laptop could open Platform team's access token. Replace the token so old-laptop can't use it: make a new token on git.example.com, revoke the old one there, then enter the new one here.",
   );
   expect(done).toHaveTextContent("The old token stays valid on git.example.com until you revoke it there.");
   expect(within(done).getByRole("button", { name: "Later" })).toBeInTheDocument();
-  await userEvent.click(within(done).getByRole("button", { name: "Replace the token…" }));
+  // Cancel comes back to the list, so the other vault's token is still in reach.
+  await userEvent.click(within(done).getByRole("button", { name: "Replace Platform team's token…" }));
+  await userEvent.click(
+    within(await screen.findByRole("dialog", { name: "Change sign-in" })).getByRole("button", { name: "Cancel" }),
+  );
+  done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
+  await userEvent.click(within(done).getByRole("button", { name: "Replace Platform team's token…" }));
   const sign = await screen.findByRole("dialog", { name: "Change sign-in" });
   expect(commands.vaultSettings).toHaveBeenCalledWith("t1");
   await userEvent.type(within(sign).getByLabelText(/^Access token/, { selector: "input" }), "new-token");
@@ -164,7 +173,13 @@ it("revoking a device that could open a team vault's token offers to replace it 
       paused: false,
     }),
   );
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // Saved: back to the list, where only Data team's token is left to replace.
+  done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
+  expect(done).not.toHaveTextContent("Platform team's access token");
+  expect(done).toHaveTextContent("old-laptop could open Data team's access token.");
+  expect(within(done).getByRole("button", { name: "Replace the token…" })).toBeInTheDocument();
+  await userEvent.click(within(done).getByRole("button", { name: "Later" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("revoking the device that set the recovery key leads straight into a new key", async () => {

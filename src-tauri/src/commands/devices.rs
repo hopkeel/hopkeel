@@ -358,6 +358,17 @@ fn log_token_note_failure(e: &hopkeel_core::CoreError) {
     eprintln!("hopkeel: token note not written: {}", e.kind());
 }
 
+/// What to say per team vault: two pending tokens of one vault are one "Replace the token…".
+fn one_per_vault(found: Vec<(EntityId, EntityId, TokenToReplaceDto)>) -> Vec<TokenToReplaceDto> {
+    let mut out: Vec<TokenToReplaceDto> = vec![];
+    for (_, _, t) in found {
+        if !out.iter().any(|o| o.vault_id == t.vault_id) {
+            out.push(t);
+        }
+    }
+    out
+}
+
 impl AppState {
     /// The personal vault's registry remote: pairing goes through it.
     fn personal_remote(&self) -> Result<(EntityId, Entry)> {
@@ -663,11 +674,15 @@ impl AppState {
             // Synced, so every device of the person shows it until the token is replaced (pushed by
             // the next round). A note that can't be written leaves the revoke done.
             for (vault, secret, _) in &found {
-                if let Err(e) = u.vaults.personal_mut().put_token_note(vault, secret, &gone) {
+                if let Err(e) = u
+                    .vaults
+                    .personal_mut()
+                    .put_token_note(vault, secret, &id, &gone)
+                {
                     log_token_note_failure(&e);
                 }
             }
-            Ok(found.into_iter().map(|(_, _, t)| t).collect())
+            Ok(one_per_vault(found))
         })?;
         Ok(RevokedDto {
             vaults: rows,
@@ -781,11 +796,7 @@ impl AppState {
             if !found {
                 return Err(AppError::not_found("device"));
             }
-            let tokens = self
-                .name_tokens(u, &mut rotate)
-                .into_iter()
-                .map(|(_, _, t)| t)
-                .collect();
+            let tokens = one_per_vault(self.name_tokens(u, &mut rotate));
             Ok(RevokedDto {
                 vaults,
                 rotate,
@@ -2137,8 +2148,11 @@ mod tests {
         })
         .unwrap();
         round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
-        // b opens Platform too.
-        w.b.add_team_vault(emitter(), form(&w.turl)).await.unwrap();
+        // b opens Platform too, signing in with the token the personal vault names (types none).
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        let mut f = form(&w.turl);
+        f.auth = crate::commands::vaults::AuthDto::Token;
+        w.b.add_team_vault(emitter(), f).await.unwrap();
         w.b.trust_first_use(w.tid.clone()).unwrap();
         // A third device, old-laptop, pairs; then Ana revokes it.
         let (_dc, c) = fresh();
@@ -2155,6 +2169,7 @@ mod tests {
             .await
             .unwrap();
         let old = pending(&c).0;
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
         let r = w.a.revoke_device(emitter(), old.to_string()).await.unwrap();
         assert_eq!(r.tokens.len(), 1, "{r:?}");
         assert_eq!(r.tokens[0].vault_id, w.tid);
@@ -2170,12 +2185,36 @@ mod tests {
                 .unwrap()
                 .token_readable_by
         };
-        assert_eq!(note(&w.a).as_deref(), Some("old-laptop"));
-        // Synced: b shows it too.
-        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
-        assert_eq!(note(&w.b).as_deref(), Some("old-laptop"));
-        // Saving b's settings without a new token keeps it; a refused token names no value.
+        let personal_conflicts = |s: &AppState| {
+            s.list_vaults()
+                .unwrap()
+                .into_iter()
+                .find(|v| v.id == pid.to_string())
+                .unwrap()
+                .conflicts
+        };
+        assert_eq!(note(&w.a), ["old-laptop"]);
+        // Review 2026-12-07: before that syncs, b notes the same token for another revoked device
+        // (as its own revoke would): two notes are two files, merged with no conflict.
+        w.b.with(|u| {
+            let p = u.vaults.personal_mut();
+            let x = p.token_of(&tid)?.expect("named");
+            p.put_token_note(&tid, &x, &EntityId::new(), "spare-pc")?;
+            Ok(())
+        })
+        .unwrap();
+        for s in [&w.a, &w.b, &w.a] {
+            assert_eq!(
+                round(s, emitter(), pid, Op::SyncNow).await.unwrap(),
+                SyncStateDto::UpToDate
+            );
+        }
+        assert_eq!(personal_conflicts(&w.a), 0);
+        assert_eq!(personal_conflicts(&w.b), 0);
+        // Synced: both devices show both.
+        assert_eq!(note(&w.a), ["old-laptop", "spare-pc"]);
+        assert_eq!(note(&w.b), ["old-laptop", "spare-pc"]);
+        // Saving b's settings without a new token keeps them; a refused token names no value.
         let form_with = |token: Option<&str>| crate::commands::vaults::VaultSettingsForm {
             name: "Platform".into(),
             auth: crate::commands::vaults::AuthDto::Token,
@@ -2183,18 +2222,21 @@ mod tests {
             ca_pem: None,
             paused: false,
         };
+        w.b.put_vault_settings(w.tid.clone(), form_with(None))
+            .unwrap();
+        assert_eq!(note(&w.b), ["old-laptop", "spare-pc"], "kept token");
         let e =
             w.b.put_vault_settings(w.tid.clone(), form_with(Some("bad\u{7}token")))
                 .unwrap_err();
         assert!(!format!("{e:?}").contains("bad\u{7}token"));
-        assert_eq!(note(&w.b).as_deref(), Some("old-laptop"));
-        // b replaces the token: gone on b, and on Ana's computer after a sync.
+        assert_eq!(note(&w.b), ["old-laptop", "spare-pc"]);
+        // b replaces the token it signs in with: gone on b, and on Ana's computer after a sync.
         w.b.put_vault_settings(w.tid.clone(), form_with(Some("glpat-new-value")))
             .unwrap();
-        assert_eq!(note(&w.b), None);
+        assert!(note(&w.b).is_empty());
         round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
         round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
-        assert_eq!(note(&w.a), None);
+        assert!(note(&w.a).is_empty());
     }
 
     #[tokio::test]

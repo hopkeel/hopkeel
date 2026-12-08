@@ -116,6 +116,7 @@ export function RevokeDevice({
   const [done, setDone] = useState<RevokedDto | null>(null);
   const [plan, setPlan] = useState<RevokedDto | null>(null);
   const [replacing, setReplacing] = useState<string | null>(null);
+  const [replaced, setReplaced] = useState<readonly string[]>([]);
   const refresh = useHosts((s) => s.refresh);
   const who = device.name;
   const typed = useTyped(who);
@@ -146,8 +147,16 @@ export function RevokeDevice({
   }
   const setBy = done?.vaults.filter((v) => v.recovery_set_by_revoked) ?? [];
   const finish = setBy.length ? onRegenerate : onClose;
-  if (replacing) return <ReplaceToken vaultId={replacing} onClose={finish} />;
-  const tokens = done?.tokens ?? [];
+  // Cancel or Save comes back here, so another vault's token can be replaced too.
+  if (replacing)
+    return (
+      <ReplaceToken
+        vaultId={replacing}
+        onSaved={() => setReplaced((r) => [...r, replacing])}
+        onClose={() => setReplacing(null)}
+      />
+    );
+  const tokens = (done?.tokens ?? []).filter((t) => !replaced.includes(t.vault_id));
   const here = tokens.filter((t) => t.here);
   if (done)
     return (

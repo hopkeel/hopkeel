@@ -310,7 +310,11 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
 
 /** "Replace the token…" after a revoke (board UsabilityTokenFollows 3): this vault's Change sign-in, opened on a new
  * token. Saving it ends the footer note on every device of the person. */
-export function ReplaceToken({ vaultId, onClose }: Readonly<{ vaultId: string; onClose: () => void }>) {
+export function ReplaceToken({
+  vaultId,
+  onSaved,
+  onClose,
+}: Readonly<{ vaultId: string; onSaved?: () => void; onClose: () => void }>) {
   const [s, setS] = useState<VaultSettingsDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const refresh = useHosts((st) => st.refresh);
@@ -350,6 +354,7 @@ export function ReplaceToken({ vaultId, onClose }: Readonly<{ vaultId: string; o
           return errText(e);
         }
         await refresh();
+        onSaved?.();
         onClose();
         return null;
       }}
