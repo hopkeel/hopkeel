@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { commands, type MemberRowDto } from "../../../bindings";
-import { errText } from "../../../state/hosts";
+import { toast, toastFailed } from "../../../app/toast";
+import { SaveButton } from "../../../app/useSave";
 import { Modal } from "../../hosts/common";
 
 /** The longest name a rename takes (core's MEMBER_NAME_MAX). */
@@ -40,10 +41,11 @@ export function RenameMember({
     setErr(null);
     try {
       await commands.renameMember(vaultId, person.id, typed);
+      toast(`Renamed ${person.name} to ${typed}`);
       onDone();
       onClose();
     } catch (x) {
-      setErr(errText(x));
+      setErr(toastFailed(`Couldn't rename ${person.name}`, x));
     } finally {
       setBusy(false);
     }
@@ -78,9 +80,9 @@ export function RenameMember({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!ready}>
+          <SaveButton saving={busy} disabled={!ready}>
             Rename
-          </button>
+          </SaveButton>
         </div>
       </form>
     </Modal>

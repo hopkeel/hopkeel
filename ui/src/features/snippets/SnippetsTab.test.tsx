@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
@@ -24,6 +24,10 @@ vi.mock("../../bindings", () => ({
 }));
 import { SnippetsTab } from "./SnippetsTab";
 import { useHosts } from "../../state/hosts";
+import { useToasts } from "../../app/toast";
+import { useNotices } from "../notify/store";
+
+const toasts = () => useToasts.getState().list.map((t) => [t.text, t.failed]);
 
 it("teaches the feature when empty, saves a snippet, and shows a refused delete", async () => {
   useHosts.setState({ vault: { id: "v", name: "personal" } });
@@ -34,12 +38,15 @@ it("teaches the feature when empty, saves a snippet, and shows a refused delete"
   await userEvent.click(screen.getByRole("button", { name: "Create snippet" }));
   expect(saveSnippet).toHaveBeenCalledWith({ id: null, vault_id: "v", label: "Hello", body: "echo hi" });
   expect(await screen.findByRole("button", { name: "Hello" })).toBeInTheDocument();
+  expect(toasts()).toEqual([["Saved Hello", false]]);
   await userEvent.click(screen.getByRole("button", { name: "Delete" }));
   // Asked first (ui-a M4).
   const dlg = await screen.findByRole("dialog", { name: "Delete snippet Hello?" });
   expect(deleteSnippet).not.toHaveBeenCalled();
   await userEvent.click(within(dlg).getByRole("button", { name: "Delete" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("startup snippet of host web");
+  expect(toasts()).toContainEqual(["Couldn't delete Hello: the snippet is the startup snippet of host web", true]);
+  expect(useNotices.getState().items).toEqual([]);
 });
 
 it("a snippet's context menu offers Edit and Delete…, which asks first (A-09)", async () => {
@@ -75,7 +82,6 @@ it("Edit snippet… from elsewhere selects that snippet in its editor", async ()
 });
 
 it("Edit snippet… from elsewhere asks before replacing a dirty draft, as the host editor does (review I1)", async () => {
-  const { act } = await import("@testing-library/react");
   const { showItem, useUi } = await import("../../state/ui");
   fake.store = [
     { id: "s1", label: "uptime", body: "uptime" },
@@ -177,4 +183,20 @@ it("a dirty new snippet asks too", async () => {
     ),
   );
   expect(screen.getByLabelText("Name")).toHaveValue("draft");
+});
+
+it("Save says Saving… (disabled) until the save settles; a refused value stays inline with no toast", async () => {
+  useToasts.setState({ list: [] });
+  fake.store = [{ id: "s1", label: "uptime", body: "uptime" }];
+  let fail: (e: unknown) => void = () => {};
+  saveSnippet.mockImplementationOnce(() => new Promise((_, r) => (fail = r)));
+  render(<SnippetsTab />);
+  await userEvent.click(await screen.findByRole("button", { name: "uptime" }));
+  await userEvent.type(screen.getByLabelText("Name"), "-2");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await act(async () => fail({ kind: "InvalidInput", message: "name is too long", details: null }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("name is too long");
+  expect(screen.getByLabelText("Name")).toHaveValue("uptime-2");
+  expect(useToasts.getState().list).toEqual([]);
 });

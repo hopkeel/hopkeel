@@ -3,6 +3,8 @@ import { commands, type AuthDto, type VaultSettingsDto, type VaultSummaryDto } f
 import { copyText } from "../../app/clipboard";
 import { IconButton } from "../../app/icons";
 import { errText, useHosts } from "../../state/hosts";
+import { toast, toastFailed } from "../../app/toast";
+import { SaveButton, useSave } from "../../app/useSave";
 import { useUi } from "../../state/ui";
 import { Confirm, Modal } from "../hosts/common";
 import { SignIn, signInGap, toAuth, type SignInChoice, type SignInValue } from "./SignIn";
@@ -56,6 +58,7 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const [dlg, setDlg] = useState<"signin" | "remove" | null>(null);
   const [unsynced, setUnsynced] = useState(0);
   const [caName, setCaName] = useState<string | null>(null);
+  const save = useSave();
   const file = useRef<HTMLInputElement>(null);
   const refresh = useHosts((st) => st.refresh);
   const identities = useHosts((st) => st.identities);
@@ -87,6 +90,7 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   /** Saves the whole settings form with `patch` applied; the token only travels when signing in with a new one. */
   async function put(
     patch: Partial<{ name: string; auth: AuthDto; token: string | null; ca_pem: string | null; paused: boolean }>,
+    [ok, fail] = s ? [`Saved ${s.name}`, `Couldn't save ${s.name}`] : ["", ""],
   ) {
     if (!s) return false;
     setErr(null);
@@ -99,10 +103,11 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         paused: s.paused,
         ...patch,
       });
+      toast(ok);
       await Promise.all([load(), refresh()]);
       return true;
     } catch (e) {
-      setErr(errText(e));
+      setErr(toastFailed(fail, e));
       return false;
     }
   }
@@ -256,14 +261,17 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
             )}
           </span>
           {s.can_rename && (
-            <button
+            <SaveButton
+              saving={save.saving}
               type="button"
               className="btn btn-sm"
               disabled={!name.trim() || name.trim() === s.name}
-              onClick={() => void put({ name: name.trim() })}
-            >
-              Save
-            </button>
+              onClick={() =>
+                void save.run(() =>
+                  put({ name: name.trim() }, [`Renamed ${s.name} to ${name.trim()}`, `Couldn't rename ${s.name}`]),
+                )
+              }
+            />
           )}
         </Row>
         <Row k="Vault id">
@@ -403,6 +411,7 @@ function ChangeSignIn({
 }>) {
   const [v, setV] = useState<SignInValue>({ choice: initial, identity: "", token: "" });
   const [err, setErr] = useState<string | null>(null);
+  const { saving, run } = useSave();
   const gap = signInGap(url, v);
   return (
     <Modal title="Change sign-in" onClose={onClose}>
@@ -412,7 +421,7 @@ function ChangeSignIn({
           e.preventDefault();
           if (gap) return;
           const { auth, token } = toAuth(url, v);
-          setErr(await onSave(auth, token));
+          await run(async () => setErr(await onSave(auth, token)));
         }}
       >
         <SignIn url={url} value={v} onChange={setV} />
@@ -425,9 +434,7 @@ function ChangeSignIn({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={!!gap} title={gap ?? undefined}>
-            Save
-          </button>
+          <SaveButton saving={saving} disabled={!!gap} title={gap ?? undefined} />
         </div>
       </form>
     </Modal>

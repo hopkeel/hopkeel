@@ -1,6 +1,9 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+
 import type { VaultOverviewDto, VaultSettingsDto, VaultSummaryDto } from "../../bindings";
 
 vi.mock("../../bindings", () => ({
@@ -135,6 +138,7 @@ it("settings_admin_can_rename_and_pause", async () => {
     ca_pem: null,
     paused: false,
   });
+  await waitFor(() => expect(toastTexts()).toContain("Renamed Platform team to Platform"));
   await userEvent.click(screen.getByRole("switch", { name: "Pause sync" }));
   expect(vi.mocked(commands.putVaultSettings).mock.lastCall![1]).toMatchObject({ paused: true });
 });

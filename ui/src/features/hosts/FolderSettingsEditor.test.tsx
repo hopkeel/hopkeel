@@ -1,6 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
 
 const empty = {
   identity: null,
@@ -46,4 +48,5 @@ it("the agent row inherits from the folder above, shows the warning, and saves a
   expect(screen.queryByText(/Anyone with root on this host/)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(vi.mocked(commands.saveFolderSettings).mock.lastCall![2]).toMatchObject({ agent_forward: false });
+  expect(toastTexts()).toContain("Saved db");
 });

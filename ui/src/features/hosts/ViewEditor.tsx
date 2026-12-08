@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { commands, type ViewForm } from "../../bindings";
-import { mutate, useCreateTarget, useHosts } from "../../state/hosts";
+import { attempt, useCreateTarget, useHosts } from "../../state/hosts";
+import { outcome } from "../../app/toast";
+import { SaveButton, useSave } from "../../app/useSave";
 import { Confirm, Modal, SavedIn } from "./common";
 import { matchesView, parseViewQuery } from "./viewQuery";
 
@@ -23,6 +25,7 @@ export function ViewEditor({
   const [label, setLabel] = useState(view?.label ?? "");
   const [query, setQuery] = useState(view?.query ?? "");
   const [err, setErr] = useState<string | null>(null);
+  const { saving, run } = useSave();
   const [del, setDel] = useState(false);
   const viewId = view?.id;
   const q = parseViewQuery(query);
@@ -30,7 +33,7 @@ export function ViewEditor({
 
   async function save() {
     let id: string | null = null;
-    const e = await mutate(async () => {
+    const r = await attempt(async () => {
       id = await commands.saveView({
         id: view?.id ?? null,
         vault_id: view?.vault_id ?? createIn,
@@ -38,6 +41,7 @@ export function ViewEditor({
         query,
       });
     });
+    const e = outcome(r, `Saved ${label}`, `Couldn't save ${label}`);
     if (e) {
       setErr(e);
     } else {
@@ -52,7 +56,7 @@ export function ViewEditor({
         className="editor"
         onSubmit={(e) => {
           e.preventDefault();
-          save();
+          void run(save);
         }}
       >
         <label>
@@ -92,14 +96,7 @@ export function ViewEditor({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={!view && !!block}
-            title={(!view && block) || undefined}
-          >
-            Save
-          </button>
+          <SaveButton saving={saving} disabled={!view && !!block} title={(!view && block) || undefined} />
         </div>
       </form>
       {del && viewId && (
@@ -109,7 +106,11 @@ export function ViewEditor({
           action="Delete view"
           onClose={() => setDel(false)}
           onConfirm={async () => {
-            const e = await mutate(() => commands.deleteView(viewId));
+            const e = outcome(
+              await attempt(() => commands.deleteView(viewId)),
+              `Deleted ${view.label}`,
+              `Couldn't delete ${view.label}`,
+            );
             if (!e) {
               onSaved(null);
               onClose();

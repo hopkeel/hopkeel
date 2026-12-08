@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { commands, type HostSummary, type ViewForm } from "../../bindings";
 import {
+  attempt,
   bulk,
   createVaultId,
   inVault,
@@ -14,6 +15,7 @@ import {
   useHosts,
 } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
+import { outcome } from "../../app/toast";
 import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
 import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
@@ -646,11 +648,16 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           }
           onConfirm={async () => {
             const gone = dlg.path;
-            const e = await mutate(() =>
-              commands.deleteFolder(dlg.vault ?? personalVaultId(), gone).catch((x: unknown) => {
-                // A folder that exists only in this tab has nothing stored to delete.
-                if (!(isAppError(x) && x.kind === "NotFound")) throw x;
-              }),
+            const name = gone[gone.length - 1] ?? "";
+            const e = outcome(
+              await attempt(() =>
+                commands.deleteFolder(dlg.vault ?? personalVaultId(), gone).catch((x: unknown) => {
+                  // A folder that exists only in this tab has nothing stored to delete.
+                  if (!(isAppError(x) && x.kind === "NotFound")) throw x;
+                }),
+              ),
+              `Deleted ${name}`,
+              `Couldn't delete ${name}`,
             );
             if (e) return e;
             editorFolderDeleted(gone);
@@ -679,7 +686,15 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           action={dlg.ids.length === 1 ? "Delete host" : `Delete ${dlg.ids.length} hosts`}
           onClose={() => setDlg(null)}
           // One commit for the whole selection.
-          onConfirm={() => mutate(() => commands.deleteHosts(dlg.ids))}
+          onConfirm={async () => {
+            // Named before the delete: the refresh after it drops them.
+            const names = dlg.ids.map((id) => hosts.find((h) => h.id === id)?.label ?? id).join(", ");
+            return outcome(
+              await attempt(() => commands.deleteHosts(dlg.ids)),
+              `Deleted ${names}`,
+              `Couldn't delete ${names}`,
+            );
+          }}
         />
       )}
     </div>

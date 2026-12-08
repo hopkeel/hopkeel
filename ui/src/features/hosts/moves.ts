@@ -1,7 +1,8 @@
 import { commands } from "../../bindings";
 import { isAppError } from "../../app/guards";
+import { oneLine, toast, toastFailed } from "../../app/toast";
 import { moveFolderPrefs } from "../../extensions/prefs";
-import { bulk, errText, inVault, personalVaultId, teamIds, useHosts } from "../../state/hosts";
+import { bulk, inVault, personalVaultId, teamIds, useHosts } from "../../state/hosts";
 import { editorFolderMoved, editorHostMoved } from "../../state/ui";
 import { parseViewQuery } from "./viewQuery";
 
@@ -19,6 +20,7 @@ export function moveFolderTo(
     [...toParent, ...from.slice(-1)],
     () => commands.moveFolder(vaultId ?? personalVaultId(), from, toParent),
     "Moved",
+    ["move", `Moved ${from[from.length - 1] ?? ""} to ${placeName(toParent)}`],
   );
 }
 
@@ -33,6 +35,7 @@ export function renameFolderTo(
     [...from.slice(0, -1), name],
     () => commands.renameFolder(vaultId ?? personalVaultId(), from, name),
     "Renamed",
+    ["rename", `Renamed ${from[from.length - 1] ?? ""} to ${name}`],
   );
 }
 
@@ -41,6 +44,7 @@ async function relocate(
   to: string[],
   call: () => Promise<unknown>,
   done: string,
+  [verb, ok]: [string, string],
 ): Promise<{ msg: string | null; to?: string[] }> {
   const old = from.join("/").toLowerCase();
   const named = useHosts
@@ -56,12 +60,14 @@ async function relocate(
     // NotFound: nothing is stored in the folder yet (it only exists in the tab), so the move happens only here.
     if (isAppError(e) && e.kind === "NotFound") {
       editorFolderMoved(from, to);
+      toast(ok);
       return { msg: null, to };
     }
     // A failed commit leaves the move on disk: show what is there.
     await useHosts.getState().refresh();
-    return { msg: errText(e) };
+    return { msg: toastFailed(`Couldn't ${verb} ${from[from.length - 1] ?? ""}`, e) };
   }
+  toast(ok);
   moveFolderPrefs(from, to);
   editorFolderMoved(from, to);
   await useHosts.getState().refresh();
@@ -102,5 +108,13 @@ export async function moveHostsTo(ids: string[], target: string[], targetVault?:
   if (crossesVaults(ids, targetVault)) return CROSS_VAULT;
   const { hosts } = useHosts.getState();
   const moving = ids.filter((id) => hosts.find((h) => h.id === id)?.folder.join("/") !== target.join("/"));
-  return bulk(moving, (id) => commands.moveHost(id, target).then(() => editorHostMoved(id, target)));
+  if (!moving.length) return null;
+  // Taken before the move: the refresh after it may drop a host from view.
+  const names = moving.map((id) => hosts.find((h) => h.id === id)?.label ?? id).join(", ");
+  const e = await bulk(moving, (id) => commands.moveHost(id, target).then(() => editorHostMoved(id, target)));
+  toast(e ? `Couldn't move ${names}: ${oneLine(e)}` : `Moved ${names} to ${placeName(target)}`, !!e);
+  return e;
 }
+
+/** A folder path's name in a toast: its last segment, or the vault's top level. */
+const placeName = (path: string[]) => path[path.length - 1] ?? "the top level";

@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+
 import { row } from "./testRows";
 
 const { commands, rows } = vi.hoisted(() => {
@@ -88,6 +91,7 @@ it("adds a local tunnel from two host:port fields, then starts it", async () => 
     folder: null,
   });
   expect(commands.startTunnel).toHaveBeenCalledWith("new1", "h1", false, expect.anything());
+  expect(toastTexts()).toContain("Saved Local 16379");
 });
 
 it("remote: labelled by direction, IPv6 in brackets saved without them", async () => {
@@ -161,6 +165,7 @@ it("delete asks first, says a running tunnel stops, and shows a remote error esc
   expect(commands.deleteTunnel).not.toHaveBeenCalled();
   await userEvent.click(within(dlg).getByRole("button", { name: "Delete" }));
   expect(commands.deleteTunnel).toHaveBeenCalledWith("own");
+  expect(toastTexts()).toContain("Deleted Postgres");
 });
 
 it("a tunnel row's context menu has its buttons' actions; an inherited row has no Delete (A-09)", async () => {

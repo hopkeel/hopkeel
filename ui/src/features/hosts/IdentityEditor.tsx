@@ -1,9 +1,11 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
+import { outcome } from "../../app/toast";
+import { SaveButton, useSave } from "../../app/useSave";
 import {
+  attempt,
   errText,
-  mutate,
   personalVaultId,
   useBlockFor,
   useCreateTarget,
@@ -78,6 +80,7 @@ export function IdentityEditor({
   const [password, setPassword] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const { saving, run } = useSave();
   // The key as loaded: sent with Save so the backend refuses a stale editor's write over a rotation (A-I3).
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   useEffect(() => {
@@ -158,7 +161,7 @@ export function IdentityEditor({
       if (answer === "cancel") return;
       if (answer === "personal") into = personalVaultId();
     }
-    const e = await mutate(async () => {
+    const r = await attempt(async () => {
       if (auth === "key" && keyMode !== "saved") {
         if (!into) throw new Error("Choose a vault");
         const k =
@@ -186,6 +189,7 @@ export function IdentityEditor({
     setPassword("");
     setPassphrase("");
     setPem("");
+    const e = outcome(r, `Saved ${label}`, `Couldn't save ${label}`);
     if (e) return setErr(e);
     if (keyVault) first.confirmed(keyVault);
     onSaved();
@@ -202,9 +206,7 @@ export function IdentityEditor({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form={formId} className="btn btn-primary" disabled={!!block} title={block ?? undefined}>
-            Save
-          </button>
+          <SaveButton saving={saving} form={formId} disabled={!!block} title={block ?? undefined} />
         </>
       }
     >
@@ -214,7 +216,7 @@ export function IdentityEditor({
         aria-label={identityId ? `Edit identity ${label}` : "New identity"}
         onSubmit={(e) => {
           e.preventDefault();
-          save();
+          void run(save);
         }}
       >
         <SavedIn id={identityId ? (ownVault ?? null) : cv.id} />

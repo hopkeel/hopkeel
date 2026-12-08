@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
 
 vi.mock("../../bindings", () => ({
   commands: {
@@ -67,6 +69,7 @@ it("Delete is enabled when no identity uses the key, and keeps its confirm", asy
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "ops-2020");
   await userEvent.click(within(dlg).getByRole("button", { name: "Delete key" }));
   expect(commands.deleteKey).toHaveBeenCalledWith("k1");
+  await waitFor(() => expect(toastTexts()).toContain("Deleted ops-2020"));
 });
 
 const k1: KeySummary = {
@@ -106,6 +109,7 @@ it("the key name is the rename control (P71): no Rename button, pencil + name, E
   expect(commands.renameKey).toHaveBeenCalledTimes(1);
   expect(commands.renameKey).toHaveBeenCalledWith("k1", "ops-2026");
   await waitFor(() => expect(within(detail).queryByRole("textbox", { name: "Key name" })).toBeNull());
+  expect(toastTexts()).toContain("Renamed ops-2020 to ops-2026");
   // Focus returns to the name button.
   expect(within(detail).getByRole("button", { name: /^Rename key/ })).toHaveFocus();
 });
