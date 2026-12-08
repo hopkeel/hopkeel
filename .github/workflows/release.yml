@@ -86,37 +86,34 @@ jobs:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
         working-directory: ui
-      # Updater artifacts are built and signed only when both halves of the key pair are set: the
-      # TAURI_SIGNING_PRIVATE_KEY secret and the public key in the TAURI_UPDATER_PUBKEY variable
-      # (the CLI refuses updater artifacts without plugins.updater.pubkey). Otherwise the build
-      # skips them and the release gets no updater manifest. The same step gives the app its feed:
-      # the TAURI_UPDATER_ENDPOINT variable, else this repository's latest published latest.json.
-      # tauri.conf.json holds only a placeholder key and no feed, so other builds never update.
+      # Updater artifacts are built only when the TAURI_UPDATER_PUBKEY variable is set (the CLI
+      # refuses them without plugins.updater.pubkey). Otherwise the release gets no updater manifest.
+      # The same step gives the app its feed: the TAURI_UPDATER_ENDPOINT variable, else this
+      # repository's latest published latest.json. tauri.conf.json holds only a placeholder key and
+      # no feed, so other builds never update. The build never sees the signing key: the `sign` job
+      # signs the bundles. The merged config goes to a file, so no value is quoted into a command.
       - id: cfg
         shell: bash
         env:
-          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
           ENDPOINT: ${{ vars.TAURI_UPDATER_ENDPOINT || format('https://github.com/{0}/releases/latest/download/latest.json', github.repository) }}
           BETA: ${{ needs.version.outputs.beta }}
           WIX: ${{ needs.version.outputs.wix }}
         run: |
           cfg='{}'
-          if [ "$HAS_KEY" = true ] && [ -n "$PUBKEY" ]; then
+          if [ -n "$PUBKEY" ]; then
             cfg=$(jq -c --arg k "$PUBKEY" --arg e "$ENDPOINT" '.bundle.createUpdaterArtifacts = true
               | .plugins.updater.pubkey = $k | .plugins.updater.endpoints = [$e]' <<<"$cfg")
           else
-            echo "::notice::Updater signing key or public key not set: building without updater artifacts."
+            echo "::notice::TAURI_UPDATER_PUBKEY not set: building without updater artifacts."
           fi
           if [ "$RUNNER_OS" = Windows ] && [ "$BETA" = true ]; then
             cfg=$(jq -c --arg v "$WIX" '.bundle.windows.wix.version = $v' <<<"$cfg")
           fi
-          echo "json=$cfg" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$cfg" > release.conf.json
       # No tagName or releaseId: tauri-action only builds; the release job publishes.
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        # env:
           # macOS signing and notarization (owner-held, needs a paid certificate):
           # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -131,7 +128,9 @@ jobs:
           # The Tauri CLI is a ui/ dev dependency; its `tauri` script runs it from the repo root.
           # `--cwd` must follow `run`: before it, bun reads the build's flags as its own.
           tauriScript: bun run --cwd ui tauri
-          args: ${{ matrix.args }} --config '${{ steps.cfg.outputs.json }}'
+          # --no-sign: the `sign` job makes the updater signatures. It also skips code signing,
+          # which is not set up yet; turning code signing on means dropping it here.
+          args: ${{ matrix.args }} --no-sign --config release.conf.json
       - name: Collect bundles
         shell: bash
         env:
@@ -140,11 +139,11 @@ jobs:
           mkdir -p dist
           find target -path '*/release/bundle/*' -type f \( -name '*.AppImage' -o -name '*.deb' \
             -o -name '*.rpm' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.msi' \
-            -o -name '*-setup.exe' -o -name '*.sig' \) -exec cp {} dist/ \;
+            -o -name '*-setup.exe' \) -exec cp {} dist/ \;
           # The macOS updater bundle carries no version or architecture in its name.
-          for f in dist/Hopkeel.app.tar.gz dist/Hopkeel.app.tar.gz.sig; do
-            if [ -f "$f" ]; then mv "$f" "dist/Hopkeel_${VERSION}_universal${f#dist/Hopkeel}"; fi
-          done
+          if [ -f dist/Hopkeel.app.tar.gz ]; then
+            mv dist/Hopkeel.app.tar.gz "dist/Hopkeel_${VERSION}_universal.app.tar.gz"
+          fi
           ls -l dist
           [ -n "$(ls dist)" ] || { echo "::error::no bundles found"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -153,8 +152,58 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  release:
+  # The only job that holds the updater signing key, and only in its signing step. The `release`
+  # environment's protection rules gate it.
+  sign:
     needs: [version, build]
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+        working-directory: ui
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundles-*
+          path: dist
+          merge-multiple: true
+      # Signs every bundle an installed app can update from, binding each signature to this version
+      # (requireSignedVersion). `tauri signer sign` writes <bundle>.sig next to each one.
+      - name: Sign updater bundles
+        env:
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$PUBKEY" ]; then
+            echo "::notice::TAURI_UPDATER_PUBKEY not set: no updater signatures."
+            exit 0
+          fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::The app was built with TAURI_UPDATER_PUBKEY, but the TAURI_SIGNING_PRIVATE_KEY secret is not set."
+            exit 1
+          fi
+          shopt -s nullglob
+          for f in dist/*.AppImage dist/*.deb dist/*.rpm dist/*.app.tar.gz dist/*.msi dist/*-setup.exe; do
+            # The tauri script runs from the repo root, where dist/ is.
+            bun run --cwd ui tauri signer sign --app-version "$VERSION" "$f" >/dev/null
+          done
+          compgen -G 'dist/*.sig' >/dev/null || { echo "::error::no updater bundles to sign"; exit 1; }
+          ls -l dist/*.sig
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: dist/*.sig
+          if-no-files-found: ignore
+
+  release:
+    needs: [version, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -169,6 +218,12 @@ jobs:
           pattern: bundles-*
           path: dist
           merge-multiple: true
+      # No signatures artifact when the updater key pair is not set up.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ vars.TAURI_UPDATER_PUBKEY != '' }}
+        with:
+          name: signatures
+          path: dist
       - name: Checksums and updater manifest
         env:
           TAG: ${{ github.ref_name }}

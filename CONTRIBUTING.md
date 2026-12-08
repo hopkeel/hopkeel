@@ -74,9 +74,10 @@ Releases are made by the maintainer.
    notes for it (`scripts/release-notes`). The release page shows those notes. It then builds Linux
    (AppImage, deb, rpm), macOS (universal dmg) and Windows (msi, nsis) bundles and attaches
    `SHA256SUMS`. When the updater key pair is configured (the `TAURI_SIGNING_PRIVATE_KEY` secret
-   and the `TAURI_UPDATER_PUBKEY` variable), it also signs the updater bundles and writes the
-   updater manifest, and builds the app with that public key and its feed (the
-   `TAURI_UPDATER_ENDPOINT` variable, else this repository's latest `latest.json`). The repository's
+   and the `TAURI_UPDATER_PUBKEY` variable), it also builds the app with that public key and its
+   feed (the `TAURI_UPDATER_ENDPOINT` variable, else this repository's latest `latest.json`), signs
+   the updater bundles and writes the updater manifest. The builds never see the signing key: a
+   separate `sign` job, in the `release` environment, signs the finished bundles. The repository's
    `tauri.conf.json` holds only a placeholder key, so any other build says it can't install updates.
    - A beta tag publishes a pre-release with `beta.json`.
    - A stable tag creates a draft release with `latest.json`. The maintainer publishes it after
