@@ -32,6 +32,13 @@ let firstStatus: AppStatus | null = null;
 /** The app's first status this run. "Setup" means nothing was here: a fresh install, a reset, a new paired device. */
 export function noteFirstStatus(s: AppStatus) {
   firstStatus ??= s;
+  // Recorded now, not at the first unlock: quitting before it (on the recovery key screen) is still a fresh install.
+  if (s === "Setup")
+    try {
+      localStorage.setItem(LAST_KEY, APP_VERSION);
+    } catch {
+      // No storage: nothing is ever shown.
+    }
 }
 
 let decided = false;
