@@ -16,6 +16,8 @@ import { rememberOs } from "../features/os/osCache";
 import { notify, useNotices, type NoticeInput } from "../features/notify/store";
 import { useSessions, type Session } from "../state/sessions";
 import { markEditorGone, requestEditor, useUi } from "../state/ui";
+import { toast as showToast } from "../app/toast";
+import { useFinishedToast } from "../features/session/finished";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
 
@@ -95,6 +97,7 @@ function importDialog(): Scene {
 
 // ── Flyover ────────────────────────────────────────────────────────────────────────────────────────────────────
 function flyover(scene: string): Scene {
+  if (scene === "flyover-saving") return flyoverSaving();
   if (scene === "flyover-new-min") useUi.setState({ flyoverWidth: 380 });
   if (scene === "flyover-new" || scene === "flyover-new-min")
     return {
@@ -514,6 +517,33 @@ function toasts(): Scene {
         settled(ready);
       }),
   };
+}
+
+// ── Save feedback (board UsabilitySaveFeedback): the host editor's Save while save_host never settles (ipc.ts) ──
+function flyoverSaving(): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      requestEditor({ kind: "host", id: "h-db-1", folder: [] });
+      when<HTMLButtonElement>(
+        ".flyover button[type=submit]",
+        (b) => (b.click(), when(".flyover button[disabled]", () => settled(ready), text("Saving…"))),
+        text("Save"),
+      );
+    },
+  };
+}
+
+/** The toast host, bottom right: the finished toast above two save toasts and a failure, newest at the bottom. The
+ * scene is shot well inside the 4 s a success stays. */
+function saveToasts(): Scene {
+  useFinishedToast.setState({
+    toast: { notice: "n", tab: "gone", pane: "gone", title: "Finished on gpu-nyc2", body: "", place: "gpu-nyc2" },
+  });
+  showToast("Saved web-1");
+  showToast("Moved web-2 to databases");
+  showToast("Couldn't delete web-3: vault was written by a newer version and is read-only", true);
+  return { focus: null, after: (ready) => when(".save-toast", () => settled(ready)) };
 }
 
 // ── Tab overflow (Task O): 14 session tabs in the real title bar, the active one late; +N holds the rest, among them
@@ -979,6 +1009,7 @@ export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
   if (scene === "fields") return fields();
   if (scene === "toasts") return toasts();
+  if (scene === "save-toasts") return saveToasts();
   if (scene === "settings-keys") return settingsKeys();
   if (scene === "palette" || scene === "palette-mid") return palette(scene);
   if (scene.startsWith("flyover-")) return flyover(scene);

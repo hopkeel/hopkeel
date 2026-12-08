@@ -383,6 +383,8 @@ const M2_SCENES = [
   "flyover-tunnels",
   "flyover-gone",
   "flyover-discard",
+  "flyover-saving",
+  "save-toasts",
   "xfer",
   "xfer-strip",
   "xfer-done",
@@ -1072,6 +1074,8 @@ mockIPC(
       return `backend-${next++}`;
     }
     if (cmd === "passphrase_age_days") return 12;
+    // Saving… stays on the button: the save never settles.
+    if (SCENE === "flyover-saving" && cmd === "save_host") return new Promise(() => {});
     if (M2 && cmd === "rename_key")
       return Promise.reject({
         kind: "Conflict",

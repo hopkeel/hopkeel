@@ -8,6 +8,11 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ### Added
 
+- **Save feedback.** While a save runs, its button says Saving… and can't be pressed twice. When it
+  lands, a quiet toast at the bottom right says so: Saved web-1, Renamed web-1 to frontend-1, Moved
+  web-2 to databases, Deleted web-2, from the editors and from rename, move and delete in the lists.
+  A failure keeps the form open with its error and toasts Couldn't save web-1 with the reason. Toasts
+  go after a few seconds and never reach the notification bell.
 - **Rename a member.** On Members & access, an admin can rename anyone from their ⋯ menu (Rename…). The
   name can't be empty or another member's. It's a signed change like any other, and Activity reads
   "Priya renamed marco to Marco Rossi".
