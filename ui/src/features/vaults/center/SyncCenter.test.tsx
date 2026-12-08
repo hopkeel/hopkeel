@@ -3,7 +3,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import type { ChangeDto, OutgoingDto, VaultSummaryDto } from "../../../bindings";
+import type { ChangeDto, FailKindDto, OutgoingDto, VaultSummaryDto } from "../../../bindings";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -55,7 +55,7 @@ import { SyncFooter } from "../SyncFooter";
 import { SyncButton } from "./SyncButton";
 import { SyncCenter } from "./SyncCenter";
 import { openSyncCenter, useSyncCenter } from "./store";
-import { stamp } from "./words";
+import { problemOf, stamp } from "./words";
 import { vaultSummary } from "../../../test/fixtures";
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -562,6 +562,77 @@ it("an_unrecognised_refusal_shows_the_servers_words_and_never_promises_to_send_o
   expect(problem).not.toHaveTextContent(/on its own/);
   expect(problem).toHaveTextContent("The repository didn't take your 3 changes.");
   expect(problem).toHaveTextContent("The server said: coverage 80% (needs 90%)");
+  expect(problem).toHaveTextContent("Your 3 changes are safe on this device and go out once the server takes them.");
+  expect(problem).not.toHaveTextContent(/below/);
+});
+
+/** With no words from the server (libgit2's own refusal), the card says so plainly and points at nothing below. */
+it("an_unrecognised_refusal_without_the_servers_words_points_at_nothing", async () => {
+  show(
+    [
+      personal,
+      vault({
+        ready_to_send: 3,
+        state: { type: "PushFailed", reason: "hook declined", kind: "Other", said: null },
+      }),
+    ],
+    "t1",
+  );
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const problem = screen.getByRole("region", { name: "Sync problem" });
+  expect(problem).toHaveTextContent("Hook declined.");
+  expect(problem).toHaveTextContent("Your 3 changes are safe on this device and go out once the server takes them.");
+  expect(problem).not.toHaveTextContent(/below|The server said|on its own/);
+  expect(within(problem).queryByRole("button", { name: "Copy the server's message" })).toBeNull();
+});
+
+/** TS-06: every kind is worded (a new one fails this test's type check), only the repository being ahead with
+ * nothing said sends again on its own, and nothing points below unless the server's words are there. */
+it("every_refusal_kind_is_worded_with_and_without_the_servers_words", () => {
+  const kinds = {
+    Ahead: 0,
+    Protected: 0,
+    NoWrite: 0,
+    ForcePush: 0,
+    PushRule: 0,
+    TooLarge: 0,
+    Other: 0,
+  } satisfies Record<FailKindDto, 0>;
+  // The keys are exactly FailKindDto: `satisfies` above checks them both ways.
+  for (const kind of Object.keys(kinds) as FailKindDto[])
+    for (const said of [null, "Not allowed"]) {
+      const p = problemOf(
+        vault({ ready_to_send: 3, state: { type: "PushFailed", reason: "hook declined", kind, said } }),
+      );
+      expect(p?.said, `${kind} ${said}`).toBe(said ?? undefined);
+      expect(p?.safe, `${kind} ${said}`).not.toMatch(/below/);
+      expect(/on its own/.test(p?.safe ?? ""), `${kind} ${said}`).toBe(kind === "Ahead" && said === null);
+    }
+});
+
+/** Copy says in a word whether it worked, beside the buttons, with no box of its own. */
+it("copying_the_servers_message_says_whether_it_worked", async () => {
+  const user = userEvent.setup();
+  show(
+    [
+      personal,
+      vault({
+        ready_to_send: 3,
+        state: { type: "PushFailed", reason: "hook declined", kind: "Other", said: "coverage 80% (needs 90%)" },
+      }),
+    ],
+    "t1",
+  );
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  const problem = screen.getByRole("region", { name: "Sync problem" });
+  const copy = within(problem).getByRole("button", { name: "Copy the server's message" });
+  expect(within(problem).getByRole("status")).toHaveTextContent("");
+  await user.click(copy);
+  expect(await within(problem).findByText("Copied")).toHaveAttribute("role", "status");
+  expect(await navigator.clipboard.readText()).toBe("coverage 80% (needs 90%)");
+  vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("denied"));
+  await user.click(copy);
+  expect(await within(problem).findByText("Couldn't copy")).toHaveAttribute("role", "status");
 });
 
 it("paused_sync_disables_send_all_with_the_reason", async () => {

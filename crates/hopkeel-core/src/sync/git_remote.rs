@@ -722,7 +722,9 @@ impl GitRemote {
                 match Self::push_on(&mut remote, &specs)? {
                     Push::Done => {}
                     Push::Refused(f) => return Ok(PushOutcome::Rejected(f)),
-                    Push::Behind(_) => return Ok(PushOutcome::RemoteAhead),
+                    // A new ref under a forced spec is never behind: "behind" here is only words that look like
+                    // it (a path with "stale" in it), and sending again won't clear it, so it stays a refusal.
+                    Push::Behind(m) => return Ok(PushOutcome::Rejected(PushFailure::other(m))),
                 }
                 let moved = local_cas(path, tip, head);
                 // Best effort: a leftover temporary ref holds only objects already pushed.
@@ -1129,6 +1131,44 @@ mod tests {
             Err(CoreError::InvalidInput(_))
         ));
         assert_eq!(r.push(&s, &head, Some(&head)).unwrap(), PushOutcome::Pushed);
+    }
+
+    /// The objects' temporary ref is new and forced, so a refusal of it (here a stray ref where its folder would
+    /// be) is never the repository being ahead, even when libgit2's words name a path with "stale" in it: it stays
+    /// a refusal, with those words.
+    #[tokio::test]
+    async fn a_refused_temporary_ref_is_a_refusal_not_the_repository_being_ahead() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = tmp.path().join("stale").join("r.git");
+        let bare = Repository::init_opts(
+            &at,
+            git2::RepositoryInitOptions::new()
+                .bare(true)
+                .initial_head("main"),
+        )
+        .unwrap();
+        let r = GitRemote::new(TransportCtx {
+            url: RemoteUrl::Local(at),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        });
+        let tip = put(&bare, MAIN, "a", b"1");
+        put(&bare, "refs/hopkeel/push", "a", b"x");
+        let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
+        r.fetch(&mut s).unwrap();
+        let repo = git(&s).unwrap().repo();
+        let parent = repo.find_commit(tip).unwrap();
+        let sig = git2::Signature::now("t", "t@t").unwrap();
+        let head = repo
+            .commit(None, &sig, &sig, "t", &parent.tree().unwrap(), &[&parent])
+            .unwrap();
+        let out = r.push(&s, &ChangeId(head.to_string()), None).unwrap();
+        assert!(
+            matches!(&out, PushOutcome::Rejected(f) if f.kind == FailKind::Other && f.reason.contains("stale")),
+            "{out:?}"
+        );
+        assert_eq!(bare.refname_to_id(MAIN).unwrap(), tip);
     }
 
     #[tokio::test]

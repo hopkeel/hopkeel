@@ -236,6 +236,10 @@
   font-weight: 600;
 }
 /* What the server said, in its own words: mono on a darker fill (board UsabilityRefused). */
+.sc-copied {
+  font-size: 12px;
+  color: var(--text-dim);
+}
 .sc-said {
   padding: 10px 12px;
   border-radius: 8px;
