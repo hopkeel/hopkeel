@@ -83,23 +83,11 @@ pub struct TeamListing {
 
 /// Where the personal vault says which of its sealed secrets is each team vault's access token, so
 /// every device of the person (and the recovery key) signs in with the same one (owner ruling S(c),
-/// 2026-12-07). Apart from [`TEAM_LIST_FILE`]: that one denies unknown fields, so older builds would
-/// fail on a new one; they never read this file. It holds ids only, never a value.
-pub const TOKEN_LIST_FILE: &str = ".hopkeel/tokens.toml";
-
-/// One team vault's access token: the sealed secret in the personal vault that holds it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenRef {
-    pub vault: EntityId,
-    pub secret: EntityId,
-}
-
-/// Unknown fields are kept out of [`TokenRef`] on purpose: a later build may add some.
-#[derive(Default, Serialize, Deserialize)]
-struct TokenList {
-    #[serde(default, rename = "token")]
-    tokens: Vec<TokenRef>,
-}
+/// 2026-12-07): an empty file `<vault>/<secret>.toml` per token, ids only, never a value. Apart from
+/// [`TEAM_LIST_FILE`], whose unknown-field check would break older builds; one file per token so two
+/// devices naming theirs at once add two files, never a merge conflict, and two names is the
+/// "which account?" choice.
+pub const TOKEN_DIR: &str = ".hopkeel/tokens";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -926,56 +914,80 @@ impl Vault {
         )
     }
 
-    /// The team vaults' token secrets listed in [`TOKEN_LIST_FILE`]; empty when there is none.
-    pub fn token_list(&self) -> Result<Vec<TokenRef>> {
-        let rel = Path::new(TOKEN_LIST_FILE);
-        if !self.guard.occupied(rel) {
+    /// The sealed secrets named as team vault `vault`'s access token, oldest id first: one once
+    /// settled, two or more while the person hasn't chosen.
+    pub fn tokens_of(&self, vault: &EntityId) -> Result<Vec<EntityId>> {
+        let dir = self.guard.root.join(TOKEN_DIR).join(vault.to_string());
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = vec![];
+        for e in rd {
+            let name = e?.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_suffix(".toml").and_then(|n| n.parse().ok()) {
+                out.push(id);
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// The one token named for `vault`; None when there is none or the person hasn't chosen.
+    pub fn token_of(&self, vault: &EntityId) -> Result<Option<EntityId>> {
+        let all = self.tokens_of(vault)?;
+        Ok(match all.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        })
+    }
+
+    /// Name `secret` as `vault`'s token beside any already named (a device moving its own over),
+    /// and commit it (joins an open batch). Nothing is written when it is already named.
+    pub fn add_token_of(&mut self, vault: &EntityId, secret: &EntityId) -> Result<Vec<PathBuf>> {
+        if self.tokens_of(vault)?.contains(secret) {
             return Ok(vec![]);
         }
-        let text = String::from_utf8(self.guard.read(rel)?)
-            .map_err(|_| CoreError::Parse(format!("{TOKEN_LIST_FILE} is not UTF-8")))?;
-        Ok(toml::from_str::<TokenList>(&text)?.tokens)
+        self.guard.writable()?;
+        let rel = Path::new(TOKEN_DIR)
+            .join(vault.to_string())
+            .join(format!("{secret}.toml"));
+        self.guard.write(&rel, String::new())?;
+        self.commit(
+            "vaults",
+            "update",
+            vec![rel],
+            Some("team vault token".into()),
+        )
     }
 
-    /// The secret holding team vault `vault`'s access token, if the list names one.
-    pub fn token_of(&self, vault: &EntityId) -> Result<Option<EntityId>> {
-        Ok(self
-            .token_list()?
-            .into_iter()
-            .find(|t| &t.vault == vault)
-            .map(|t| t.secret))
-    }
-
-    /// Point team vault `vault` at sealed secret `secret` (None: no token) and commit it (joins an
-    /// open batch). Nothing is written when it already says so.
+    /// Make `secret` the only token named for `vault` (None: no token), and commit it (joins an
+    /// open batch). The secrets themselves are the caller's to keep or delete.
     pub fn set_token_of(
         &mut self,
         vault: &EntityId,
         secret: Option<&EntityId>,
     ) -> Result<Vec<PathBuf>> {
-        let mut list = self.token_list()?;
-        let before = list.clone();
-        list.retain(|t| &t.vault != vault);
+        let now = self.tokens_of(vault)?;
+        let mut paths = vec![];
+        for t in now.iter().filter(|t| Some(*t) != secret) {
+            self.guard.writable()?;
+            let rel = Path::new(TOKEN_DIR)
+                .join(vault.to_string())
+                .join(format!("{t}.toml"));
+            self.guard.remove(&rel)?;
+            paths.extend(self.commit(
+                "vaults",
+                "update",
+                vec![rel],
+                Some("team vault token".into()),
+            )?);
+        }
         if let Some(s) = secret {
-            list.push(TokenRef {
-                vault: *vault,
-                secret: *s,
-            });
+            paths.extend(self.add_token_of(vault, s)?);
         }
-        if list == before {
-            return Ok(vec![]);
-        }
-        self.guard.writable()?;
-        let rel = PathBuf::from(TOKEN_LIST_FILE);
-        let body = toml::to_string(&TokenList { tokens: list })
-            .map_err(|e| CoreError::Parse(e.to_string()))?;
-        self.guard.write(&rel, body)?;
-        self.commit(
-            "vaults",
-            "update",
-            vec![rel],
-            Some("team vault tokens".into()),
-        )
+        Ok(paths)
     }
 
     /// Rename the vault (its `vault.toml` name) and commit it. In a team vault only an admin's
