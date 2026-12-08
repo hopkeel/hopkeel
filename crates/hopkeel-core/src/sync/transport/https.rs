@@ -689,7 +689,6 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod server_tests {
     use std::io::Read;
-    use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     // Only the helper tests use these, and they run a shell script: unix only.
@@ -880,7 +879,7 @@ pub(crate) mod server_tests {
     /// A stand-in for `git` that logs each `credential <op>` and its input, and answers `fill`
     /// with `fill_out`.
     #[cfg(unix)]
-    fn stub_git(dir: &std::path::Path, fill_out: &str) -> (String, PathBuf) {
+    fn stub_git(dir: &std::path::Path, fill_out: &str) -> (String, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let log = dir.join("log");
         let out = dir.join("fill.out");
