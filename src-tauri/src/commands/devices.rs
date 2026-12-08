@@ -2245,6 +2245,50 @@ mod tests {
         assert!(w.a.listed_team_vaults().unwrap().is_empty());
     }
 
+    /// The newly paired device adds the listed team vault without the trust prompt: its admins
+    /// are the ones Ana's device recorded, apart from this person's own devices (pairing added
+    /// the new one).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paired_device_adds_a_listed_team_vault_without_asking() {
+        let w = world().await;
+        paired(&w).await;
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        let rec =
+            w.b.with(|u| Ok(u.vaults.personal().team_admins(tid)?))
+                .unwrap();
+        assert!(rec.is_some(), "the record came with the personal vault");
+        let out =
+            w.b.add_team_vault_checked(emitter(), form(&w.turl))
+                .await
+                .unwrap();
+        assert!(
+            matches!(out, crate::commands::vaults::AddTeamVaultDto::Added(ref v) if v.id == w.tid),
+            "{out:?}"
+        );
+        assert!(w.b.listed_team_vaults().unwrap().is_empty());
+    }
+
+    /// A team vault added before records existed gets one from the next personal round.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_personal_round_backfills_a_missing_admin_record() {
+        let w = world().await;
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        let rec = |s: &AppState| {
+            s.with(|u| Ok(u.vaults.personal().team_admins(tid)?))
+                .unwrap()
+        };
+        let before = rec(&w.a).expect("recorded at create");
+        w.a.with(|u| Ok(u.vaults.personal_mut().put_team_admins(tid, None)?))
+            .unwrap();
+        assert_eq!(rec(&w.a), None);
+        let pid = personal_id(&w.a);
+        assert_eq!(
+            round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert_eq!(rec(&w.a), Some(before));
+    }
+
     /// Nothing is trusted before the user confirms exactly the fingerprint the approval shows.
     #[tokio::test(flavor = "multi_thread")]
     async fn new_device_requires_approver_fingerprint_confirm() {

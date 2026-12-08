@@ -304,15 +304,46 @@ fn admins_at(store: &dyn VaultStore, head: &ChangeId) -> Result<Vec<String>> {
     )?))
 }
 
-/// `f`'s admins against `record`. A record that can't be read asks, as a missing one does.
-fn compare_admins(f: &FirstUse, record: Option<TeamAdmins>) -> AdminRecord {
+/// This person's device fingerprints as the personal vault lists them, this device's included.
+/// Pairing adds a new device to the team vaults its person is in, so these are left out when a
+/// vault's admins are compared with the record: they were trusted by pairing, not by the vault.
+fn my_devices(u: &Unlocked) -> BTreeSet<String> {
+    let k = &u.keys;
+    let mut out: BTreeSet<String> = u
+        .vaults
+        .personal()
+        .policy()
+        .member(k.person())
+        .map(|m| {
+            m.devices
+                .iter()
+                .filter_map(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
+                .map(|p| p.fingerprint(ssh_key::HashAlg::Sha256).to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    out.insert(
+        k.public_key()
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string(),
+    );
+    out
+}
+
+/// `f`'s admins against `record`, leaving out this person's own devices (`mine`) on both sides.
+/// A record that can't be read asks, as a missing one does.
+fn compare_admins(
+    f: &FirstUse,
+    record: Option<TeamAdmins>,
+    mine: &BTreeSet<String>,
+) -> AdminRecord {
     match record {
         None => AdminRecord::Unrecorded,
         Some(r) => {
-            let mut was = r.admins;
-            was.sort();
-            was.dedup();
-            if was == admin_fingerprints(f) {
+            let others = |v: Vec<String>| -> BTreeSet<String> {
+                v.into_iter().filter(|x| !mine.contains(x)).collect()
+            };
+            if others(r.admins) == others(admin_fingerprints(f)) {
                 AdminRecord::Same
             } else {
                 AdminRecord::Changed {
@@ -997,9 +1028,11 @@ impl AppState {
                         .and_then(|t| t.get("name")?.as_str().map(str::to_owned))
                         .unwrap_or_default();
                     let n = counts(&*c.store, &c.tip)?;
-                    let record =
-                        s.with(|u| Ok(u.vaults.personal().team_admins(c.vault).ok().flatten()))?;
-                    let recorded = compare_admins(&c.first_use, record);
+                    let (record, mine) = s.with(|u| {
+                        let r = u.vaults.personal().team_admins(c.vault).ok().flatten();
+                        Ok((r, my_devices(u)))
+                    })?;
+                    let recorded = compare_admins(&c.first_use, record, &mine);
                     let dto = first_use_dto(c.vault, &name, &host, &c.first_use, n, recorded);
                     if s.with(|u| Ok(u.vaults.get(c.vault).is_some()))?
                         || guard(&s.setups).contains_key(&c.vault)
