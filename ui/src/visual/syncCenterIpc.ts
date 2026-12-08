@@ -9,6 +9,16 @@ export const SC = SCENE.startsWith("owner-sc-") || SCENE === "simple-sync-refuse
 /** How many changes came in to Infra Team. */
 const IN = SCENE.startsWith("owner-sc-many") ? 12 : SCENE === "owner-sc-accept" ? 4 : 2;
 const PROBLEM = SCENE === "owner-sc-problem";
+/** Board UsabilityRefused: one scene per refusal kind, with what the server said ("owner-sc-refused-<kind>"). */
+const SAID: Record<string, [string, string]> = {
+  Protected: ["Protected", "GitLab: You are not allowed to push code to protected branches on this project."],
+  NoWrite: ["NoWrite", "User permission denied for writing."],
+  ForcePush: ["ForcePush", "Branch main is protected from force push"],
+  PushRule: ["PushRule", "GitLab: Author's email 'priya@home.example' does not follow the pattern '@aria.example$'"],
+  TooLarge: ["TooLarge", "GitLab: You are attempting to check in one or more blobs which exceed the 10MiB limit:"],
+  Other: ["Other", "coverage 80% (needs 90%)"],
+};
+const REFUSAL = SAID[SCENE.replace("owner-sc-refused-", "")];
 /** Board M3SimpleTeam 3: a change from outside the team refused, and what members changed. */
 const REFUSED = SCENE === "simple-sync-refused";
 /** Review I5/N7: an admin's "Remove refused changes…" confirm over a mixed list still on the server. */
@@ -51,9 +61,16 @@ const vaults = () => [
     name: "ARIA Team Vault",
     remote: "git@git.aria.example:aria/hopkeel-vault.git",
     role: "admin",
-    state: PROBLEM
-      ? { type: "PushFailed", reason: "the server refused the sign-in", kind: "Other", said: null }
-      : { type: "UpToDate" },
+    state: REFUSAL
+      ? {
+          type: "PushFailed",
+          reason: `pre-receive hook declined: the server said "${REFUSAL[1]}"`,
+          kind: REFUSAL[0],
+          said: REFUSAL[1],
+        }
+      : PROBLEM
+        ? { type: "PushFailed", reason: "the server refused the sign-in", kind: "Other", said: null }
+        : { type: "UpToDate" },
     unverified: 0,
     ready_to_send: sent || REFUSED ? 0 : 3,
     refused: REMOVE

@@ -43,3 +43,10 @@ api -X PUT https://localhost:3443/api/v1/repos/priya/vault/collaborators/marco -
 api -X POST https://localhost:3443/api/v1/user/repos -d '{"name":"guarded","private":true}'
 api -X POST https://localhost:3443/api/v1/repos/priya/guarded/branch_protections \
   -d '{"rule_name":"main","enable_push":false}'
+# priya/ro: marco may read but not write, so his push is refused for want of write access.
+api -X POST https://localhost:3443/api/v1/user/repos -d '{"name":"ro","private":true}'
+api -X PUT https://localhost:3443/api/v1/repos/priya/ro/collaborators/marco -d '{"permission":"read"}'
+# priya/noforce: pushing main is allowed but replacing its history is not.
+api -X POST https://localhost:3443/api/v1/user/repos -d '{"name":"noforce","private":true}'
+api -X POST https://localhost:3443/api/v1/repos/priya/noforce/branch_protections \
+  -d '{"rule_name":"main","enable_push":true,"enable_force_push":false}'

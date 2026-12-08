@@ -34,7 +34,7 @@ const pushAuth = (v: VaultSummaryDto) =>
 const REFUSED: Partial<Record<FailKindDto, { why: string; todo: string; fix: FixId }>> = {
   Protected: {
     why: "The server only lets some accounts change main in this vault, and the one Hopkeel signs in with isn't one of them.",
-    todo: "Ask a maintainer of the repository to let that account push to main, or sign in with an account that can.",
+    todo: "Ask a maintainer of {repo} to let that account push to main, or sign in with an account that can.",
     fix: "settings",
   },
   NoWrite: {
@@ -53,7 +53,7 @@ const REFUSED: Partial<Record<FailKindDto, { why: string; todo: string; fix: Fix
     fix: "sync",
   },
   TooLarge: {
-    why: "One file in these changes is larger than the server allows.",
+    why: "One file in these changes is larger than the server allows{limit}.",
     todo: "Remove the large file from the vault, or ask a maintainer to raise the limit.",
     fix: "sync",
   },
@@ -79,7 +79,23 @@ export const stateWord = (v: VaultSummaryDto) =>
 export type FixId = "sync" | "settings" | "resume" | "resolve" | "discard" | "overview";
 /** When sync can't finish: what happened, what is safe, the one fix, and details (owner board "When sync can't
  * finish"). Null while sync works. */
-export type Problem = { title: string; safe: string; fix: { id: FixId; label: string } | null; details?: string };
+export type Problem = {
+  title: string;
+  safe: string;
+  fix: { id: FixId; label: string } | null;
+  details?: string;
+  /** What the server said, shown in full with Copy and Sync now (board UsabilityRefused). */
+  said?: string;
+};
+
+/** A repository's address for people: no scheme, no sign-in, no ".git" ("git.example.com/team/vault"). */
+const repoLabel = (a: string | null) =>
+  a
+    ?.trim()
+    .replace(/^[a-z][a-z+.-]*:\/\//i, "")
+    .replace(/^[^@/]+@/, "")
+    .replace(/^([^/:]+):(?!\d+(\/|$))/, "$1/")
+    .replace(/\.git$/, "") || "the repository";
 
 const sentence = (s: string) => {
   const t = s.trim();
@@ -116,13 +132,21 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
       };
     case "PushFailed": {
       const r = REFUSED[s.kind];
-      if (r)
+      const took = `The repository didn't take your ${n > 0 ? changes(n) : "changes"}.`;
+      const said = s.said ?? undefined;
+      if (r) {
+        const limit = /(\d+(?:\.\d+)?)\s*(MiB|MB)/.exec(said ?? "");
+        const why = r.why.replace("{limit}", limit ? ` (the server said ${limit[1]} ${limit[2]})` : "");
         return {
-          title: `The repository didn't take your ${n > 0 ? changes(n) : "changes"}.`,
-          safe: `${r.why} ${r.todo} ${n > 0 ? "Your changes are kept here and go out at the next sync after that." : "Nothing is lost."}`,
+          title: took,
+          safe: `${why} ${r.todo.replace("{repo}", repoLabel(v.remote))} ${n > 0 ? "Your changes are kept here and go out at the next sync after that." : "Nothing is lost."}`,
           fix: r.fix === "settings" ? { id: "settings", label: "Change sign-in…" } : { id: "sync", label: "Sync now" },
-          details: s.said ? `The server said: ${s.said}` : s.reason,
+          ...(said ? { said } : { details: s.reason }),
         };
+      }
+      // Not recognised, but the server said why: its words, in full.
+      if (said && !pushAuth(v))
+        return { title: took, safe: kept("once the server takes them"), fix: { id: "sync", label: "Sync now" }, said };
       return pushAuth(v)
         ? {
             title: sentence(s.reason),

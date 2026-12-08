@@ -368,6 +368,7 @@ const SCENES: [string, number, number, string?][] = [
     "owner-sc-came-in",
     "owner-sc-many",
     "owner-sc-problem",
+    ...["Protected", "NoWrite", "ForcePush", "PushRule", "TooLarge", "Other"].map((k) => `owner-sc-refused-${k}`),
     "owner-sc-header",
     "owner-sc-edit",
   ].map((s): [string, number, number] => [s, 1400, 820]),
