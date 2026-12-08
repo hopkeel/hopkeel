@@ -194,7 +194,7 @@ it("a host whose vault hasn't added this device says so plainly, naming the admi
   const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
   render(<Layer id={id} />);
   const message =
-    "This device isn't in Platform team yet. Priya and Marco can add it from Settings › Devices on their computer.";
+    "This device isn't in Platform team yet. Add it from Settings › Devices on another of your computers, or ask Priya and Marco.";
   act(() => useSessions.getState().fail(id, { kind: "NotInVault", message }));
   expect(screen.getByText(message)).toBeInTheDocument();
   expect(screen.queryByText(/crypto error|No matching keys/)).toBeNull();

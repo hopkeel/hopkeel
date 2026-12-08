@@ -2563,7 +2563,44 @@ mod team_open {
         assert_eq!(e.kind(), "NotInVault");
         assert_eq!(
             e.to_string(),
-            "This device isn't in team yet. admin can add it from Settings › Devices on their computer."
+            "This device isn't in team yet. Add it from Settings › Devices on another of your computers, or ask admin."
+        );
+    }
+
+    /// The only admin's own device not yet added: their other computers only, no one to ask.
+    #[test]
+    fn the_only_admin_is_not_asked_to_add_their_own_device() {
+        let (_ka, admin) = keys("admin");
+        let (_km, marco) = keys("marco");
+        let (d, _, _) = with_marco(&admin, &marco);
+        let (mut v, _) = Vault::open_clone(d.path(), Some(admin.clone()), None).unwrap();
+        let (sid, _) = v
+            .put_secret(SecretString::from("s3cret"), &[admin.age_recipient()])
+            .unwrap();
+        drop(v);
+        // The admin's own new computer, paired but not yet added to the vault.
+        let kd = TempDir::new().unwrap();
+        let pending = hopkeel_core::crypto::PendingDevice::new_with_work_factor(
+            &SecretString::from("p"),
+            "admin-desktop",
+            1,
+        )
+        .unwrap();
+        let mine = Arc::new(
+            KeyStore::create_paired(
+                kd.path(),
+                pending,
+                admin.person(),
+                &admin.recovery_recipient().to_string(),
+            )
+            .unwrap(),
+        );
+        let (v, _) = Vault::open_clone(d.path(), Some(mine.clone()), None).unwrap();
+        let e = v.get_secret(sid, &mine).unwrap_err();
+        assert_eq!(e.kind(), "NotInVault");
+        assert_eq!(
+            e.to_string(),
+            "This device isn't in team yet. Add it from Settings › Devices on another of your computers."
         );
     }
 

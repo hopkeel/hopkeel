@@ -3452,7 +3452,7 @@ mod tests {
     }
 
     /// T9d (A): a team vault value not sealed to this device (a paired device the vault hasn't
-    /// added) is NotInVault in plain words, naming the vault and its admin, not age's raw error.
+    /// added) is NotInVault in plain words, naming the vault (and any other admin), not age's raw error.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_team_value_not_sealed_to_this_device_says_who_can_add_it() {
         let (_dirs, s, _, team) = personal_and_team().await;
@@ -3479,16 +3479,14 @@ mod tests {
             .join(format!("{sec}.age"));
         assert!(file.exists(), "{file:?}");
         std::fs::write(file, blob).unwrap();
-        let me = s.with(|u| Ok(u.keys.device_name().to_owned())).unwrap();
         let e = s
             .sealed_env_value(EnvOwner::Host(id), "DB_PASSWORD".into())
             .unwrap_err();
         assert_eq!(e.kind, "NotInVault");
+        // This person is the vault's only admin: no one else to ask.
         assert_eq!(
             e.message,
-            format!(
-                "This device isn't in ARIA yet. {me} can add it from Settings › Devices on their computer."
-            )
+            "This device isn't in ARIA yet. Add it from Settings › Devices on another of your computers."
         );
     }
 

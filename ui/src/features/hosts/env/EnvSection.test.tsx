@@ -109,7 +109,7 @@ it("Copy as .env copies plain values only; sealed ones are named in comments", a
 
 it("Copy on a device the team vault hasn't added says so in full, naming every admin", async () => {
   const message =
-    "This device isn't in Platform infrastructure team yet. Priya Raman, Marco Rossi and Sam Okafor can add it from Settings › Devices on their computer.";
+    "This device isn't in Platform infrastructure team yet. Add it from Settings › Devices on another of your computers, or ask Priya Raman, Marco Rossi and Sam Okafor.";
   vi.mocked(commands.copyEnvValue).mockRejectedValueOnce({ kind: "NotInVault", message, details: null });
   render(<Harness env={PW} />);
   await userEvent.click(screen.getByRole("button", { name: "Copy PGPASSWORD" }));

@@ -91,8 +91,9 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 - **A device a team vault hasn't added yet says so.** Connecting to one of that vault's hosts, or
   opening one of its passwords, no longer fails with "crypto error: No matching keys found". It
-  says "This device isn't in Platform team yet. Priya and Marco can add it from Settings › Devices
-  on their computer.", and the connection doesn't keep retrying.
+  says "This device isn't in Platform team yet. Add it from Settings › Devices on another of your
+  computers, or ask Priya and Marco." When you're the vault's only admin it stops at "…on another
+  of your computers." The connection doesn't keep retrying.
 - **A refused send says why.** When the repository refuses a send (a protected branch, a server
   hook), Hopkeel now shows the server's own reason, such as "not allowed to push to protected
   branch", not only "pre-receive hook declined". For the common refusals (a protected branch, an

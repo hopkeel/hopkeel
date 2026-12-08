@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(e.kind, "NotInVault");
         assert_eq!(
             e.message,
-            "This device isn't in Platform team yet. Priya and Marco can add it from Settings › Devices on their computer."
+            "This device isn't in Platform team yet. Add it from Settings › Devices on another of your computers, or ask Priya and Marco."
         );
     }
 

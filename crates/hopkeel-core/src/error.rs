@@ -79,8 +79,9 @@ pub enum CoreError {
     #[error("this device is not a member of the vault")]
     NotAMember,
     /// This device can't open the vault's secrets: they aren't sealed to it (a paired device the
-    /// team vault hasn't added yet). `admins` names who can add it; empty when unknown.
-    #[error("This device isn't in {vault} yet. {} can add it from Settings › Devices on their computer.", who(.admins))]
+    /// team vault hasn't added yet). `admins` names the other admins who can add it; empty when
+    /// unknown or when this person is the only admin.
+    #[error("This device isn't in {vault} yet. Add it from Settings › Devices on another of your computers{}.", or_ask(.admins))]
     NotInVault { vault: String, admins: Vec<String> },
     /// The vault's policy does not let this device make the change (an admin-only action).
     #[error("not allowed: {0}")]
@@ -144,11 +145,12 @@ impl CoreError {
 }
 
 /// "Priya", "Priya and Marco", "Priya, Marco and Sam"; "An admin" when none are known.
-fn who(names: &[String]) -> String {
+/// ", or ask Priya and Marco" (nothing when no one else is known).
+fn or_ask(names: &[String]) -> String {
     match names {
-        [] => "An admin".into(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => String::new(),
+        [one] => format!(", or ask {one}"),
+        [rest @ .., last] => format!(", or ask {} and {last}", rest.join(", ")),
     }
 }
 
@@ -179,14 +181,14 @@ mod tests {
             }
             .to_string()
         };
-        let head = "This device isn't in Platform team yet.";
-        let tail = "can add it from Settings › Devices on their computer.";
+        let head = "This device isn't in Platform team yet. Add it from Settings › Devices on another of your computers";
         assert_eq!(
             e(&["Priya", "Marco", "Sam"]),
-            format!("{head} Priya, Marco and Sam {tail}")
+            format!("{head}, or ask Priya, Marco and Sam.")
         );
-        assert_eq!(e(&["Priya"]), format!("{head} Priya {tail}"));
-        assert_eq!(e(&[]), format!("{head} An admin {tail}"));
+        assert_eq!(e(&["Priya"]), format!("{head}, or ask Priya."));
+        // This person the only admin, or no admins known: their own computers only.
+        assert_eq!(e(&[]), format!("{head}."));
     }
 
     #[test]

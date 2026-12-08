@@ -2065,7 +2065,8 @@ impl Vault {
     }
 
     /// A team vault secret not sealed to this device is `NotInVault`, naming the vault and its
-    /// admins (a paired device the vault hasn't added yet).
+    /// other admins (a paired device the vault hasn't added yet): this person is left out, as
+    /// they add it from another of their own computers.
     pub fn get_secret(&self, id: EntityId, ks: &crate::crypto::KeyStore) -> Result<SecretString> {
         if !self.team {
             return self.get_secret_with(id, ks.device_identity());
@@ -2078,7 +2079,11 @@ impl Vault {
                     .admin_policy()
                     .members
                     .iter()
-                    .filter(|m| m.role == crate::policy::Role::Admin && !m.name.is_empty())
+                    .filter(|m| {
+                        m.role == crate::policy::Role::Admin
+                            && !m.name.is_empty()
+                            && m.id != crate::change::Signer::person(ks)
+                    })
                     .map(|m| m.name.clone())
                     .collect(),
             }),
