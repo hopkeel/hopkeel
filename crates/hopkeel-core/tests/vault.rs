@@ -2662,18 +2662,24 @@ mod team_open {
         let (dp, mut p) = new_vault();
         let id = EntityId::new();
         assert_eq!(p.team_admins(id).unwrap(), None);
+        let anchor = "a".repeat(40);
         let r = hopkeel_core::vault::TeamAdmins {
+            anchor: Some(anchor.clone()),
             admins: vec!["SHA256:a".into(), "SHA256:b".into()],
         };
         let (d1, d2) = (EntityId::new(), EntityId::new());
+        let (h1, h2) = ("1".repeat(40), "2".repeat(40));
         // Given out of order: the file holds them sorted.
         p.put_team_admins(
             id,
-            &["SHA256:b".into(), "SHA256:a".into()],
-            Some((d1, "one")),
+            Some((&anchor, &["SHA256:b".into(), "SHA256:a".into()])),
+            Some((d1, "one", &h1)),
         )
         .unwrap();
-        p.put_team_admins(id, &r.admins, Some((d2, "two"))).unwrap();
+        p.put_team_admins(id, Some((&anchor, &r.admins)), Some((d2, "two", &h2)))
+            .unwrap();
+        // Only this device's head: the record stands.
+        p.put_team_admins(id, None, Some((d2, "two", &h2))).unwrap();
         assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
         let mut p = reopen(&dp);
         assert_eq!(p.team_admins(id).unwrap(), Some(r.clone()));
@@ -2684,6 +2690,13 @@ mod team_open {
             "two"
         };
         assert_eq!(p.team_admins_added_on(id).as_deref(), Some(first));
+        // Each device's head, by device id.
+        let mut heads = vec![(d1.to_string(), h1), (d2.to_string(), h2)];
+        heads.sort();
+        assert_eq!(
+            p.team_admins_heads(id),
+            Some(heads.into_iter().map(|h| h.1).collect())
+        );
         // A later build's extra key still reads.
         let file = dp
             .path()
@@ -2691,12 +2704,16 @@ mod team_open {
             .join(id.to_string())
             .join("admins.toml");
         let text = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(text, "admins = [\"SHA256:a\", \"SHA256:b\"]\n");
+        assert_eq!(
+            text,
+            format!("anchor = \"{anchor}\"\nadmins = [\"SHA256:a\", \"SHA256:b\"]\n")
+        );
         std::fs::write(&file, format!("later = 1\n{text}")).unwrap();
         assert_eq!(p.team_admins(id).unwrap(), Some(r));
         p.remove_team_admins(id).unwrap();
         let p = reopen(&dp);
         assert_eq!(p.team_admins(id).unwrap(), None);
         assert_eq!(p.team_admins_added_on(id), None);
+        assert_eq!(p.team_admins_heads(id), Some(vec![]));
     }
 }
