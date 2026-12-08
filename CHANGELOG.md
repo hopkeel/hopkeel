@@ -37,12 +37,15 @@ All notable changes to Hopkeel are recorded here. The format follows
 - **More in the command palette.** Each team vault's Open, Sync now, Vault settings, Invite and
   Members & access, and Add a device, Devices, Recovery key and Make a new recovery key, under their
   own headings.
-- **Which account a vault signs in as.** When a team vault signs in with an access token, Hopkeel
-  asks the repository's server once which account the token belongs to (Gitea, Forgejo, GitLab),
-  when the vault is added or its sign-in changes, and keeps the answer on this computer. Vault
-  settings shows it under Signs in as, and a refused send names it. With an SSH key, git's
-  credential helper or a server that doesn't say, Hopkeel says the server decides which account
-  it is. The token goes only to that server, in the request's header.
+- **Which account a vault signs in as.** When a team vault signs in with an access token or
+  through git's credential helper, Hopkeel asks the repository's server once which account it is
+  (Gitea, Forgejo, GitLab, GitHub and GitHub Enterprise) and keeps the answer on this computer:
+  when the vault is added or its sign-in changes, once after unlocking for a vault added before,
+  and for the credential helper at the first sync you start. Vault settings shows it under Signs
+  in as, and a refused send names it. With an SSH key, Hopkeel names the key and its fingerprint
+  and says the server decides which account the key belongs to. The token or password goes only
+  to that server (for github.com, its API at api.github.com), in the request's header, and what
+  the credential helper gave is never stored.
 
 ### Changed
 

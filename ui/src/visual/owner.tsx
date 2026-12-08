@@ -126,7 +126,11 @@ function r2Scene(scene: string): Scene {
             });
           }),
         );
-      if (scene === "owner-r2-settings" || scene === "owner-r2-settings-member" || scene === "owner-r2-signs-in-as")
+      if (
+        scene === "owner-r2-settings" ||
+        scene === "owner-r2-settings-member" ||
+        scene.startsWith("owner-r2-signs-in-as")
+      )
         return inView(() => {
           openVault("t1", "settings");
           when(".vs-swatches", () => settled(ready));

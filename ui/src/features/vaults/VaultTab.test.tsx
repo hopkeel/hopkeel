@@ -148,8 +148,18 @@ it("settings_say_which_account_the_vault_signs_in_as", async () => {
   expect(screen.getByText("The account the repository sees for every change from this vault.")).toBeInTheDocument();
   r.unmount();
   vi.mocked(commands.vaultSettings).mockResolvedValue(settings());
-  render(<VaultTab />);
+  const r2 = render(<VaultTab />);
   expect(await screen.findByText("The server decides which account the SSH key belongs to.")).toBeInTheDocument();
+  r2.unmount();
+  // git's credential helper: the account it signed in as last time, and that other computers may differ.
+  vi.mocked(commands.vaultSettings).mockResolvedValue(
+    settings({ auth: { type: "CredentialHelper" }, account: "priya" }),
+  );
+  render(<VaultTab />);
+  expect(await screen.findByText("priya")).toBeInTheDocument();
+  expect(
+    screen.getByText(/signed in as last time\. Your other computers may be signed in as someone else\./),
+  ).toBeInTheDocument();
 });
 
 it("settings_member_name_is_read_only_with_reason", async () => {

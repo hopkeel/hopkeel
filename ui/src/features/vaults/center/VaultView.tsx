@@ -13,14 +13,23 @@ import { canSync } from "../vaultActions";
 import { CameIn } from "./CameIn";
 import { FromTeam, Refused } from "./Team";
 import { ToSend } from "./ToSend";
-import { needs, problemOf, serverLine, stateLine, type FixId } from "./words";
+import { needs, problemOf, serverLine, stateLine, type FixId, type SignInKey } from "./words";
+
+/** The SSH key vault `v` signs in with through a Keychain identity: the key's name and fingerprint, else the identity's
+ * label. */
+function useSignInKey(v: VaultSummaryDto): SignInKey | undefined {
+  const id = v.sign_in?.type === "Identity" ? v.sign_in.value : null;
+  const key = useHosts((s) => (id ? s.keys.find((k) => k.used_by.includes(id)) : undefined));
+  const identity = useHosts((s) => (id ? s.identities.find((i) => i.id === id) : undefined));
+  if (key) return { name: key.label, fingerprint: key.fingerprint };
+  return identity ? { name: identity.label } : undefined;
+}
 
 /** When sync can't finish: what happened, what is safe, the one fix, and the details on request. A fill, no outline. */
 function ProblemBlock({ v, onDiscard }: Readonly<{ v: VaultSummaryDto; onDiscard: () => void }>) {
   // Which words were copied, so a note for another refusal's words never shows.
   const [copied, setCopied] = useState<{ said: string; ok: boolean } | null>(null);
-  const key = useHosts((s) => s.identities.find((i) => v.sign_in?.type === "Identity" && i.id === v.sign_in.value));
-  const p = problemOf(v, key?.label);
+  const p = problemOf(v, useSignInKey(v));
   if (!p) return null;
   const copy = (said: string) =>
     copyText(said).then(
