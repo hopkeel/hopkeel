@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { commands, type DeviceDto, type DeviceVaultDto, type RevokedDto } from "../../bindings";
-import { errText } from "../../state/hosts";
+import { commands, type DeviceDto, type DeviceVaultDto, type RevokedDto, type TokenToReplaceDto } from "../../bindings";
+import { errText, useHosts } from "../../state/hosts";
+import { serverName } from "../vaults/serverName";
+import { ReplaceToken } from "../vaults/VaultSettings";
 import { Modal, TypedField, useTyped } from "../hosts/common";
 import { VaultRows } from "./VaultRows";
 import { Callout } from "../../app/Callout";
@@ -76,6 +78,23 @@ export function RenameDevice({
   );
 }
 
+/** Board UsabilityTokenFollows 3: a team vault's access token the revoked device could open, and how to replace it.
+ * The account it signs in as isn't named: Hopkeel doesn't know it without asking the server. */
+function TokenToReplace({ who, t }: Readonly<{ who: string; t: TokenToReplaceDto }>) {
+  const server = serverName(t.url);
+  return (
+    <>
+      <p>
+        {who} could open {t.name}'s access token. Replace the token so {who} can't use it: make a new token on {server},
+        revoke the old one there, then enter the new one {t.here ? "here" : `on a device that has ${t.name}`}.
+      </p>
+      <p className="dim">
+        The old token stays valid on {server} until you revoke it there. Every device you keep gets the new token.
+      </p>
+    </>
+  );
+}
+
 /** Revoke… (M3Devices B): removes the device from every vault, re-encrypted without it, and lists what it could read
  * to rotate (git history keeps it). If the revoked device set this person's recovery key anywhere, the result leads
  * straight into making a new one. */
@@ -96,6 +115,8 @@ export function RevokeDevice({
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<RevokedDto | null>(null);
   const [plan, setPlan] = useState<RevokedDto | null>(null);
+  const [replacing, setReplacing] = useState<string | null>(null);
+  const refresh = useHosts((s) => s.refresh);
   const who = device.name;
   const typed = useTyped(who);
   // What the revoke will do, before anything changes (M3Devices B).
@@ -115,6 +136,8 @@ export function RevokeDevice({
     try {
       setDone(await commands.revokeDevice(device.id));
       onDone();
+      // The open vault's footer says a token needs replacing (board UsabilityTokenFollows 3).
+      void refresh();
     } catch (x) {
       setErr(errText(x));
     } finally {
@@ -122,9 +145,13 @@ export function RevokeDevice({
     }
   }
   const setBy = done?.vaults.filter((v) => v.recovery_set_by_revoked) ?? [];
+  const finish = setBy.length ? onRegenerate : onClose;
+  if (replacing) return <ReplaceToken vaultId={replacing} onClose={finish} />;
+  const tokens = done?.tokens ?? [];
+  const here = tokens.filter((t) => t.here);
   if (done)
     return (
-      <Modal title={`${who} revoked`} onClose={setBy.length ? onRegenerate : onClose}>
+      <Modal title={`${who} revoked`} onClose={finish}>
         <VaultRows rows={done.vaults} />
         {done.rotate.length > 0 && (
           <Callout as="div" tone="warn" icon="alert" className="m-rot">
@@ -141,6 +168,9 @@ export function RevokeDevice({
             </div>
           </Callout>
         )}
+        {tokens.map((t) => (
+          <TokenToReplace key={t.vault_id} who={who} t={t} />
+        ))}
         {setBy.length > 0 && (
           <Callout tone="warn" icon="alert" role="alert">
             {who} set your recovery key in {andList(setBy.map((v) => v.name))}, so it may know it. Make a new recovery
@@ -148,14 +178,32 @@ export function RevokeDevice({
           </Callout>
         )}
         <div className="dlg-actions">
+          {setBy.length === 0 && here.length > 0 && (
+            <button type="button" className="btn" onClick={onClose}>
+              Later
+            </button>
+          )}
+          {here.map((t) => (
+            <button
+              key={t.vault_id}
+              type="button"
+              className={setBy.length ? "btn" : "btn btn-primary"}
+              aria-label={here.length > 1 ? `Replace ${t.name}'s token…` : undefined}
+              onClick={() => setReplacing(t.vault_id)}
+            >
+              Replace the token…
+            </button>
+          ))}
           {setBy.length > 0 ? (
             <button type="button" className="btn btn-primary" onClick={onRegenerate}>
               Make a new recovery key…
             </button>
           ) : (
-            <button type="button" className="btn btn-primary" onClick={onClose}>
-              Done
-            </button>
+            here.length === 0 && (
+              <button type="button" className="btn btn-primary" onClick={onClose}>
+                Done
+              </button>
+            )
           )}
         </div>
       </Modal>

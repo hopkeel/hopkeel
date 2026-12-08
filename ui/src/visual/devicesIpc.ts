@@ -95,10 +95,13 @@ const RESULTS: Record<string, unknown> = {
   preview_revoke_device: {
     vaults: [ROW("v1", "Personal", 4), ROW("t1", "Platform team", 42)],
     rotate: REVOKE_ROTATE,
+    tokens: [],
   },
   revoke_device: {
     vaults: [ROW("v1", "Personal", 4), ROW("t1", "Platform team", 42)],
     rotate: REVOKE_ROTATE,
+    // Board UsabilityTokenFollows 3: the team vault's token old-laptop could open.
+    tokens: [{ vault_id: "t1", name: "Platform team", url: "https://git.example.com/platform/vault.git", here: true }],
   },
   regenerate_recovery: {
     recovery_key: "AGE-SECRET-KEY-1K7F4Q9XM2HTWR8DNV3ZCL6PYB5GAX2JEM9URT4SKW7QDF1NHZ8CVP3LBG6YAD5M",

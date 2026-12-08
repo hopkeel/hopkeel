@@ -89,6 +89,18 @@ pub struct TeamListing {
 /// "which account?" choice.
 pub const TOKEN_DIR: &str = ".hopkeel/tokens";
 
+/// Where the personal vault says a team vault's access token was readable by a device since revoked
+/// (board UsabilityTokenFollows 3): `<vault>.toml`, the device's name and the token's id, never a
+/// value. Synced, so every device of the person shows it; apart from [`TEAM_LIST_FILE`] for the same
+/// reason as [`TOKEN_DIR`].
+pub const TOKEN_NOTE_DIR: &str = ".hopkeel/token-notes";
+
+#[derive(Serialize, Deserialize)]
+struct TokenNote {
+    device: String,
+    secret: EntityId,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TeamList {
@@ -1025,6 +1037,73 @@ impl Vault {
             )?);
         }
         Ok(paths)
+    }
+
+    fn token_note_path(vault: &EntityId) -> PathBuf {
+        Path::new(TOKEN_NOTE_DIR).join(format!("{vault}.toml"))
+    }
+
+    /// The device named by `vault`'s token note, while the token it names is still `vault`'s:
+    /// replacing the token, on any device, ends it.
+    pub fn token_note(&self, vault: &EntityId) -> Result<Option<String>> {
+        let rel = Self::token_note_path(vault);
+        if !self.guard.occupied(&rel) {
+            return Ok(None);
+        }
+        let Some(note) = String::from_utf8(self.guard.read(&rel)?)
+            .ok()
+            .and_then(|t| toml::from_str::<TokenNote>(&t).ok())
+        else {
+            return Ok(None);
+        };
+        Ok(self
+            .tokens_of(vault)?
+            .contains(&note.secret)
+            .then_some(note.device))
+    }
+
+    /// Note that `device`, now revoked, could open `secret`, `vault`'s token, and commit it (joins
+    /// an open batch). Nothing is written when the note already says so.
+    pub fn put_token_note(
+        &mut self,
+        vault: &EntityId,
+        secret: &EntityId,
+        device: &str,
+    ) -> Result<Vec<PathBuf>> {
+        let rel = Self::token_note_path(vault);
+        let body = toml::to_string(&TokenNote {
+            device: device.to_owned(),
+            secret: *secret,
+        })
+        .map_err(|e| CoreError::Parse(e.to_string()))?;
+        if self.guard.occupied(&rel) && self.guard.read(&rel)? == body.as_bytes() {
+            return Ok(vec![]);
+        }
+        self.guard.writable()?;
+        self.guard.write(&rel, body)?;
+        self.commit(
+            "vaults",
+            "update",
+            vec![rel],
+            Some("team vault token".into()),
+        )
+    }
+
+    /// Drop `vault`'s token note (its token was replaced), and commit it (joins an open batch).
+    /// Nothing is written when there is none.
+    pub fn clear_token_note(&mut self, vault: &EntityId) -> Result<Vec<PathBuf>> {
+        let rel = Self::token_note_path(vault);
+        if !self.guard.occupied(&rel) {
+            return Ok(vec![]);
+        }
+        self.guard.writable()?;
+        self.guard.remove(&rel)?;
+        self.commit(
+            "vaults",
+            "update",
+            vec![rel],
+            Some("team vault token".into()),
+        )
     }
 
     /// Rename the vault (its `vault.toml` name) and commit it. In a team vault only an admin's

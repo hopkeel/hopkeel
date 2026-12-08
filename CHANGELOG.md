@@ -16,6 +16,10 @@ All notable changes to Hopkeel are recorded here. The format follows
   Now every one of your devices signs in with the same token, and a device that adds the vault
   doesn't ask you to type it again. If two of your computers saved different tokens, Hopkeel asks
   once which one all your devices should use.
+- **Revoking a device asks you to replace the access tokens it could open.** When a revoked device
+  could open a team vault's access token, the revoke offers "Replace the token…", which opens that
+  vault's Change sign-in. The old token stays valid on the server until you revoke it there. Until
+  the token is replaced, that vault's sync footer says so on every one of your devices.
 
 - **Reset this computer, with Undo.** Settings › General › Danger zone sets Hopkeel aside on this
   computer, as if newly installed. Before it runs, it lists what only this computer holds: a

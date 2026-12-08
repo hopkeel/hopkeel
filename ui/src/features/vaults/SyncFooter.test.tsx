@@ -83,6 +83,14 @@ it("ready_to_send_line_opens_the_sync_center_and_changes_came_in_opens_activity"
   expect(screen.queryByText(/came in/)).toBeNull();
 });
 
+it("a_token_a_revoked_device_could_open_is_noted_in_the_footer_until_replaced", () => {
+  show({ type: "UpToDate" }, { token_readable_by: "old-laptop" });
+  expect(screen.getByText("Replace the access token: old-laptop could open it.")).toBeInTheDocument();
+  cleanup();
+  show({ type: "UpToDate" });
+  expect(screen.queryByText(/Replace the access token/)).toBeNull();
+});
+
 it("credential_helper_vault_shows_sign_in_warning", async () => {
   show({ type: "UpToDate" }, { helper_sign_in: true });
   const box = screen.getAllByRole("status").find((el) => el.classList.contains("v-loud")) as HTMLElement;
