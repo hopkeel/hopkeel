@@ -235,6 +235,15 @@
 .sc-rml b {
   font-weight: 600;
 }
+/* What the server said, in its own words: mono on a darker fill (board UsabilityRefused). */
+.sc-said {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  font: 400 12px/18px var(--font-mono);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
 .sc-det summary {
   color: var(--text-dim);
   cursor: pointer;

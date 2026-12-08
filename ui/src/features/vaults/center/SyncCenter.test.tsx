@@ -510,9 +510,10 @@ it("a_refused_push_that_isnt_a_sign_in_offers_sync_now_not_the_token", async () 
 /** Board UsabilityRefused: a refusal the server explains is said in plain words, with what to do and the server's
  * own words on request; "permission" in a refusal is not mistaken for a bad token, and none promises to resend. */
 it("a_recognised_refusal_says_what_happened_and_what_to_do", async () => {
-  const refused = (kind: "Protected" | "NoWrite", said: string) =>
+  const refused = (kind: "Protected" | "NoWrite" | "TooLarge", said: string) =>
     vault({
       ready_to_send: 3,
+      remote: "https://priya@git.example.com/team/vault.git",
       state: { type: "PushFailed", reason: `pre-receive hook declined: the server said "${said}"`, kind, said },
     });
   const r = show([personal, refused("Protected", "Not allowed to push to protected branch main")], "t1");
@@ -522,18 +523,25 @@ it("a_recognised_refusal_says_what_happened_and_what_to_do", async () => {
   expect(problem).toHaveTextContent("only lets some accounts change main");
   expect(problem).toHaveTextContent("Your changes are kept here and go out at the next sync after that.");
   expect(problem).not.toHaveTextContent(/on its own/);
-  expect(within(problem).getByRole("button", { name: "Change sign-in…" })).toBeInTheDocument();
-  await userEvent.click(within(problem).getByText("Show details"));
+  expect(problem).toHaveTextContent("Ask a maintainer of git.example.com/team/vault to let that account push");
+  for (const name of ["Change sign-in…", "Copy the server's message", "Sync now"])
+    expect(within(problem).getByRole("button", { name })).toBeInTheDocument();
   expect(problem).toHaveTextContent("The server said: Not allowed to push to protected branch main");
   r.unmount();
-  show([personal, refused("NoWrite", "User permission denied for writing.")], "t1");
+  const r2 = show([personal, refused("NoWrite", "User permission denied for writing.")], "t1");
   await screen.findByText("You moved 2 hosts to ARIA / Staging");
   problem = screen.getByRole("region", { name: "Sync problem" });
   expect(problem).toHaveTextContent("can read this repository but not change it");
   expect(problem).not.toHaveTextContent(/token/);
+  r2.unmount();
+  show([personal, refused("TooLarge", "blobs which exceed the 10MiB limit:")], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  expect(screen.getByRole("region", { name: "Sync problem" })).toHaveTextContent(
+    "larger than the server allows (the server said 10 MiB).",
+  );
 });
 
-it("an_unrecognised_refusal_never_promises_to_send_on_its_own", async () => {
+it("an_unrecognised_refusal_shows_the_servers_words_and_never_promises_to_send_on_its_own", async () => {
   show(
     [
       personal,
@@ -552,7 +560,8 @@ it("an_unrecognised_refusal_never_promises_to_send_on_its_own", async () => {
   await screen.findByText("You moved 2 hosts to ARIA / Staging");
   const problem = screen.getByRole("region", { name: "Sync problem" });
   expect(problem).not.toHaveTextContent(/on its own/);
-  expect(problem).toHaveTextContent("The server's own words below say why.");
+  expect(problem).toHaveTextContent("The repository didn't take your 3 changes.");
+  expect(problem).toHaveTextContent("The server said: coverage 80% (needs 90%)");
 });
 
 it("paused_sync_disables_send_all_with_the_reason", async () => {
