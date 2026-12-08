@@ -22,6 +22,16 @@ it("a_fresh_install_shows_nothing_and_records_this_version", async () => {
   expect(localStorage.getItem(LAST_KEY)).toBe(APP_VERSION);
 });
 
+it("a_new_install_quit_before_its_first_unlock_still_shows_nothing_next_time", async () => {
+  const first = await run();
+  first.noteFirstStatus("Setup");
+  // Quit on the recovery key screen: showOnLaunch never ran. The next launch finds a vault, locked.
+  const next = await run();
+  next.noteFirstStatus("Locked");
+  next.showOnLaunch();
+  expect(next.useWhatsNew.getState().view).toBeNull();
+});
+
 it("the_first_launch_after_an_update_shows_what_changed_once", async () => {
   const { LAST_KEY, WhatsNew, noteFirstStatus, showOnLaunch } = await run();
   localStorage.setItem(LAST_KEY, "0.1.0");
