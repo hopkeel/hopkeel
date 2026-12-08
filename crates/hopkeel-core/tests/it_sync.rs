@@ -4476,3 +4476,49 @@ async fn a_refused_push_carries_the_servers_reason() {
     })
     .await;
 }
+
+/// Each refusal Gitea sends is recognised from its own words: an account that may only read, and a
+/// branch whose history may not be replaced.
+#[tokio::test(flavor = "multi_thread")]
+async fn refusals_are_recognised_from_giteas_own_words() {
+    if !enabled() {
+        return;
+    }
+    let (pt, mt, ca) = (token("priya"), token("marco"), ca_pem());
+    blocking(move || {
+        use hopkeel_core::sync::FailKind;
+        let refused = |out: PushOutcome| match out {
+            PushOutcome::Rejected(f) => f,
+            o => panic!("expected a refusal, got {o:?}"),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = GitStore::init(tmp.path()).unwrap();
+        let head = write_commit(&mut s, tmp.path(), "a", b"x");
+        let ro = https(
+            "https://localhost:3443/priya/ro.git",
+            "marco",
+            mt,
+            Some(ca.clone()),
+        );
+        let f = refused(ro.push(&s, &head, None).unwrap());
+        assert_eq!(f.kind, FailKind::NoWrite, "{f:?}");
+        let nf = https(
+            "https://localhost:3443/priya/noforce.git",
+            "priya",
+            pt,
+            Some(ca),
+        );
+        assert_eq!(nf.push(&s, &head, None).unwrap(), PushOutcome::Pushed);
+        let tmp2 = tempfile::tempdir().unwrap();
+        let mut s2 = GitStore::init(tmp2.path()).unwrap();
+        let other = write_commit(&mut s2, tmp2.path(), "b", b"y");
+        let f = refused(nf.push(&s2, &other, Some(&head)).unwrap());
+        assert_eq!(f.kind, FailKind::ForcePush, "{f:?}");
+        assert_eq!(
+            f.said.as_deref(),
+            Some("Branch main is protected from force push"),
+            "{f:?}"
+        );
+    })
+    .await;
+}

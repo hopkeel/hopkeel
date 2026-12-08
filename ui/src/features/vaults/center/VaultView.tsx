@@ -1,4 +1,5 @@
 import { useState, type Ref } from "react";
+import { copyText } from "../../../app/clipboard";
 import type { VaultSummaryDto } from "../../../bindings";
 import { useSettings } from "../../../state/tabs";
 import { Confirm } from "../../hosts/common";
@@ -29,11 +30,22 @@ function ProblemBlock({ v, onDiscard }: Readonly<{ v: VaultSummaryDto; onDiscard
     <section className="sc-prob" aria-label="Sync problem">
       <b>{p.title}</b>
       <span>{p.safe}</span>
+      {p.said && <span className="sc-said">The server said: {p.said}</span>}
       {(p.fix || p.details) && (
         <span className="sc-pb">
           {p.fix && (
             <button type="button" className="btn btn-sm btn-primary" onClick={run[p.fix.id]}>
               {p.fix.label}
+            </button>
+          )}
+          {p.said && (
+            <button type="button" className="btn btn-sm" onClick={() => void copyText(p.said ?? "").catch(() => {})}>
+              Copy the server&apos;s message
+            </button>
+          )}
+          {p.said && p.fix?.id !== "sync" && (
+            <button type="button" className="btn btn-sm" onClick={run.sync}>
+              Sync now
             </button>
           )}
           {p.details && (
