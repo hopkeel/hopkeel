@@ -11,6 +11,12 @@ All notable changes to Hopkeel are recorded here. The format follows
 - **Rename a member.** On Members & access, an admin can rename anyone from their ⋯ menu (Rename…). The
   name can't be empty or another member's. It's a signed change like any other, and Activity reads
   "Priya renamed marco to Marco Rossi".
+- **A team vault's access token follows you.** Your devices and your recovery key could already
+  open a team vault's access token, but only the computer that saved it knew which one it was.
+  Now every one of your devices signs in with the same token, and a device that adds the vault
+  doesn't ask you to type it again. If two of your computers saved different tokens, Hopkeel asks
+  once which one all your devices should use.
+
 - **Reset this computer, with Undo.** Settings › General › Danger zone sets Hopkeel aside on this
   computer, as if newly installed. Before it runs, it lists what only this computer holds: a
   personal vault with no repository, changes never sent, a team vault's last admin device. You type

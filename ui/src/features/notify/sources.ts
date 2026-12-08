@@ -12,6 +12,7 @@ import { listExtensions } from "../../extensions/registry";
 import { place } from "../../extensions/session";
 import { useHosts } from "../../state/hosts";
 import { openDeepLink } from "./deepLink";
+import { checkTokenMoves } from "../vaults/TokenChoice";
 import { brief, notify, useNotices } from "./store";
 
 const sessionOfTab = (tab: string): Session | undefined =>
@@ -258,3 +259,12 @@ useExtStore.subscribe(syncAsks);
 useExtVersion.subscribe(syncAsks);
 useSessions.subscribe((s, p) => s.sessions !== p.sessions && syncAsks());
 useHosts.subscribe((s, p) => s.hosts !== p.hosts && syncAsks());
+
+// Owner ruling S(c): once the vaults are listed after unlock, and after each round that brings the personal vault up to
+// date (another device may have named or chosen a token), this computer's access tokens move over.
+useHosts.subscribe((s, p) => {
+  const personal = s.vaults[0];
+  if (!personal || s.vaults === p.vaults) return;
+  const was = p.vaults[0];
+  if (!was || (personal.state.type === "UpToDate" && was.state.type !== "UpToDate")) void checkTokenMoves();
+});
