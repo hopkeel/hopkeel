@@ -439,10 +439,8 @@ fn classify(reason: &str, said: Option<&str>) -> FailKind {
         // into an empty project, "…the default branch is protected and your role does not allow it."
         "not allowed to push code to protected branches",
         "default branch is protected",
-        // GitHub docs (about protected branches): "GH006: Protected branch update failed for refs/heads/main.";
-        // rulesets: "GH013: Repository rule violations found".
-        "gh006",
-        "gh013",
+        // Not GitHub's GH006/GH013: their reason (a review, a status check, any ruleset) is on the next line, and
+        // "sign in with an account that can" would be wrong advice; they stay Other with the server's words.
     ]) {
         FailKind::Protected
     } else if has(&[
@@ -724,7 +722,7 @@ impl GitRemote {
                 match Self::push_on(&mut remote, &specs)? {
                     Push::Done => {}
                     Push::Refused(f) => return Ok(PushOutcome::Rejected(f)),
-                    Push::Behind(m) => return Ok(PushOutcome::Rejected(PushFailure::other(m))),
+                    Push::Behind(_) => return Ok(PushOutcome::RemoteAhead),
                 }
                 let moved = local_cas(path, tip, head);
                 // Best effort: a leftover temporary ref holds only objects already pushed.
@@ -1035,7 +1033,7 @@ mod tests {
             ("GitLab: You are not allowed to push code to this project.", FailKind::NoWrite),
             ("GitLab: Author's email 'a@b.example' does not follow the pattern '@corp'", FailKind::PushRule),
             ("GitLab: You are attempting to check in one or more blobs which exceed the 10MiB limit:", FailKind::TooLarge),
-            ("error: GH006: Protected branch update failed for refs/heads/main.", FailKind::Protected),
+            ("error: GH006: Protected branch update failed for refs/heads/main.", FailKind::Other),
             ("GH007: Your push would publish a private email address", FailKind::PushRule),
             ("coverage 80% (needs 90%)", FailKind::Other),
         ] {
