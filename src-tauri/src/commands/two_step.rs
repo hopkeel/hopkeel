@@ -245,10 +245,12 @@ pub async fn submit_unlock_code(
     state: State<'_, Arc<AppState>>,
     code: String,
 ) -> Result<CodeOutcome> {
-    blocking(state.inner(), move |s| {
+    let out = blocking(state.inner(), move |s| {
         s.submit_unlock_code(code, unix_now(), Instant::now())
     })
-    .await
+    .await?;
+    state.inner().spawn_backfill_accounts();
+    Ok(out)
 }
 
 #[tauri::command]
