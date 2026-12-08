@@ -56,6 +56,7 @@ vi.mock("../../bindings", () => ({
 }));
 import { commands, type IdentitySummary, type ProxyForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
+import { useBusy } from "../../state/busy";
 import { HostEditor } from "./HostEditor";
 import { ToastHost } from "../../app/ToastHost";
 import { useToasts } from "../../app/toast";
@@ -335,6 +336,8 @@ describe("save feedback (board UsabilitySaveFeedback)", () => {
     const onSaved = await mount();
     await save();
     expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    // One indicator: the button says Saving…, so the Working… overlay is never counted in.
+    expect(useBusy.getState().pending).toBe(0);
     await act(async () => done("h1"));
     expect(onSaved).toHaveBeenCalled();
     expect(screen.getByText("Saved db-5").closest("[aria-live=polite]")).not.toBeNull();

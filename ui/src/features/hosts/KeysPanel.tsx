@@ -338,7 +338,11 @@ function PassphraseDialog({ k, onClose }: { k: KeySummary; onClose: () => void }
         className="col"
         onSubmit={async (e) => {
           e.preventDefault();
-          const r = await mutate(() => commands.changeKeyPassphrase(k.id, pass.old || null, pass.next || null));
+          const r = outcome(
+            await attempt(() => commands.changeKeyPassphrase(k.id, pass.old || null, pass.next || null)),
+            `Changed the passphrase of ${k.label}`,
+            `Couldn't change the passphrase of ${k.label}`,
+          );
           setPass({ old: "", next: "" });
           if (r) setErr(r);
           else onClose();

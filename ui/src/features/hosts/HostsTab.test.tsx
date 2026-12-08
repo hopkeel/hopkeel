@@ -68,7 +68,7 @@ vi.mock("../../bindings", () => ({
     ),
     checkNewFolder: vi.fn(async (_v: string, p: string[]) =>
       p.join("/") === "staging/Prod"
-        ? Promise.reject({ kind: "Conflict", message: "staging/Prod already exists as staging/prod", details: null })
+        ? Promise.reject({ kind: "NameTaken", message: "staging/Prod already exists as staging/prod", details: null })
         : p.includes("aux")
           ? Promise.reject({
               kind: "InvalidInput",
@@ -80,6 +80,8 @@ vi.mock("../../bindings", () => ({
     deleteFolder: vi.fn(async () => null),
     deleteHost: vi.fn(async () => null),
     deleteHosts: vi.fn(async () => null),
+    getHost: vi.fn(async (id: string) => ({ id, label: id, tags: [] as string[] })),
+    saveHost: vi.fn(async () => null),
     copyEntries: vi.fn(async () => null),
     exportSshConfig: vi.fn(async () => ({
       written: 2,
@@ -648,6 +650,31 @@ it("a host row's context menu has the ⋯ menu's items; Delete… asks, and Del 
   await userEvent.click(await screen.findByRole("button", { name: "Delete 2 hosts" }));
   // One command, one commit, for the whole selection.
   await waitFor(() => expect(commands.deleteHosts).toHaveBeenCalledWith(["h1", "h2"]));
+  await waitFor(() => expect(toastTexts()).toContain("Deleted db-1 and web"));
+});
+
+it("Add tag on a selection says how many it tagged, and names only the hosts it couldn't", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("treeitem", { name: /^All hosts/ }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Select db-1" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
+  const tag = async () => {
+    await userEvent.click(screen.getByRole("button", { name: "Add tag" }));
+    await userEvent.type(await screen.findByRole("textbox", { name: "Tag" }), "edge");
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add tag" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  };
+  await tag();
+  expect(toastTexts()).toContain("Tagged 2 hosts");
+  vi.mocked(commands.saveHost).mockImplementation(async (h) => {
+    if (h.id === "h2") throw { kind: "Io", message: "disk full", details: null };
+    return null as never;
+  });
+  await tag();
+  expect(toastTexts()).toContain("Tagged 1 of 2; couldn't tag web: disk full");
+  vi.mocked(commands.saveHost)
+    .mockReset()
+    .mockResolvedValue(null as never);
 });
 
 it("the delete-folder confirm counts the hosts outside it that really jump through it (by id, not label)", async () => {

@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 
 const rows = [{ id: "kh1", host: "h.example", port: 2222, key_type: "ssh-ed25519", fingerprint: "SHA256:abc" }];
 const listKnownHosts = vi.fn(async () => rows.slice());
@@ -22,6 +25,19 @@ it("lists saved host keys and deletes one after confirming", async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Forget key" }));
   expect(deleteKnownHost).toHaveBeenCalledWith("kh1");
   expect(await screen.findByText(/No saved host keys/)).toBeInTheDocument();
+  expect(toastTexts()).toEqual(["Removed the key for h.example:2222"]);
+});
+
+it("a key that can't be forgotten says so in a toast and keeps the confirm open", async () => {
+  rows.splice(0, rows.length, { id: "kh3", host: "m.example", port: 22, key_type: "ssh-ed25519", fingerprint: "y" });
+  deleteKnownHost.mockRejectedValueOnce({ kind: "Io", message: "disk full", details: null });
+  render(<KnownHostsPanel />);
+  const row = await screen.findByRole("row", { name: /m\.example/ });
+  await userEvent.click(within(row).getByRole("button", { name: "Delete…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Forget key" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+  expect(toastTexts()).toEqual([expect.stringMatching(/^Couldn't remove the key for m\.example.*: disk full$/)]);
+  rows.length = 0;
 });
 
 it("a known host's context menu offers Delete…, from a right-click or Shift+F10 on its button (A-09)", async () => {

@@ -145,7 +145,7 @@ export function FolderSettingsEditor({
         return setErr(errText(x));
       }
     }
-    const r = await run(() => attempt(() => commands.saveFolderSettings(vaultId, folder, form)));
+    const r = await run(() => attempt(() => commands.saveFolderSettings(vaultId, folder, form), false));
     if (r === BUSY) return;
     const e = outcome(r, `Saved ${name}`, `Couldn't save ${name}`);
     if (e) return setErr(e);

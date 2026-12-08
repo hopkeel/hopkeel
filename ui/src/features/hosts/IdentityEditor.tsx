@@ -188,7 +188,7 @@ export function IdentityEditor({
           },
           loadedKey,
         );
-      }),
+      }, false),
     );
     setPassword("");
     setPassphrase("");

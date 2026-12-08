@@ -93,13 +93,14 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         paused: s.paused,
         ...patch,
       });
-      toast(ok);
-      await Promise.all([load(), refresh()]);
-      return true;
     } catch (e) {
       setErr(toastFailed(fail, e));
       return false;
     }
+    toast(ok);
+    // The save landed: a reload that fails says so inline, never as "Couldn't save".
+    await Promise.all([load(), refresh()]).catch((e: unknown) => setErr(errText(e)));
+    return true;
   }
 
   const signinText = (a: AuthDto) =>
@@ -304,8 +305,9 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
               await commands.removeVault(id);
               forgetReview(id);
             } catch (e) {
-              return errText(e);
+              return toastFailed(`Couldn't remove ${s.name}`, e);
             }
+            toast(`Removed ${s.name}`);
             await refresh();
             useUi.getState().closeTab("tool:vault");
             return null;

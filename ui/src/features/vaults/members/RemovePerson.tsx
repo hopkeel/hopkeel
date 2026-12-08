@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type MemberRowDto, type RemovedDto, type VaultSummaryDto } from "../../../bindings";
 import { errText } from "../../../state/hosts";
+import { toast, toastFailed } from "../../../app/toast";
 import { Confirm } from "../../hosts/common";
 import { Callout } from "../../../app/Callout";
 
@@ -81,11 +82,12 @@ export function RemovePerson({
       onConfirm={async () => {
         try {
           await commands.removePerson(vault.id, person.id);
-          onRemoved();
-          return null;
         } catch (e) {
-          return errText(e);
+          return toastFailed(`Couldn't remove ${who}`, e);
         }
+        toast(`Removed ${who}`);
+        onRemoved();
+        return null;
       }}
     />
   );

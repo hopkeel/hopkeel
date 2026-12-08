@@ -1,6 +1,9 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 
 vi.mock("../../bindings", () => ({
   commands: {
@@ -94,10 +97,12 @@ it("a_refused_non_empty_repo_keeps_the_fields_and_offers_try_again", async () =>
   expect(alert).toHaveTextContent(
     "Couldn't connect the repository: it isn't empty. Use an empty one for your personal vault.",
   );
+  expect(toastTexts()).toEqual(["Couldn't save the repository: That address must be empty"]);
   expect(screen.getByLabelText("Repository address")).toHaveValue(URL);
   expect(onClose).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(toastTexts()).toContain("Saved the repository");
   expect(commands.setPersonalRemote).toHaveBeenLastCalledWith({
     url: URL,
     auth: { type: "Agent" },

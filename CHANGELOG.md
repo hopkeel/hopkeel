@@ -12,7 +12,10 @@ All notable changes to Hopkeel are recorded here. The format follows
   lands, a quiet toast at the bottom right says so: Saved web-1, Renamed web-1 to frontend-1, Moved
   web-2 to databases, Deleted web-2, from the editors and from rename, move and delete in the lists.
   A failure keeps the form open with its error and toasts Couldn't save web-1 with the reason. Toasts
-  go after a few seconds and never reach the notification bell.
+  go after a few seconds and never reach the notification bell. Removals, the repository, two-step
+  codes, a key's passphrase, Add tag and Copy to… / Move to… toast too. A list names three items,
+  then "and 10 more", and a partial failure names only what failed. A name that's taken stays an
+  inline error with no toast.
 - **Rename a member.** On Members & access, an admin can rename anyone from their ⋯ menu (Rename…). The
   name can't be empty or another member's. It's a signed change like any other, and Activity reads
   "Priya renamed marco to Marco Rossi".

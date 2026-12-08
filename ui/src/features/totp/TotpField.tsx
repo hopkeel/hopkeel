@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { commands, type TotpCode, type TotpTarget } from "../../bindings";
-import { errText, mutate, useHosts } from "../../state/hosts";
+import { attempt, errText, mutate, useHosts } from "../../state/hosts";
+import { outcome } from "../../app/toast";
 import { useFirstSecret } from "../vaults/FirstSecret";
 import { InfoTip } from "../../app/InfoTip";
 import { InheritRow } from "../hosts/common";
@@ -43,6 +44,14 @@ function CodeBox({ code, children }: { code: TotpCode; children?: ReactNode }) {
   );
 }
 
+/** Whose code it is, in a toast: the host's or identity's label, or the folder's name. */
+function ownerName(t: TotpTarget): string {
+  const { hosts, identities } = useHosts.getState();
+  if (t.type === "Folder") return t.value.path[t.value.path.length - 1] ?? "the top level";
+  const list: readonly { id: string; label: string }[] = t.type === "Host" ? hosts : identities;
+  return list.find((x) => x.id === t.value)?.label ?? (t.type === "Host" ? "this host" : "this identity");
+}
+
 /** Paste a key or link; the input is a password field, cleared once saved. */
 function PasteKey({
   target,
@@ -56,7 +65,7 @@ function PasteKey({
   const [input, setInput] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const first = useFirstSecret();
-  // Through mutate: the host list refreshes, so the rail card and palette see the new code at once.
+  // Through attempt: the host list refreshes, so the rail card and palette see the new code at once.
   const save = async () => {
     // A secret into a team vault: the first-secret confirm first (owner R2 F5). The key stays with its host or
     // identity, so there is no Personal choice; an identity's hosts widen who reads it, so no one is named.
@@ -76,7 +85,12 @@ function PasteKey({
         return setErr(errText(x));
       }
     }
-    const e = await mutate(() => commands.setTotp(target, input));
+    const name = ownerName(target);
+    const e = outcome(
+      await attempt(() => commands.setTotp(target, input)),
+      `Saved the two-step code for ${name}`,
+      `Couldn't save the two-step code for ${name}`,
+    );
     setErr(e);
     if (e) return;
     setInput("");
@@ -132,6 +146,7 @@ function PasteKey({
 function FillOptions({ target, code, onChange }: { target: TotpTarget; code: TotpCode; onChange: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const set = async (autofill: boolean, autoSend: boolean) => {
+    // A switch: no toast, its own state shows it.
     const e = await mutate(() => commands.setTotpOptions(target, autofill, autoSend));
     setErr(e);
     if (!e) onChange();
@@ -182,7 +197,12 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
   const inherited = code && !own ? { value: formatCode(code.code), from: fromText(code.from) } : null;
   const remove = async () => {
     if (!target) return;
-    const e = await mutate(() => commands.removeTotp(target));
+    const name = ownerName(target);
+    const e = outcome(
+      await attempt(() => commands.removeTotp(target)),
+      `Removed the two-step code for ${name}`,
+      `Couldn't remove the two-step code for ${name}`,
+    );
     setRemoveErr(e);
     if (!e) reload();
   };

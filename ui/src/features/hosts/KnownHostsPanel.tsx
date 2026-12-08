@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { commands, type KnownHostSummary } from "../../bindings";
 import { errText, useInView } from "../../state/hosts";
+import { toast, toastFailed } from "../../app/toast";
 import { knownHostEditItem, useEditScope } from "../../app/editTargets";
 import { Confirm } from "./common";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
@@ -104,8 +105,9 @@ export function KnownHostsPanel() {
             try {
               await commands.deleteKnownHost(del.id);
             } catch (e) {
-              return errText(e);
+              return toastFailed(`Couldn't remove the key for ${addr(del)}`, e);
             }
+            toast(`Removed the key for ${addr(del)}`);
             await load();
             return null;
           }}

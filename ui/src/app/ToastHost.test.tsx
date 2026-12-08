@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useNotices } from "../features/notify/store";
 import { ToastHost } from "./ToastHost";
-import { FAIL_MS, OK_MS, oneLine, outcome, toast, toastFailed, useToasts } from "./toast";
+import { FAIL_MS, OK_MS, names, oneLine, outcome, partly, toast, toastFailed, useToasts } from "./toast";
 import { SaveButton, useSave } from "./useSave";
 
 beforeEach(() => {
@@ -131,4 +131,30 @@ it("typing in the terminal is not an edit: the success stays", () => {
   act(() => toast("Saved web-1"));
   fireEvent.input(screen.getByRole("textbox", { name: "Terminal input" }), { target: { value: "l" } });
   expect(screen.getByText("Saved web-1")).toBeInTheDocument();
+});
+
+it("names up to three, then the rest as a count", () => {
+  expect(names(["web-1"])).toBe("web-1");
+  expect(names(["web-1", "web-2"])).toBe("web-1 and web-2");
+  expect(names(["a", "b", "c"])).toBe("a, b and c");
+  expect(names(["web-1", "web-2", ...Array.from({ length: 10 }, (_, i) => `x${i}`)])).toBe("web-1, web-2 and 10 more");
+});
+
+it("a partial bulk failure names only what failed", () => {
+  const e = { kind: "Io", message: "disk full", details: null };
+  expect(partly("Moved", "move", 5, ["web-2", "web-4"], e)).toBe(
+    "Moved 3 of 5; couldn't move web-2 and web-4: disk full",
+  );
+  expect(partly("Moved", "move", 2, ["web-1", "web-2"], e)).toBe("Couldn't move web-1 and web-2: disk full");
+  expect(partly("Tagged", "tag", 9, ["a", "b", "c", "d", "e"], e)).toBe(
+    "Tagged 4 of 9; couldn't tag a, b and 3 more: disk full",
+  );
+});
+
+it("a taken name stays inline (by its kind, NameTaken); any other Conflict still toasts", () => {
+  const taken = { kind: "NameTaken", message: "prod already exists", details: null };
+  expect(toastFailed("Couldn't rename db", taken)).toBe("prod already exists");
+  expect(useToasts.getState().list).toEqual([]);
+  toastFailed("Couldn't save web-1", { kind: "Conflict", message: "the vault changed meanwhile", details: null });
+  expect(useToasts.getState().list.map((t) => t.text)).toEqual(["Couldn't save web-1: the vault changed meanwhile"]);
 });

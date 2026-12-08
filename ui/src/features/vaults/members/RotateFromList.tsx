@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   commands,
   type KeyType,
@@ -7,8 +7,9 @@ import {
   type VaultSummaryDto,
 } from "../../../bindings";
 import { useHosts } from "../../../state/hosts";
+import { oneLine, toast, toastFailed } from "../../../app/toast";
 import { Modal, isKeyType } from "../../hosts/common";
-import { StepTable, useKeySteps } from "../../hosts/keySteps";
+import { StepTable, stepText, useKeySteps } from "../../hosts/keySteps";
 
 const hostsText = (n: number) => (n === 1 ? "the host" : `the ${n} hosts`);
 const hostCount = (n: number) => `${n} host${n === 1 ? "" : "s"}`;
@@ -40,6 +41,21 @@ export function RotateFromList({
   // Moving to step 3 only once step 1 and 2 ended well (every host switched; a run with no host at all, too).
   if (phase === "adding" && !add.running && add.rows !== null && added) setPhase("added");
   const running = add.running || remove.running;
+  // The removal's outcome, once per run, when its last host has answered.
+  const oldKey = `the old key of ${item.label}`;
+  const told = useRef(false);
+  const removeEnded = phase === "removing" && !remove.running && remove.rows !== null;
+  useEffect(() => {
+    if (!removeEnded) {
+      told.current = false;
+      return;
+    }
+    if (told.current) return;
+    told.current = true;
+    const bad = remove.rows?.find((r) => r.step.type !== "Rotated");
+    if (removed) toast(`Removed ${oldKey}`);
+    else toast(`Couldn't remove ${oldKey}: ${oneLine(remove.err ?? (bad ? stepText(bad.step) : ""))}`, true);
+  }, [removeEnded, removed, remove.rows, remove.err, oldKey]);
   const busy = running && !(add.closable && remove.closable);
 
   const step = (state: "done" | "now" | "todo", num: number, title: string, sub: string) => (
@@ -162,7 +178,13 @@ export function RotateFromList({
                   onClick={() => {
                     setPhase("removing");
                     void remove
-                      .start((ch) => commands.removeOldKey(vault.id, list.removal, item.secret, ch))
+                      .start((ch) =>
+                        // A refused start never runs: its failure is toasted here, the run's outcome above.
+                        commands.removeOldKey(vault.id, list.removal, item.secret, ch).catch((e: unknown) => {
+                          toastFailed(`Couldn't remove ${oldKey}`, e);
+                          throw e;
+                        }),
+                      )
                       .then((ok) => ok || setPhase("added"));
                   }}
                 >

@@ -221,6 +221,7 @@ it("remove_confirm_lists_what_to_rotate_and_names_the_person", async () => {
   await user.click(within(d).getByRole("button", { name: "Remove Marco" }));
   expect(commands.removePerson).toHaveBeenCalledWith("t1", "m");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(toastTexts()).toContain("Removed Marco");
 });
 
 it("remove_confirm_escape_cancels_and_nothing_is_removed", async () => {
@@ -499,6 +500,26 @@ it("an_admin_renames_a_member_and_a_taken_name_is_refused", async () => {
   expect(commands.renameMember).toHaveBeenCalledWith("t1", "m", "Marco Rossi");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(toastTexts()).toContain("Renamed Marco to Marco Rossi");
+});
+
+it("a name core finds taken (a member who arrived meanwhile) stays inline, with no toast", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  vi.mocked(commands.renameMember).mockRejectedValueOnce({
+    kind: "NameTaken",
+    message: "Marco Rossi is already in this vault: pick another name",
+    details: null,
+  });
+  render(<Members vault={vault} />);
+  await user.click(await screen.findByRole("button", { name: "More actions for Marco" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Rename…" }));
+  const box = await screen.findByRole("dialog", { name: "Rename Marco" });
+  const input = within(box).getByRole("textbox", { name: "Name" });
+  await user.clear(input);
+  await user.type(input, "Marco Rossi");
+  await user.click(within(box).getByRole("button", { name: "Rename" }));
+  expect(await within(box).findByRole("alert")).toHaveTextContent("pick another name");
+  expect(toastTexts()).toEqual([]);
 });
 
 /** Review 2026-12-07: names are told apart as core tells them: accents in either case, composed or not; and a name

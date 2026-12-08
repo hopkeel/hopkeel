@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { commands } from "../../bindings";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { Icon } from "../../app/icons";
-import { errText, useHosts } from "../../state/hosts";
+import { useHosts } from "../../state/hosts";
+import { toast, toastFailed } from "../../app/toast";
 import { Confirm } from "../hosts/common";
 import { requestEditor, useUi } from "../../state/ui";
 import { Dot } from "../vaults/Dot";
@@ -144,11 +145,12 @@ export function Vaults() {
           onConfirm={async () => {
             try {
               await commands.removePersonalRemote(true);
-              await refresh();
-              return null;
             } catch (e) {
-              return errText(e);
+              return toastFailed("Couldn't remove the repository", e);
             }
+            toast("Removed the repository");
+            await refresh();
+            return null;
           }}
           onClose={() => setRemoving(null)}
         />

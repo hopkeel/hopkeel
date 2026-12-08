@@ -7,6 +7,7 @@ import {
   type VaultSummaryDto,
 } from "../../../bindings";
 import { errText, useHosts } from "../../../state/hosts";
+import { toast, toastFailed } from "../../../app/toast";
 import { ItemMenu, useItemMenu } from "../../../app/ItemMenu";
 import { refItems, useEditScope } from "../../../app/editTargets";
 import { Confirm } from "../../hosts/common";
@@ -134,13 +135,15 @@ function RemoveRefused({
       onClose={onClose}
       onConfirm={async () => {
         if (!plan) return null;
+        const what = n === 1 ? "the refused change" : `${n} refused changes`;
         try {
           await commands.removeRefusedChanges(v.id, plan.tip, true);
-          onDone();
-          return null;
         } catch (e) {
-          return errText(e);
+          return toastFailed(`Couldn't remove ${what}`, e);
         }
+        toast(`Removed ${what}`);
+        onDone();
+        return null;
       }}
     />
   );

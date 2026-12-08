@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 import type { TotpCode, TotpTarget } from "../../bindings";
 
 vi.mock("../../bindings", () => ({
@@ -62,6 +65,7 @@ it("empty field: a password-type paste input, saved and cleared, and the key nev
   expect(commands.setTotp).toHaveBeenCalledWith(HOST, KEY);
   // The host list refreshes, so the rail card and palette learn the host now has a code.
   await waitFor(() => expect(commands.listHosts).toHaveBeenCalled());
+  expect(toastTexts()).toEqual(["Saved the two-step code for this host"]);
   // Set: the live code, Replace… and Remove; the paste input is gone with its value.
   expect(await screen.findByText("482 913")).toBeInTheDocument();
   expect(screen.getByText("18 s")).toBeInTheDocument();
@@ -103,12 +107,18 @@ it("the note sits behind an info button (tooltip), not under the field", async (
 
 it("input errors show inline and keep the typed value", async () => {
   totpCode.mockResolvedValue(null);
-  vi.mocked(commands.setTotp).mockRejectedValueOnce({ kind: "InvalidInput", message: "codes must have 6 or 8 digits" });
+  vi.mocked(commands.setTotp).mockRejectedValueOnce({
+    kind: "InvalidInput",
+    message: "codes must have 6 or 8 digits",
+    details: null,
+  });
   render(<TotpField target={HOST} />);
   const input = await screen.findByLabelText("Paste key or otpauth:// link");
   await userEvent.type(input, "otpauth://totp/x?secret=A&digits=7{Enter}");
   expect(await screen.findByRole("alert")).toHaveTextContent("codes must have 6 or 8 digits");
   expect(input).toHaveAttribute("aria-invalid", "true");
+  // A refused value is the field's own check: inline, no toast.
+  expect(toastTexts()).toEqual([]);
 });
 
 it("own code: the fill switch and Send automatically save options; Remove removes", async () => {
@@ -120,9 +130,12 @@ it("own code: the fill switch and Send automatically save options; Remove remove
   expect(commands.setTotpOptions).toHaveBeenCalledWith(HOST, true, true);
   await userEvent.click(sw);
   expect(commands.setTotpOptions).toHaveBeenCalledWith(HOST, false, false);
+  // Switches show their own state: no toast.
+  expect(toastTexts()).toEqual([]);
   await userEvent.click(screen.getByRole("button", { name: "Remove one-time code" }));
   expect(commands.removeTotp).toHaveBeenCalledWith(HOST);
   await waitFor(() => expect(commands.listHosts).toHaveBeenCalledTimes(3));
+  expect(toastTexts()).toEqual(["Removed the two-step code for this host"]);
 });
 
 it("an inherited code is shown dimmed with its source, and can be overridden", async () => {
