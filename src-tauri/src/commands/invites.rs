@@ -916,7 +916,12 @@ pub async fn join_vault(
     let parsed = invite::parse_invite_text(&invite)?;
     drop(invite);
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
-    state.join_vault(emitter, parsed, auth, token).await
+    let mut d = state.join_vault(emitter, parsed, auth, token).await?;
+    // A vault added by invite: ask once which account its sign-in is (R02).
+    if let Ok(id) = parse_id(&d.id) {
+        d.account = state.inner().learn_account(id).await;
+    }
+    Ok(d)
 }
 
 #[cfg(test)]

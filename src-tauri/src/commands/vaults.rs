@@ -2970,7 +2970,7 @@ pub async fn set_personal_remote(
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
     let s = state.inner();
     s.set_personal_remote(emitter, form).await?;
-    if let Ok(id) = s.with(|u| Ok(u.vaults.personal().id())) {
+    if let Ok(id) = blocking(s, |s| s.with(|u| Ok(u.vaults.personal().id()))).await {
         s.learn_account(id).await;
     }
     Ok(())
