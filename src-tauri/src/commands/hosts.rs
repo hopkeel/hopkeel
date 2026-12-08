@@ -3672,7 +3672,7 @@ mod tests {
         assert!(s.check_new_folder(pv(&s), path(&["prod", "db"])).is_ok());
         assert!(s.check_new_folder(pv(&s), path(&["staging"])).is_ok());
         let e = s.check_new_folder(pv(&s), path(&["Prod"])).unwrap_err();
-        assert_eq!(e.kind, "Conflict");
+        assert_eq!(e.kind, "NameTaken");
         assert!(
             e.message.contains("already exists as prod"),
             "{}",

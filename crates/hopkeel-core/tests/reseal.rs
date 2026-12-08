@@ -2561,7 +2561,7 @@ fn an_admin_renames_a_member_and_the_name_must_be_free() {
     );
     let ana = t.v.policy().member(t.ana.ks.person()).unwrap().name.clone();
     let e = t.v.rename_member(marco, &ana.to_uppercase()).unwrap_err();
-    assert_eq!(e.kind(), "Conflict", "{e}");
+    assert_eq!(e.kind(), "NameTaken", "{e}");
     assert!(e.to_string().contains(&ana), "{e}");
     let e = t.v.rename_member(marco, " \u{202e} ").unwrap_err();
     assert_eq!(e.kind(), "InvalidInput", "{e}");
@@ -2573,13 +2573,13 @@ fn an_admin_renames_a_member_and_the_name_must_be_free() {
     t.v.rename_member(ana_id, "\u{c9}mile").unwrap();
     for same in ["\u{e9}mile", "E\u{301}mile", "e\u{301}MILE"] {
         let e = t.v.rename_member(marco, same).unwrap_err();
-        assert_eq!(e.kind(), "Conflict", "{same:?}: {e}");
+        assert_eq!(e.kind(), "NameTaken", "{same:?}: {e}");
     }
     // A name stored as typed in NFD is compared, and kept, in NFC.
     t.v.rename_member(marco, "Zo\u{eb}").unwrap();
     assert_eq!(
         t.v.rename_member(ana_id, "zoe\u{308}").unwrap_err().kind(),
-        "Conflict"
+        "NameTaken"
     );
     t.v.rename_member(marco, "Jose\u{301}").unwrap();
     assert_eq!(t.v.policy().member(marco).unwrap().name, "Jos\u{e9}");

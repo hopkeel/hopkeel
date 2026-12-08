@@ -348,7 +348,7 @@ impl Vault {
             .iter()
             .find(|o| o.id != person && name_key(&o.name) == name_key(&name))
         {
-            return Err(CoreError::Conflict(format!(
+            return Err(CoreError::NameTaken(format!(
                 "{} is already in this vault: pick another name",
                 o.name
             )));

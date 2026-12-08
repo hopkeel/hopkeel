@@ -22,6 +22,10 @@ pub enum CoreError {
     NotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    /// A name already used where names must differ (a sibling folder, a member): the form's own check, so the UI
+    /// keeps it inline. Kept apart from `Conflict`, which is also "the vault changed meanwhile".
+    #[error("{0}")]
+    NameTaken(String),
     /// Arguments that can never work together (e.g. the same item listed twice).
     #[error("invalid input: {0}")]
     InvalidInput(String),
@@ -106,6 +110,7 @@ impl CoreError {
             CoreError::JumpCycle(_) => "JumpCycle",
             CoreError::NotFound(_) => "NotFound",
             CoreError::Conflict(_) => "Conflict",
+            CoreError::NameTaken(_) => "NameTaken",
             CoreError::InvalidInput(_) => "InvalidInput",
             CoreError::WrongPassphrase => "WrongPassphrase",
             CoreError::KeyFileDamaged(_) => "KeyFileDamaged",
