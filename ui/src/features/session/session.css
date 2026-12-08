@@ -45,14 +45,11 @@
   height: 12px;
 }
 
-/* The finished toast: bottom right, on whole pixels (fixed px offsets and width). */
+/* The finished toast: in the toast host (app/toast.css), bottom right, on whole pixels (fixed px width). */
 .fin-toast {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 30;
   box-sizing: border-box;
-  width: min(340px, calc(100% - 40px));
+  width: 340px;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 4px;

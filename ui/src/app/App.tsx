@@ -73,6 +73,7 @@ import { BAR_COLLAPSED, LeftBar } from "./LeftBar";
 import { rememberClosed, watchUnseen } from "./sessionMarks";
 import { watchTasks } from "../features/session/finished";
 import { FinishedToast } from "../features/session/FinishedToast";
+import { ToastHost } from "./ToastHost";
 import { watchVaultColours } from "../features/vaults/colours";
 import { setSetting, useSettings } from "../state/tabs";
 import { runCommand } from "../features/palette/commands";
@@ -310,7 +311,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <CloseConfirm onClose={closeNow} />
       <BroadcastDialog />
       <PasteDialog />
-      <FinishedToast />
+      <ToastHost>
+        <FinishedToast />
+      </ToastHost>
     </div>
   );
 }

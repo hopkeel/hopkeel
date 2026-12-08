@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { commands, type SnippetDto } from "../../bindings";
-import { errText, useCreateTarget } from "../../state/hosts";
+import { useCreateTarget } from "../../state/hosts";
 import { useSnippets } from "../../state/snippets";
 import { Confirm, SavedIn } from "../hosts/common";
+import { toast, toastFailed } from "../../app/toast";
+import { SaveButton, useSave } from "../../app/useSave";
 
 /** Create, edit or delete a snippet. `snippet` null is a new one; the parent keys this by snippet id. `asking`: the
  * delete confirm is open (the list's context menu opens it too). */
@@ -33,12 +35,15 @@ export function SnippetEditor({
   // first edit it keeps the vault it had then, so a vault switch never moves typed work (R1 review F1, round 2 R1-1).
   const { id: createIn, block } = useCreateTarget(!snippet && !label && !body);
   const [err, setErr] = useState<string | null>(null);
-  async function run(f: () => Promise<string | null>) {
+  const save = useSave();
+  async function run(f: () => Promise<string | null>, ok: string, fail: string) {
     setErr(null);
     try {
-      onDone(await f());
+      const id = await f();
+      toast(ok);
+      onDone(id);
     } catch (e) {
-      setErr(errText(e));
+      setErr(toastFailed(fail, e));
     } finally {
       await refresh();
     }
@@ -49,8 +54,13 @@ export function SnippetEditor({
       aria-label={snippet ? `Edit snippet ${snippet.label}` : "New snippet"}
       onSubmit={(e) => {
         e.preventDefault();
-        void run(() =>
-          commands.saveSnippet({ id: snippet?.id ?? null, vault_id: snippet?.vault_id ?? createIn, label, body }),
+        void save.run(() =>
+          run(
+            () =>
+              commands.saveSnippet({ id: snippet?.id ?? null, vault_id: snippet?.vault_id ?? createIn, label, body }),
+            `Saved ${label}`,
+            `Couldn't save ${label}`,
+          ),
         );
       }}
     >
@@ -92,20 +102,19 @@ export function SnippetEditor({
             action="Delete"
             onConfirm={async () => {
               // run shows a refusal in the editor; the dialog closes either way.
-              await run(async () => (await commands.deleteSnippet(snippet.id), null));
+              await run(
+                async () => (await commands.deleteSnippet(snippet.id), null),
+                `Deleted ${snippet.label}`,
+                `Couldn't delete ${snippet.label}`,
+              );
               return null;
             }}
             onClose={() => setAsking(false)}
           />
         )}
-        <button
-          type="submit"
-          className="btn btn-primary"
-          disabled={!snippet && !!block}
-          title={(!snippet && block) || undefined}
-        >
+        <SaveButton saving={save.saving} disabled={!snippet && !!block} title={(!snippet && block) || undefined}>
           {snippet ? "Save" : "Create snippet"}
-        </button>
+        </SaveButton>
       </div>
     </form>
   );
