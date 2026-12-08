@@ -3451,6 +3451,47 @@ mod tests {
         }
     }
 
+    /// T9d (A): a team vault value not sealed to this device (a paired device the vault hasn't
+    /// added) is NotInVault in plain words, naming the vault and its admin, not age's raw error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_team_value_not_sealed_to_this_device_says_who_can_add_it() {
+        let (_dirs, s, _, team) = personal_and_team().await;
+        let mut f = host_form("db");
+        f.vault_id = Some(team.clone());
+        f.env = BTreeMap::from([("DB_PASSWORD".into(), seal_new("s3cret"))]);
+        let id = s.save_host(f).unwrap();
+        let sec = s.get_host(id.clone()).unwrap().env["DB_PASSWORD"]
+            .keep
+            .clone()
+            .unwrap();
+        // Sealed again for someone else only, as it is on a device the vault hasn't added.
+        let elsewhere = age::x25519::Identity::generate().to_public();
+        let blob = hopkeel_core::crypto::secrets::seal(
+            &secrecy::SecretSlice::from(b"s3cret".to_vec()),
+            &[elsewhere],
+        )
+        .unwrap();
+        let file = s
+            .paths
+            .teams
+            .join(&team)
+            .join("secrets")
+            .join(format!("{sec}.age"));
+        assert!(file.exists(), "{file:?}");
+        std::fs::write(file, blob).unwrap();
+        let me = s.with(|u| Ok(u.keys.device_name().to_owned())).unwrap();
+        let e = s
+            .sealed_env_value(EnvOwner::Host(id), "DB_PASSWORD".into())
+            .unwrap_err();
+        assert_eq!(e.kind, "NotInVault");
+        assert_eq!(
+            e.message,
+            format!(
+                "This device isn't in ARIA yet. {me} can add it from Settings › Devices on their computer."
+            )
+        );
+    }
+
     /// P94/P100: a sealed variable is sealed on save, comes back as an id only, survives a rename,
     /// is read (for the backend copy) only for its owner, and its secret goes when replaced, unsealed or removed.
     #[tokio::test]

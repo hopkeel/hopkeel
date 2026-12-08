@@ -78,6 +78,10 @@ pub enum CoreError {
     /// This device is not listed in the team vault's members: it is open read-only.
     #[error("this device is not a member of the vault")]
     NotAMember,
+    /// This device can't open the vault's secrets: they aren't sealed to it (a paired device the
+    /// team vault hasn't added yet). `admins` names who can add it; empty when unknown.
+    #[error("This device isn't in {vault} yet. {} can add it from Settings › Devices on their computer.", who(.admins))]
+    NotInVault { vault: String, admins: Vec<String> },
     /// The vault's policy does not let this device make the change (an admin-only action).
     #[error("not allowed: {0}")]
     Forbidden(String),
@@ -129,12 +133,22 @@ impl CoreError {
             CoreError::Unavailable(_) => "Unavailable",
             CoreError::Remote(_) => "Remote",
             CoreError::NotAMember => "NotAMember",
+            CoreError::NotInVault { .. } => "NotInVault",
             CoreError::Forbidden(_) => "Forbidden",
             CoreError::WaitingToSend(_) => "WaitingToSend",
             CoreError::SignInNeeded => "SignInNeeded",
             CoreError::Guac(_) => "Guac",
             CoreError::Internal(_) => "Internal",
         }
+    }
+}
+
+/// "Priya", "Priya and Marco", "Priya, Marco and Sam"; "An admin" when none are known.
+fn who(names: &[String]) -> String {
+    match names {
+        [] => "An admin".into(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -155,6 +169,25 @@ pub type Result<T> = std::result::Result<T, CoreError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn not_in_vault_names_the_vault_and_its_admins() {
+        let e = |admins: &[&str]| {
+            CoreError::NotInVault {
+                vault: "Platform team".into(),
+                admins: admins.iter().map(|&a| a.to_owned()).collect(),
+            }
+            .to_string()
+        };
+        let head = "This device isn't in Platform team yet.";
+        let tail = "can add it from Settings › Devices on their computer.";
+        assert_eq!(
+            e(&["Priya", "Marco", "Sam"]),
+            format!("{head} Priya, Marco and Sam {tail}")
+        );
+        assert_eq!(e(&["Priya"]), format!("{head} Priya {tail}"));
+        assert_eq!(e(&[]), format!("{head} An admin {tail}"));
+    }
 
     #[test]
     fn io_error_converts() {

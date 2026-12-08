@@ -72,6 +72,14 @@ test("no retry after host key mismatch or rejection, or a route that cannot be b
   }
 });
 
+test("no retry when this device isn't in the host's vault yet: only an admin adding it helps", () => {
+  const id = drop();
+  vi.advanceTimersByTime(2000);
+  fail(id, "NotInVault");
+  expect(vi.getTimerCount()).toBe(0);
+  expect(sess(id)?.attempt).toBe(1);
+});
+
 test("close cancels pending retry", () => {
   const id = drop();
   st().close(id);

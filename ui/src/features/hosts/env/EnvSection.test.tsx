@@ -107,6 +107,15 @@ it("Copy as .env copies plain values only; sealed ones are named in comments", a
   expect(await screen.findByText("Copied 1 variable · 2 sealed not included")).toBeInTheDocument();
 });
 
+it("Copy on a device the team vault hasn't added says so in full, naming every admin", async () => {
+  const message =
+    "This device isn't in Platform infrastructure team yet. Priya Raman, Marco Rossi and Sam Okafor can add it from Settings › Devices on their computer.";
+  vi.mocked(commands.copyEnvValue).mockRejectedValueOnce({ kind: "NotInVault", message, details: null });
+  render(<Harness env={PW} />);
+  await userEvent.click(screen.getByRole("button", { name: "Copy PGPASSWORD" }));
+  expect(await screen.findByText(message)).toBeInTheDocument();
+});
+
 it("a stored sealed value stays masked: no Reveal, Copy goes through the backend, typing replaces it", async () => {
   render(<Harness env={PW} />);
   const field = screen.getByLabelText("Value of PGPASSWORD, sealed");

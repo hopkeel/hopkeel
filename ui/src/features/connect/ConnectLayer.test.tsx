@@ -190,6 +190,16 @@ it("Edit route opens the host editor on this host", async () => {
   off();
 });
 
+it("a host whose vault hasn't added this device says so plainly, naming the admins", () => {
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  render(<Layer id={id} />);
+  const message =
+    "This device isn't in Platform team yet. Priya and Marco can add it from Settings › Devices on their computer.";
+  act(() => useSessions.getState().fail(id, { kind: "NotInVault", message }));
+  expect(screen.getByText(message)).toBeInTheDocument();
+  expect(screen.queryByText(/crypto error|No matching keys/)).toBeNull();
+});
+
 it("a quick connect has no Edit route and takes its hop's name from the backend", () => {
   const id = useSessions.getState().open({ quick: "edge" }, "edge");
   const { container } = render(<Layer id={id} />);

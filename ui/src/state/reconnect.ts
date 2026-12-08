@@ -6,7 +6,7 @@ export const DELAYS = [2000, 4000, 8000, 16000, 30000, 30000];
 /**
  * Connect errors a retry cannot fix and should not repeat: auth rejected, a host key that changed or was refused,
  * a prompt the user cancelled, an unusable key, a locked vault, and a route that cannot be built (a host or key
- * that is gone, a reference to nothing, a jump cycle).
+ * that is gone, a reference to nothing, a jump cycle), and a vault whose secrets aren't sealed to this device yet.
  */
 const PERMANENT = new Set([
   "AuthFailed",
@@ -18,6 +18,7 @@ const PERMANENT = new Set([
   "NotFound",
   "DanglingRef",
   "JumpCycle",
+  "NotInVault",
 ]);
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>();

@@ -106,6 +106,20 @@ mod tests {
     }
 
     #[test]
+    fn a_device_not_in_the_vault_is_its_own_kind_in_plain_words() {
+        let e: AppError = CoreError::NotInVault {
+            vault: "Platform team".into(),
+            admins: vec!["Priya".into(), "Marco".into()],
+        }
+        .into();
+        assert_eq!(e.kind, "NotInVault");
+        assert_eq!(
+            e.message,
+            "This device isn't in Platform team yet. Priya and Marco can add it from Settings › Devices on their computer."
+        );
+    }
+
+    #[test]
     fn mismatch_serialises_details_and_others_null() {
         let e: AppError = CoreError::HostKeyMismatch(Box::new(hopkeel_core::Mismatch {
             hop: "bastion".into(),

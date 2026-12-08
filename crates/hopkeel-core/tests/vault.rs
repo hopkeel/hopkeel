@@ -2547,6 +2547,38 @@ mod team_open {
     }
 
     #[test]
+    fn a_secret_not_sealed_to_this_device_names_the_vault_and_its_admins() {
+        let (_ka, admin) = keys("admin");
+        let (_km, marco) = keys("marco");
+        let (d, _, _) = with_marco(&admin, &marco);
+        let (mut v, _) = Vault::open_clone(d.path(), Some(admin.clone()), None).unwrap();
+        let (sid, _) = v
+            .put_secret(SecretString::from("s3cret"), &[admin.age_recipient()])
+            .unwrap();
+        drop(v);
+        // A device the vault hasn't added: nothing is sealed to it.
+        let (_kn, new) = keys("marco-desktop");
+        let (v, _) = Vault::open_clone(d.path(), Some(new.clone()), None).unwrap();
+        let e = v.get_secret(sid, &new).unwrap_err();
+        assert_eq!(e.kind(), "NotInVault");
+        assert_eq!(
+            e.to_string(),
+            "This device isn't in team yet. admin can add it from Settings › Devices on their computer."
+        );
+    }
+
+    #[test]
+    fn a_personal_secret_not_sealed_to_this_device_stays_a_crypto_error() {
+        let (_ka, me) = keys("laptop");
+        let (_kb, other) = keys("desktop");
+        let (_d, mut v) = new_vault();
+        let (sid, _) = v
+            .put_secret(SecretString::from("s3cret"), &[me.age_recipient()])
+            .unwrap();
+        assert_eq!(v.get_secret(sid, &other).unwrap_err().kind(), "Crypto");
+    }
+
+    #[test]
     fn a_non_admin_cannot_start_a_non_ascii_folder_in_a_team_vault() {
         let (_ka, admin) = keys("admin");
         let (_km, marco) = keys("marco");

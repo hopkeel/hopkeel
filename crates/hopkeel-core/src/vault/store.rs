@@ -2064,8 +2064,30 @@ impl Vault {
         self.commit("secret", "delete", vec![rel], Some(id.to_string()))
     }
 
+    /// A team vault secret not sealed to this device is `NotInVault`, naming the vault and its
+    /// admins (a paired device the vault hasn't added yet).
     pub fn get_secret(&self, id: EntityId, ks: &crate::crypto::KeyStore) -> Result<SecretString> {
-        self.get_secret_with(id, ks.device_identity())
+        if !self.team {
+            return self.get_secret_with(id, ks.device_identity());
+        }
+        match crate::crypto::secrets::opened(&self.secret_blob(id)?, ks.device_identity())? {
+            Some(plain) => utf8_secret(&plain),
+            None => Err(CoreError::NotInVault {
+                vault: self.name().to_owned(),
+                admins: self
+                    .admin_policy()
+                    .members
+                    .iter()
+                    .filter(|m| m.role == crate::policy::Role::Admin && !m.name.is_empty())
+                    .map(|m| m.name.clone())
+                    .collect(),
+            }),
+        }
+    }
+
+    fn secret_blob(&self, id: EntityId) -> Result<Vec<u8>> {
+        self.guard
+            .read(&PathBuf::from(SECRETS_DIR).join(format!("{id}.age")))
     }
 
     /// `get_secret` opened with `identity` (recovery reads the sync token with the recovery key).
@@ -2074,14 +2096,8 @@ impl Vault {
         id: EntityId,
         identity: &age::x25519::Identity,
     ) -> Result<SecretString> {
-        let blob = self
-            .guard
-            .read(&PathBuf::from(SECRETS_DIR).join(format!("{id}.age")))?;
-        let plain = crate::crypto::secrets::open(&blob, identity)?;
-        // from_utf8 error carries the bytes back; drop it into a generic error.
-        let s = std::str::from_utf8(plain.expose_secret())
-            .map_err(|_| CoreError::Crypto("secret is not valid UTF-8".into()))?;
-        Ok(SecretString::from(s.to_owned()))
+        let plain = crate::crypto::secrets::open(&self.secret_blob(id)?, identity)?;
+        utf8_secret(&plain)
     }
 
     /// Re-seal every `secrets/*.age` to `recipients` as one mutation and one commit.
@@ -2735,6 +2751,13 @@ impl Vault {
         let p = self.views.delete(&self.guard, id)?;
         self.commit("view", "delete", p, None)
     }
+}
+
+/// An opened secret as text. from_utf8's error carries the bytes back; drop it into a generic one.
+fn utf8_secret(plain: &SecretSlice<u8>) -> Result<SecretString> {
+    let s = std::str::from_utf8(plain.expose_secret())
+        .map_err(|_| CoreError::Crypto("secret is not valid UTF-8".into()))?;
+    Ok(SecretString::from(s.to_owned()))
 }
 
 /// Removes `dir` and its subdirectories that hold nothing, deepest first; anything else stays.
