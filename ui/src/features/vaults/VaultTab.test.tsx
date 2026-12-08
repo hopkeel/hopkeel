@@ -156,10 +156,9 @@ it("settings_say_which_account_the_vault_signs_in_as", async () => {
     settings({ auth: { type: "CredentialHelper" }, account: "priya" }),
   );
   render(<VaultTab />);
-  expect(await screen.findByText("priya")).toBeInTheDocument();
-  expect(
-    screen.getByText(/signed in as last time\. Your other computers may be signed in as someone else\./),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("(last time: priya)")).toBeInTheDocument();
+  expect(screen.getByText(/Whatever account git on this computer is signed in as/)).toBeInTheDocument();
+  expect(screen.getByText("Your other computers may be signed in as someone else.")).toBeInTheDocument();
 });
 
 it("settings_member_name_is_read_only_with_reason", async () => {

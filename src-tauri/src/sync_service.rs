@@ -399,8 +399,9 @@ pub async fn round(
     })
     .await?;
     let res = s.sync_vault(emitter.clone(), id, op).await;
-    // A round the person started may have run git's credential helper: ask its account once (R02).
-    if op != Op::Background && res.is_ok() {
+    // A round the person started may have run git's credential helper: ask its account once
+    // (R02), a refused send too, since the helper's sign-in was accepted for it to be refused.
+    if op != Op::Background {
         s.learn_helper_account(id).await;
     }
     for j in s.joins.take_fresh() {
