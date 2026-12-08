@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { IS_MAC, IS_WINDOWS } from "../../app/platform";
 import { checkNow, install, useUpdates } from "./updates";
-import { openWhatsNew } from "./whatsNew";
+import { openWhatsNew } from "./whatsNewState";
 
 const OS = IS_MAC ? "macOS" : IS_WINDOWS ? "Windows" : "Linux";
 

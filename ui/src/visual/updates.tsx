@@ -3,7 +3,7 @@
 // check_update answers in visual/ipc.ts (updateResult).
 import type { UpdateCheck } from "../bindings";
 import { useUpdates } from "../features/updates/updates";
-import { LAST_KEY } from "../features/updates/whatsNew";
+import { LAST_KEY } from "../features/updates/whatsNewState";
 import { useUi } from "../state/ui";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };

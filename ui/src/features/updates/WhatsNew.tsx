@@ -3,7 +3,7 @@ import { Fragment } from "react";
 import { DIALOG_MODAL } from "../prompts/dialog";
 import { longDate } from "./changelog";
 import { Notes } from "./Notes";
-import { closeWhatsNew, useWhatsNew } from "./whatsNew";
+import { closeWhatsNew, useWhatsNew } from "./whatsNewState";
 import "../prompts/prompts.css";
 import "./updates.css";
 
