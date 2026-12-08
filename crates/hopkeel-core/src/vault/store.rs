@@ -924,10 +924,18 @@ impl Vault {
             Err(e) => return Err(e.into()),
         };
         let mut out = vec![];
+        // A name pointing at a secret a host, key or identity uses is never a token: it would be sent to a server
+        // as a password (defence in depth; secrets carry no kind, but a token is named by nothing in the tree).
+        let readers = crate::policy::Readers::new(&self.policy, self)?;
         for e in rd {
             let name = e?.file_name().to_string_lossy().into_owned();
-            if let Some(id) = name.strip_suffix(".toml").and_then(|n| n.parse().ok()) {
-                out.push(id);
+            if let Some(id) = name
+                .strip_suffix(".toml")
+                .and_then(|n| n.parse::<EntityId>().ok())
+            {
+                if !readers.in_use(id) {
+                    out.push(id);
+                }
             }
         }
         out.sort();
@@ -969,13 +977,34 @@ impl Vault {
         vault: &EntityId,
         secret: Option<&EntityId>,
     ) -> Result<Vec<PathBuf>> {
-        let now = self.tokens_of(vault)?;
+        self.set_tokens_of(vault, secret.map(std::slice::from_ref).unwrap_or_default())
+    }
+
+    /// Make exactly `secrets` the tokens named for `vault` (an undo puts back the set it found),
+    /// and commit it (joins an open batch).
+    pub fn set_tokens_of(
+        &mut self,
+        vault: &EntityId,
+        secrets: &[EntityId],
+    ) -> Result<Vec<PathBuf>> {
+        let dir = Path::new(TOKEN_DIR).join(vault.to_string());
+        let on_disk: Vec<EntityId> = match std::fs::read_dir(self.guard.root.join(&dir)) {
+            Ok(rd) => rd
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .strip_suffix(".toml")
+                        .and_then(|n| n.parse().ok())
+                })
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(e.into()),
+        };
         let mut paths = vec![];
-        for t in now.iter().filter(|t| Some(*t) != secret) {
+        for t in on_disk.iter().filter(|t| !secrets.contains(t)) {
             self.guard.writable()?;
-            let rel = Path::new(TOKEN_DIR)
-                .join(vault.to_string())
-                .join(format!("{t}.toml"));
+            let rel = dir.join(format!("{t}.toml"));
             self.guard.remove(&rel)?;
             paths.extend(self.commit(
                 "vaults",
@@ -984,8 +1013,16 @@ impl Vault {
                 Some("team vault token".into()),
             )?);
         }
-        if let Some(s) = secret {
-            paths.extend(self.add_token_of(vault, s)?);
+        for s in secrets.iter().filter(|s| !on_disk.contains(s)) {
+            self.guard.writable()?;
+            let rel = dir.join(format!("{s}.toml"));
+            self.guard.write(&rel, String::new())?;
+            paths.extend(self.commit(
+                "vaults",
+                "update",
+                vec![rel],
+                Some("team vault token".into()),
+            )?);
         }
         Ok(paths)
     }

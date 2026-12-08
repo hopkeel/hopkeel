@@ -1190,7 +1190,8 @@ impl AppState {
                 ));
             }
             let old_list = u.vaults.personal().team_list()?;
-            let old_token = u.vaults.personal().token_of(&id)?;
+            // Every token named so far, a pending choice included: kept as found, put back by the undo.
+            let old_tokens = u.vaults.personal().tokens_of(&id)?;
             // A line another device of this person wrote (M3-R13) is replaced by this one.
             let mut list = old_list.clone();
             list.retain(|l| l.id != id);
@@ -1211,8 +1212,8 @@ impl AppState {
                         Signin::Identity(id) => Auth::Identity { id: *id },
                         Signin::CredentialHelper => Auth::CredentialHelper,
                         Signin::Token(t) => {
-                            // The named token itself when it is the one given: one copy for all.
-                            let same = old_token.filter(|n| {
+                            // A named token itself when it is the one given: one copy for all.
+                            let same = old_tokens.iter().copied().find(|n| {
                                 v.get_secret(*n, &u_keys).is_ok_and(|o| {
                                     secrecy::ExposeSecret::expose_secret(&o)
                                         == secrecy::ExposeSecret::expose_secret(t)
@@ -1222,8 +1223,9 @@ impl AppState {
                                 Some(n) => n,
                                 None => v.put_secret(t.clone(), &recipients)?.0,
                             };
-                            // Every device of this person signs in with it (owner ruling S(c)).
-                            v.set_token_of(&id, Some(&secret))?;
+                            // Named for every device of this person (owner ruling S(c)), beside any already
+                            // named: a different one makes it the person's choice, never a silent swap.
+                            v.add_token_of(&id, &secret)?;
                             Auth::Token { secret }
                         }
                     };
@@ -1244,10 +1246,10 @@ impl AppState {
                     |v| {
                         if let Auth::Token { secret } = auth {
                             // Never the named token this reused: other devices sign in with it.
-                            if Some(*secret) != old_token {
+                            if !old_tokens.contains(secret) {
                                 v.delete_secret(*secret)?;
                             }
-                            v.set_token_of(&id, old_token.as_ref())?;
+                            v.set_tokens_of(&id, &old_tokens)?;
                         }
                         v.put_team_list(&old_list)?;
                         Ok(())
@@ -1824,20 +1826,21 @@ impl AppState {
                             v.delete_secret(*secret)?;
                         }
                     }
-                    // The token every device of this person uses follows the change; the one it
-                    // replaces goes (owner ruling S(c)).
+                    // This computer's name follows the change (owner ruling S(c)): its old token (deleted
+                    // above) gives way to the new one; a name another device left pending stays, so a
+                    // choice still waiting is never settled here.
                     let now = match &auth {
                         Auth::Token { secret } => Some(*secret),
                         _ => None,
                     };
-                    if let Some(shared) = v.token_of(&id)? {
-                        let gone = Some(shared) != now
-                            && !matches!(&old.auth, Auth::Token { secret } if *secret == shared);
-                        if gone {
-                            v.delete_secret(shared)?;
-                        }
-                    }
-                    v.set_token_of(&id, now.as_ref())?;
+                    let was = match &old.auth {
+                        Auth::Token { secret } => Some(*secret),
+                        _ => None,
+                    };
+                    let mut names = v.tokens_of(&id)?;
+                    names.retain(|t| Some(*t) != was);
+                    names.extend(now.filter(|n| !names.contains(n)));
+                    v.set_tokens_of(&id, &names)?;
                     for l in list.iter_mut().filter(|l| l.id == id) {
                         l.name = name.clone();
                         l.auth_kind = auth.kind().to_owned();
@@ -1859,8 +1862,10 @@ impl AppState {
     }
 
     /// Owner ruling S(c), on this computer: a token none of the person's devices named yet is named
-    /// for all of them; a token another device named alone replaces this computer's own copy; two
-    /// or more named come back for the person to choose. One commit for the whole pass.
+    /// for all of them. A token another device named takes over only once this computer's own copy is
+    /// gone (deleted where the person chose or replaced it) and it opens here; while this computer's
+    /// copy is still there, or two or more are named, the person chooses. Nothing is deleted here.
+    /// One commit for the whole pass.
     pub fn token_moves(&self) -> Result<TokenMovesDto> {
         self.with(|u| {
             let mut reg = Registry::load(&self.paths.registry)?;
@@ -1890,47 +1895,61 @@ impl AppState {
                 let Auth::Token { secret: own } = e.auth else {
                     continue;
                 };
-                let named = u.vaults.personal().tokens_of(&e.id)?;
-                plan.push((e.id, own, named, name_of(e.id)));
+                let p = u.vaults.personal();
+                let named = p.tokens_of(&e.id)?;
+                let opens = |t: EntityId| p.get_secret(t, &u.keys).is_ok();
+                let own_here = opens(own);
+                let named_here: Vec<EntityId> =
+                    named.iter().copied().filter(|t| opens(*t)).collect();
+                plan.push((e.id, own, own_here, named, named_here, name_of(e.id)));
             }
             let p = u.vaults.personal_mut();
             p.batch(
                 |_| "vaults: team vault tokens follow you".to_string(),
                 |v| {
-                    for (id, own, named, name) in &plan {
-                        match named.as_slice() {
-                            [] => {
+                    for (id, own, own_here, named, named_here, name) in &plan {
+                        let choose =
+                            |tokens: Vec<EntityId>, this: Option<EntityId>| TokenChoiceDto {
+                                vault_id: id.to_string(),
+                                name: name.clone(),
+                                tokens: tokens.iter().map(ToString::to_string).collect(),
+                                this_computer: this.map(|t| t.to_string()),
+                            };
+                        match (named.as_slice(), *own_here) {
+                            // Only this computer knew which secret it was: named for every device.
+                            ([], true) => {
                                 v.add_token_of(id, own)?;
                                 out.moved.push(name.clone());
                             }
-                            [one] if one == own => {}
-                            [one] if !named.contains(own) => adopt.push((*id, *own, *one)),
-                            _ => {
-                                let mut tokens: Vec<String> =
-                                    named.iter().map(ToString::to_string).collect();
-                                let this = named.contains(own).then(|| own.to_string());
-                                if let Some(t) = &this {
-                                    tokens.retain(|x| x != t);
-                                    tokens.insert(0, t.clone());
+                            ([one], _) if one == own => {}
+                            // This computer's copy is gone: the one named takes over once it opens here.
+                            ([one], false) => {
+                                if named_here.contains(one) {
+                                    adopt.push((*id, *one));
                                 }
-                                out.choose.push(TokenChoiceDto {
-                                    vault_id: id.to_string(),
-                                    name: name.clone(),
-                                    tokens,
-                                    this_computer: this,
-                                });
+                            }
+                            // This computer's working copy and another named: the person chooses; nothing goes.
+                            (_, true) => {
+                                let mut tokens = vec![*own];
+                                tokens.extend(named_here.iter().filter(|t| *t != own));
+                                if tokens.len() > 1 {
+                                    out.choose.push(choose(tokens, Some(*own)));
+                                }
+                            }
+                            (_, false) => {
+                                if named_here.len() > 1 {
+                                    out.choose.push(choose(named_here.clone(), None));
+                                } else if let [one] = named_here.as_slice() {
+                                    adopt.push((*id, *one));
+                                }
                             }
                         }
-                    }
-                    // Another device's token is the one: this computer's copy goes.
-                    for (_, own, _) in &adopt {
-                        v.delete_secret(*own)?;
                     }
                     Ok(())
                 },
             )?;
             if !adopt.is_empty() {
-                for (id, _, one) in &adopt {
+                for (id, one) in &adopt {
                     if let Some(e) = reg.get_mut(*id) {
                         e.auth = Auth::Token { secret: *one };
                     }
@@ -1946,25 +1965,42 @@ impl AppState {
     pub fn choose_token(&self, vault_id: String, secret: String) -> Result<()> {
         let (id, pick) = (parse_id(&vault_id)?, parse_id(&secret)?);
         self.with(|u| {
+            let mut reg = Registry::load(&self.paths.registry)?;
+            let own = match reg.get(id).map(|e| &e.auth) {
+                Some(Auth::Token { secret }) => Some(*secret),
+                _ => None,
+            };
             let named = u.vaults.personal().tokens_of(&id)?;
-            if !named.contains(&pick) {
+            if !named.contains(&pick) && own != Some(pick) {
                 return Err(AppError::invalid("that token isn't one of this vault's"));
             }
-            u.vaults.personal_mut().batch(
-                |_| "vaults: choose a team vault's token".to_string(),
-                |v| {
-                    for t in named.iter().filter(|t| **t != pick) {
-                        v.delete_secret(*t)?;
-                    }
-                    v.set_token_of(&id, Some(&pick))?;
-                    Ok(())
-                },
-            )?;
-            let mut reg = Registry::load(&self.paths.registry)?;
+            if u.vaults.personal().get_secret(pick, &u.keys).is_err() {
+                return Err(AppError::new(
+                    "Conflict",
+                    "this computer can't open that token yet: sync, then choose again",
+                ));
+            }
+            // The registry first: a failed save leaves it pointing at a token that still exists.
             if let Some(e) = reg.get_mut(id) {
                 e.auth = Auth::Token { secret: pick };
                 reg.save(&self.paths.registry)?;
             }
+            u.vaults.personal_mut().batch(
+                |_| "vaults: choose a team vault's token".to_string(),
+                |v| {
+                    v.set_token_of(&id, Some(&pick))?;
+                    let others: std::collections::BTreeSet<EntityId> = named
+                        .iter()
+                        .chain(own.as_ref())
+                        .copied()
+                        .filter(|t| *t != pick)
+                        .collect();
+                    for t in others {
+                        v.delete_secret(t)?;
+                    }
+                    Ok(())
+                },
+            )?;
             Ok(())
         })
     }
@@ -2167,9 +2203,10 @@ impl AppState {
     /// `Op::Background` never prompts; `Op::PushMine` first force-pushes the admin's trusted head
     /// (M3-R11). One round per vault at a time is the caller's (`sync_service::round`).
     /// How a registry remote signs in; a sealed token is opened from the personal vault.
-    /// Entry `e`'s sign-in. A token is the one the personal vault names for every device of this
-    /// person (owner ruling S(c)); this computer's own copy only while none is named or it can't be
-    /// opened here yet.
+    /// Entry `e`'s sign-in. A token is this computer's own copy while it is there; once it is gone
+    /// (another device chose or replaced the token and deleted it), the one the personal vault names
+    /// for every device of this person (owner ruling S(c)). So a shared token the server rejects never
+    /// strands a working one: the move-over asks the person instead of swapping it in.
     pub(crate) async fn signin_of(self: &Arc<Self>, e: &Entry) -> Result<Signin> {
         Ok(match &e.auth {
             Auth::Agent => Signin::Agent,
@@ -2181,11 +2218,15 @@ impl AppState {
                     blocking(self, move |s| {
                         s.with(|u| {
                             let p = u.vaults.personal();
-                            let shared = p.token_of(&vault).ok().flatten().filter(|t| *t != own);
-                            if let Some(t) = shared.and_then(|t| p.get_secret(t, &u.keys).ok()) {
-                                return Ok(t);
+                            match p.get_secret(own, &u.keys) {
+                                Ok(t) => Ok(t),
+                                Err(e) => match p.token_of(&vault).ok().flatten() {
+                                    Some(shared) if shared != own => {
+                                        Ok(p.get_secret(shared, &u.keys)?)
+                                    }
+                                    _ => Err(e.into()),
+                                },
                             }
-                            Ok(p.get_secret(own, &u.keys)?)
                         })
                     })
                     .await?,
@@ -3186,16 +3227,47 @@ pub(crate) mod tests {
             .with(|u| Ok(u.vaults.personal().get_secret(own, &u.keys).is_err()))
             .unwrap());
         assert_eq!(s.token_moves().unwrap(), none);
-        // Another device chose a third: this computer takes it and drops its copy.
+        // Review 2026-12-07: another device names a third while this computer's copy still works:
+        // the person chooses, nothing is deleted or swapped in.
         let third = new_secret(&s, "work-laptop");
         s.with(|u| Ok(u.vaults.personal_mut().set_token_of(&vid, Some(&third))?))
             .unwrap();
+        let m = s.token_moves().unwrap();
+        assert_eq!(m.choose.len(), 1, "{m:?}");
+        assert_eq!(
+            m.choose[0].tokens,
+            vec![theirs.to_string(), third.to_string()]
+        );
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        assert_eq!(reg.get(vid).unwrap().auth, Auth::Token { secret: theirs });
+        // This computer's own copy is a choice too, named or not.
+        s.choose_token(v.id.clone(), theirs.to_string()).unwrap();
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().get_secret(third, &u.keys).is_err()))
+            .unwrap());
+        // Once this computer's copy is gone (deleted where the person chose), the named one takes over,
+        // and only once it opens here.
+        let fourth = new_secret(&s, "home-pc");
+        let unopenable = EntityId::new();
+        s.with(|u| {
+            let p = u.vaults.personal_mut();
+            p.set_token_of(&vid, Some(&unopenable))?;
+            p.delete_secret(theirs)?;
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(s.token_moves().unwrap(), none);
         let reg = Registry::load(&s.paths.registry).unwrap();
-        assert_eq!(reg.get(vid).unwrap().auth, Auth::Token { secret: third });
-        assert!(s
-            .with(|u| Ok(u.vaults.personal().get_secret(theirs, &u.keys).is_err()))
-            .unwrap());
+        assert_eq!(
+            reg.get(vid).unwrap().auth,
+            Auth::Token { secret: theirs },
+            "waits until it opens"
+        );
+        s.with(|u| Ok(u.vaults.personal_mut().set_token_of(&vid, Some(&fourth))?))
+            .unwrap();
+        assert_eq!(s.token_moves().unwrap(), none);
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        assert_eq!(reg.get(vid).unwrap().auth, Auth::Token { secret: fourth });
         assert!(s
             .choose_token(v.id.clone(), EntityId::new().to_string())
             .is_err());
@@ -3234,8 +3306,10 @@ pub(crate) mod tests {
                 Ok(t)
             })
             .unwrap();
-        assert_eq!(token(&s, vid).await, "other-device");
-        // A new token here moves the name, and the one it replaces goes.
+        // Review 2026-12-07: this computer's working copy signs in until the person chooses, so a
+        // shared token the server rejects never strands it.
+        assert_eq!(token(&s, vid).await, "this-device");
+        // A new token here replaces this computer's name only: another device's pending one stays.
         s.put_vault_settings(
             v.id.clone(),
             VaultSettingsForm {
@@ -3248,10 +3322,20 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(token(&s, vid).await, "replaced");
-        let gone = s
-            .with(|u| Ok(u.vaults.personal().get_secret(other, &u.keys).is_err()))
+        let names = s
+            .with(|u| Ok(u.vaults.personal().tokens_of(&vid)?))
             .unwrap();
-        assert!(gone, "the replaced shared token is deleted");
+        assert_eq!(
+            names.len(),
+            2,
+            "the other device's token is still named: {names:?}"
+        );
+        assert!(names.contains(&other));
+        s.choose_token(
+            v.id.clone(),
+            names.iter().find(|n| **n != other).unwrap().to_string(),
+        )
+        .unwrap();
         // Another device adding the listed vault types nothing: the named token signs it in (here
         // it gets as far as finding the vault already on this computer).
         let named = s

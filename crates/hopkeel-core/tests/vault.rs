@@ -2657,6 +2657,20 @@ mod team_open {
         assert!(p.load_errors().is_empty());
     }
 
+    /// Review 2026-12-07: a name pointing at a secret an identity uses is never taken for a token (it would go to a
+    /// server as a password).
+    #[test]
+    fn a_token_name_pointing_at_an_identitys_password_is_ignored() {
+        let (_dp, mut p) = new_vault();
+        let (team, pw) = (EntityId::new(), EntityId::new());
+        let mut i = identity("Me");
+        i.auth = AuthMethod::Password { secret: pw };
+        p.put_identity(i).unwrap();
+        p.add_token_of(&team, &pw).unwrap();
+        assert_eq!(p.tokens_of(&team).unwrap(), vec![]);
+        assert_eq!(p.token_of(&team).unwrap(), None);
+    }
+
     /// Which sealed secret is each team vault's token (owner ruling S(c)): ids only, one file each,
     /// so two devices naming theirs leave two names (the person's choice), never a conflict.
     #[test]
