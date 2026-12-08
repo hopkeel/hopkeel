@@ -58,6 +58,7 @@ const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
   ask_before_sending: false,
   prefs_error: null,
   format: "version 1",
+  account: null,
   ...over,
 });
 
@@ -136,6 +137,19 @@ it("settings_admin_can_rename_and_pause", async () => {
   });
   await userEvent.click(screen.getByRole("switch", { name: "Pause sync" }));
   expect(vi.mocked(commands.putVaultSettings).mock.lastCall![1]).toMatchObject({ paused: true });
+});
+
+/** R02 (board UsabilitySignIn): Signs in as names the account the server gave for a token; otherwise the server decides. */
+it("settings_say_which_account_the_vault_signs_in_as", async () => {
+  vi.mocked(commands.vaultSettings).mockResolvedValue(settings({ auth: { type: "Token" }, account: "priya-ops" }));
+  useVaultTab.setState({ tab: { id: "t1", section: "settings" } });
+  const r = render(<VaultTab />);
+  expect(await screen.findByText("priya-ops")).toBeInTheDocument();
+  expect(screen.getByText("The account the repository sees for every change from this vault.")).toBeInTheDocument();
+  r.unmount();
+  vi.mocked(commands.vaultSettings).mockResolvedValue(settings());
+  render(<VaultTab />);
+  expect(await screen.findByText("The server decides which account the SSH key belongs to.")).toBeInTheDocument();
 });
 
 it("settings_member_name_is_read_only_with_reason", async () => {

@@ -541,6 +541,45 @@ it("a_recognised_refusal_says_what_happened_and_what_to_do", async () => {
   );
 });
 
+/** R02 (board UsabilityRefused): the account a token signs in as, as the server named it, is said; for any other
+ * sign-in, or a token the server didn't name, the server decides and nothing is guessed. */
+it("a_refusal_names_the_account_only_when_the_server_did", async () => {
+  const said = "Not allowed to push to protected branch main";
+  const refused = (over: Partial<VaultSummaryDto>, kind: "Protected" | "Other" = "Protected") =>
+    vault({
+      ready_to_send: 3,
+      remote: "https://git.example.com/team/vault.git",
+      state: { type: "PushFailed", reason: `pre-receive hook declined: the server said "${said}"`, kind, said },
+      ...over,
+    });
+  const r = show([personal, refused({ sign_in: { type: "Token" }, account: "priya-ops" })], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  let problem = screen.getByRole("region", { name: "Sync problem" });
+  expect(problem).toHaveTextContent(
+    "and priya-ops isn't one of them. Hopkeel signed in as priya-ops with an access token.",
+  );
+  expect(problem).toHaveTextContent("to let priya-ops push to main");
+  r.unmount();
+  const lines: [Partial<VaultSummaryDto>, string][] = [
+    [{ sign_in: { type: "Token" } }, "with an access token; the server decides which account that token belongs to."],
+    [{ sign_in: { type: "Identity", value: "i9" } }, "the server decides which account that key belongs to."],
+    [{ sign_in: { type: "Agent" } }, "the keys your SSH agent offers; the server decides which account"],
+    [{ sign_in: { type: "CredentialHelper" } }, "through git's credential helper on this computer; the server decides"],
+  ];
+  for (const [over, line] of lines) {
+    const rr = show(
+      [personal, refused({ account: over.sign_in?.type === "Token" ? null : "stale", ...over }, "Other")],
+      "t1",
+    );
+    await screen.findByText("You moved 2 hosts to ARIA / Staging");
+    problem = screen.getByRole("region", { name: "Sync problem" });
+    expect(problem).toHaveTextContent(line);
+    expect(problem).toHaveTextContent("The server said:");
+    if (over.sign_in?.type !== "Token") expect(problem).not.toHaveTextContent(/stale/);
+    rr.unmount();
+  }
+});
+
 it("an_unrecognised_refusal_shows_the_servers_words_and_never_promises_to_send_on_its_own", async () => {
   show(
     [
