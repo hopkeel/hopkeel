@@ -2291,11 +2291,14 @@ impl AppState {
         })
     }
 
-    /// Asks the server which account vault `id`'s sign-in is and keeps it on this device (R02).
-    /// Called when a vault is added or its sign-in changes, never on a sync. Only a sealed token
-    /// over https is asked; any other sign-in keeps none, since the server decides. Best effort:
-    /// a server that doesn't say keeps none, and nothing fails. Returns what it keeps.
+    /// Asks the server which account vault `id`'s sign-in is and keeps it on this device (R02):
+    /// a sealed token over https, or what git's credential helper gave this session (held in
+    /// memory only, as for background rounds, and dropped with this call's copy). Called when a
+    /// vault is added or its sign-in changes; [`Self::backfill_accounts`] and
+    /// [`Self::learn_helper_account`] ask once for a sign-in never asked. Any other sign-in keeps
+    /// none: the server decides. Best effort, nothing fails. Returns what it keeps.
     pub(crate) async fn learn_account(self: &Arc<Self>, id: EntityId) -> Option<String> {
+        use hopkeel_core::sync::transport::{account_of, account_of_login};
         let Ok(Some(e)) = blocking(self, move |s| {
             Ok(Registry::load(&s.paths.registry)?.get(id).cloned())
         })
@@ -2304,31 +2307,129 @@ impl AppState {
             return None;
         };
         let https = matches!(RemoteUrl::parse(&e.url), Ok(RemoteUrl::Https { .. }));
-        let account = match &e.auth {
-            Auth::Token { .. } if https => match self.signin_of(&e).await {
-                Ok(Signin::Token(token)) => blocking(self, move |_| {
-                    Ok(hopkeel_core::sync::transport::account_of(
-                        &e.url,
-                        e.ca_pem.as_deref(),
-                        &token,
-                    ))
-                })
-                .await
-                .ok()
-                .flatten(),
-                _ => None,
-            },
-            _ => None,
+        let (url, ca) = (e.url.clone(), e.ca_pem.clone());
+        let (account, tried) = match &e.auth {
+            Auth::Token { secret } if https => {
+                // Locked, or the token can't be opened: nothing asked, nothing remembered.
+                let Ok(Signin::Token(token)) = self.signin_of(&e).await else {
+                    return None;
+                };
+                let a = blocking(self, move |_| Ok(account_of(&url, ca.as_deref(), &token)))
+                    .await
+                    .ok()
+                    .flatten();
+                (a, Some(secret.to_string()))
+            }
+            Auth::CredentialHelper if https => {
+                let held = guard(&self.helper_slot(id)).clone();
+                match held {
+                    Some((user, pass)) => {
+                        let a = blocking(self, move |_| {
+                            Ok(account_of_login(&url, ca.as_deref(), &user, &pass))
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        (a, Some(HELPER_TRIED.to_owned()))
+                    }
+                    // Nothing from the helper yet: the first sync the person starts asks.
+                    None => (None, None),
+                }
+            }
+            _ => (None, None),
         };
-        let kept = account.clone();
-        let _ = blocking(self, move |s| {
-            if VaultPrefs::load(&s.paths.registry).get(id).account == account {
+        self.keep_account(id, account.clone(), tried).await;
+        account
+    }
+
+    /// Saves what [`Self::learn_account`] found. If that fails, a name kept from before is
+    /// removed rather than left on show; if even that fails, only the error's kind is logged.
+    async fn keep_account(
+        self: &Arc<Self>,
+        id: EntityId,
+        account: Option<String>,
+        tried: Option<String>,
+    ) {
+        let saved = blocking(self, move |s| {
+            let p = VaultPrefs::load(&s.paths.registry).get(id);
+            if p.account == account && p.account_tried == tried {
                 return Ok(());
             }
-            VaultPrefs::update(&s.paths.registry, id, |p| p.account = account)
+            VaultPrefs::update(&s.paths.registry, id, |p| {
+                p.account = account;
+                p.account_tried = tried;
+            })
         })
         .await;
-        kept
+        if saved.is_err() {
+            let cleared = blocking(self, move |s| {
+                VaultPrefs::update(&s.paths.registry, id, |p| p.account = None)
+            })
+            .await;
+            if let Err(e) = cleared {
+                log_prefs_failure(&e.kind);
+            }
+        }
+    }
+
+    /// After unlock (R02), in the background: each token vault whose current token was never
+    /// asked about is asked once. A try is remembered per token, so a server that doesn't say is
+    /// not asked again on the next unlock; a new token is asked when it is set.
+    pub(crate) async fn backfill_accounts(self: &Arc<Self>) {
+        let Ok(ids) = blocking(self, |s| {
+            let reg = Registry::load(&s.paths.registry)?;
+            let prefs = VaultPrefs::load(&s.paths.registry);
+            if prefs.error().is_some() {
+                return Ok(vec![]);
+            }
+            Ok(reg
+                .vaults
+                .iter()
+                .filter(|e| matches!(RemoteUrl::parse(&e.url), Ok(RemoteUrl::Https { .. })))
+                .filter_map(|e| match &e.auth {
+                    Auth::Token { secret } => {
+                        let p = prefs.get(e.id);
+                        (p.account.is_none()
+                            && p.account_tried.as_deref() != Some(secret.to_string().as_str()))
+                        .then_some(e.id)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>())
+        })
+        .await
+        else {
+            return;
+        };
+        for id in ids {
+            self.learn_account(id).await;
+        }
+    }
+
+    /// [`Self::backfill_accounts`] off the command, so unlocking never waits on a server. Still
+    /// locked (a two-step code to come), it finds no token to open and asks nothing.
+    pub(crate) fn spawn_backfill_accounts(self: &Arc<Self>) {
+        let s = self.clone();
+        tauri::async_runtime::spawn(async move { s.backfill_accounts().await });
+    }
+
+    /// After a sync the person started (R02): a vault that signs in through git's credential
+    /// helper, never asked about, is asked once with what the helper gave this session.
+    pub(crate) async fn learn_helper_account(self: &Arc<Self>, id: EntityId) {
+        let ask = blocking(self, move |s| {
+            let helper = Registry::load(&s.paths.registry)?
+                .get(id)
+                .is_some_and(|e| e.auth == Auth::CredentialHelper);
+            let prefs = VaultPrefs::load(&s.paths.registry);
+            Ok(helper
+                && prefs.error().is_none()
+                && prefs.get(id).account_tried.as_deref() != Some(HELPER_TRIED))
+        })
+        .await
+        .unwrap_or(false);
+        if ask && guard(&self.helper_slot(id)).is_some() {
+            self.learn_account(id).await;
+        }
     }
 
     pub(crate) async fn sync_vault(
@@ -2921,6 +3022,17 @@ fn admin_in(u: &Unlocked, p: &hopkeel_core::policy::Policy) -> bool {
 )]
 fn log_open_failure(what: &str, kind: &str) {
     eprintln!("hopkeel: could not open {what}: {kind}");
+}
+
+/// [`crate::registry::Prefs::account_tried`] for a sign-in through git's credential helper.
+const HELPER_TRIED: &str = "helper";
+
+#[expect(
+    clippy::print_stderr,
+    reason = "no logging crate (ruling P93); the owner's diagnostics read stderr"
+)]
+fn log_prefs_failure(kind: &str) {
+    eprintln!("hopkeel: could not keep a vault's account: {kind}");
 }
 
 #[tauri::command]
@@ -3863,6 +3975,160 @@ pub(crate) mod tests {
             before,
             "vaults.toml stays what older builds read"
         );
+    }
+
+    /// A local who-am-I server (the fixture CA's `localhost`): `login` for any request with an
+    /// `Authorization` header, else 401. Requests are counted.
+    fn whoami_server(login: Option<&'static str>) -> (String, std::sync::mpsc::Receiver<String>) {
+        let (port, rx) = hopkeel_core::testing::serve(
+            move |req| match login {
+                Some(l) if req.to_ascii_lowercase().contains("authorization:") => {
+                    let b = format!(r#"{{"login":"{l}"}}"#);
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len())
+                        .into_bytes()
+                }
+                _ => b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            },
+            false,
+        );
+        (format!("https://localhost:{port}/team/vault.git"), rx)
+    }
+
+    /// Points team vault `id` at `url` with the fixture CA and `auth`, as if added that way.
+    fn repoint(s: &AppState, id: EntityId, url: &str, auth: Option<Auth>) {
+        let mut reg = Registry::load(&s.paths.registry).unwrap();
+        let e = reg.get_mut(id).unwrap();
+        e.url = url.to_owned();
+        e.ca_pem = Some(hopkeel_core::testing::ca_pem());
+        if let Some(a) = auth {
+            e.auth = a;
+        }
+        reg.save(&s.paths.registry).unwrap();
+    }
+
+    /// Every file under `root`, read as bytes and lossily as text.
+    fn all_files(root: &std::path::Path) -> Vec<(PathBuf, String)> {
+        let mut out = vec![];
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if let Ok(b) = std::fs::read(&p) {
+                    out.push((p, String::from_utf8_lossy(&b).into_owned()));
+                }
+            }
+        }
+        out
+    }
+
+    /// R02: what git's credential helper gave is asked about once, after a sync the person
+    /// started, and the account is kept; the helper's secret is in no file and no DTO.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_helper_sign_in_learns_its_account_once_and_keeps_no_secret() {
+        const SECRET: &str = "helper-s3cret-pass";
+        let (_r, bare_url) = bare();
+        let (d, s) = app().await;
+        let team = s
+            .create_team_vault(emitter(), "T".into(), form(&bare_url))
+            .await
+            .unwrap();
+        let id = parse_id(&team.id).unwrap();
+        let (url, rx) = whoami_server(Some("priya"));
+        repoint(&s, id, &url, Some(Auth::CredentialHelper));
+        // Nothing from the helper yet: nothing asked.
+        s.learn_helper_account(id).await;
+        assert_eq!(rx.try_iter().count(), 0);
+        s.helper_slot(id)
+            .lock()
+            .unwrap()
+            .replace(("priya".into(), SECRET.into()));
+        s.learn_helper_account(id).await;
+        assert!(rx.try_iter().count() >= 1);
+        let t = s
+            .list_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.id == team.id)
+            .unwrap();
+        assert_eq!(t.account.as_deref(), Some("priya"));
+        assert_eq!(t.sign_in, Some(AuthDto::CredentialHelper));
+        let settings = s.vault_settings(team.id.clone()).unwrap();
+        assert_eq!(settings.account.as_deref(), Some("priya"));
+        // Asked once: the next sync doesn't ask again.
+        s.learn_helper_account(id).await;
+        assert_eq!(rx.try_iter().count(), 0);
+        let dtos = [
+            serde_json::to_string(&s.list_vaults().unwrap()).unwrap(),
+            serde_json::to_string(&settings).unwrap(),
+        ];
+        for o in dtos {
+            assert!(!o.contains(SECRET));
+        }
+        for (p, text) in all_files(d.path()) {
+            assert!(!text.contains(SECRET), "{}", p.display());
+        }
+    }
+
+    /// R02: on unlock, a token vault never asked about is asked once, whatever the server says;
+    /// a server that doesn't name it isn't asked again on the next unlock.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unlock_backfills_a_token_vaults_account_once() {
+        let (_r, bare_url) = bare();
+        let (_d, s) = app().await;
+        let team = s
+            .create_team_vault(emitter(), "T".into(), form(&bare_url))
+            .await
+            .unwrap();
+        let id = parse_id(&team.id).unwrap();
+        s.put_vault_settings(
+            team.id.clone(),
+            VaultSettingsForm {
+                name: "T".into(),
+                auth: AuthDto::Token,
+                token: Some("tok-value".into()),
+                ca_pem: None,
+                paused: false,
+            },
+        )
+        .unwrap();
+        let (silent, rx) = whoami_server(None);
+        repoint(&s, id, &silent, None);
+        s.backfill_accounts().await;
+        assert!(rx.try_iter().count() >= 1, "asked once");
+        assert_eq!(s.vault_settings(team.id.clone()).unwrap().account, None);
+        s.backfill_accounts().await;
+        assert_eq!(rx.try_iter().count(), 0, "never asked again for this token");
+        // A new token is a new sign-in: asked when it is set.
+        let (named, rx2) = whoami_server(Some("priya-ops"));
+        repoint(&s, id, &named, None);
+        s.put_vault_settings(
+            team.id.clone(),
+            VaultSettingsForm {
+                name: "T".into(),
+                auth: AuthDto::Token,
+                token: Some("tok-value-2".into()),
+                ca_pem: Some(hopkeel_core::testing::ca_pem()),
+                paused: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(s.learn_account(id).await.as_deref(), Some("priya-ops"));
+        assert!(rx2.try_iter().count() >= 1);
+        s.backfill_accounts().await;
+        assert_eq!(
+            rx2.try_iter().count(),
+            0,
+            "a named account isn't asked again"
+        );
+        let t = s
+            .list_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.id == team.id)
+            .unwrap();
+        assert_eq!(t.account.as_deref(), Some("priya-ops"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

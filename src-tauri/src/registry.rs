@@ -114,6 +114,10 @@ pub struct Prefs {
     /// set (R02); none for any other sign-in, or when the server didn't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The sign-in `account` was last asked for: the sealed token's secret id, or `helper`. A
+    /// sign-in already asked is not asked again on unlock or sync, whatever the server said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_tried: Option<String>,
 }
 
 /// `<data>/vault-prefs.toml`: [`Prefs`] by vault id, kept apart from `vaults.toml` so a build
@@ -166,6 +170,7 @@ impl VaultPrefs {
                 ask_before_sending: true,
                 first_secret_ok: false,
                 account: None,
+                account_tried: None,
             };
         }
         self.vaults

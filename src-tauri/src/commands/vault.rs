@@ -965,7 +965,9 @@ pub async fn unlock(
 ) -> Result<AppStatus> {
     // For the day's backup (SS-R3): which day it is here.
     crate::commands::backup::set_utc_offset(utc_offset_min)?;
-    blocking(state.inner(), move |s| s.unlock(passphrase)).await
+    let status = blocking(state.inner(), move |s| s.unlock(passphrase)).await?;
+    state.inner().spawn_backfill_accounts();
+    Ok(status)
 }
 
 /// Resets a forgotten passphrase with the recovery key, then unlocks. Turns two-step unlock off.
@@ -981,7 +983,7 @@ pub async fn recover(
 ) -> Result<Recovered> {
     let emitter: Arc<dyn crate::state::Emitter> =
         Arc::new(crate::commands::session::AppEmitter(app));
-    state
+    let done = state
         .inner()
         .recover_flow(
             emitter,
@@ -990,7 +992,9 @@ pub async fn recover(
             device_name,
             no_other_device,
         )
-        .await
+        .await?;
+    state.inner().spawn_backfill_accounts();
+    Ok(done)
 }
 
 /// The recovery screen's "does any of these still work?" question: this person's other devices.
