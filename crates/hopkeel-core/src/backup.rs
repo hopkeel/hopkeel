@@ -34,10 +34,19 @@ const BEFORE_RESTORE: &str = ".before-restore";
 /// still leaves what you had before the first.
 const KEEP_RESTORES: usize = 3;
 
-/// The restore number in `b`, if it is a restore's copy of what was there.
+/// The restore number in `b`, if it is a restore's copy of what was there. A marker that is there but can't be
+/// read (cut short by a crash, emptied by a journal replay) counts as the newest: never the one pruned.
 fn restore_no(b: &Backup) -> Option<u64> {
-    let t = std::fs::read_to_string(b.path.join(BEFORE_RESTORE)).ok()?;
-    Some(t.trim().parse().unwrap_or(0))
+    let path = b.path.join(BEFORE_RESTORE);
+    if !path.exists() {
+        return None;
+    }
+    Some(
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(u64::MAX),
+    )
 }
 
 /// One backup and when it was made.
@@ -311,23 +320,33 @@ pub fn stage(root: &Path, at: u64) -> Result<()> {
 pub fn swap(root: &Path, now: u64) -> Result<Backup> {
     let staged = beside(root, ".restoring")?;
     let before_at = free_at(root, now);
-    let n = list(root)?.iter().filter_map(restore_no).max().unwrap_or(0) + 1;
+    let n = list(root)?
+        .iter()
+        .filter_map(restore_no)
+        .filter(|n| *n != u64::MAX)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    // Marked and flushed before anything moves, so it moves with the folder: a crash at any step leaves what was
+    // there marked, and a full disk fails here with nothing moved. Closed before the renames: Windows won't move a
+    // folder with a file open in it. Backups and restores leave the marker out of what they copy.
+    let marker = root.join(BEFORE_RESTORE);
+    {
+        let mut f = std::fs::File::create(&marker)?;
+        std::io::Write::write_all(&mut f, n.to_string().as_bytes())?;
+        f.sync_all()?;
+    }
+    sync_dir(root)?;
     let moved = || -> Result<()> {
         std::fs::rename(dir(root), staged.join(DIR))?;
-        let kept = staged.join(DIR).join(before_at.to_string());
-        std::fs::rename(root, &kept)?;
-        // Marked before the last rename, so a restore `recover` finishes keeps it marked.
-        // Closed before the rename: Windows won't move a folder with a file open in it.
-        {
-            let mut f = std::fs::File::create(kept.join(BEFORE_RESTORE))?;
-            std::io::Write::write_all(&mut f, n.to_string().as_bytes())?;
-            f.sync_all()?;
-        }
+        std::fs::rename(root, staged.join(DIR).join(before_at.to_string()))?;
         std::fs::rename(&staged, root)?;
         Ok(())
     };
     if let Err(e) = moved() {
         let _ = recover(root);
+        // What was there is back in place: it is no restore's copy.
+        let _ = std::fs::remove_file(&marker);
         return Err(e);
     }
     // Done: a failed flush here can't be undone, and the next start's `recover` has nothing left to finish.
@@ -555,6 +574,47 @@ mod tests {
             );
             assert!(restored_twice.path.join(BEFORE_RESTORE).is_file());
         }
+    }
+
+    /// A marker cut short (empty or garbled after a crash) counts as the newest restore's copy, so prune never takes
+    /// it for the oldest.
+    #[test]
+    fn an_unreadable_marker_is_the_newest_restores_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = root(&tmp, "k");
+        for d in 0..3 {
+            daily(&r, T + d * DAY, T + d * DAY - 3600).unwrap();
+        }
+        let mut kept = vec![];
+        for i in 0..KEEP_RESTORES as u64 {
+            kept.push(restore(&r, T, T + (3 + i) * DAY).unwrap());
+        }
+        std::fs::write(kept[0].path.join(BEFORE_RESTORE), b"").unwrap();
+        std::fs::write(kept[1].path.join(BEFORE_RESTORE), b"\0\0").unwrap();
+        assert_eq!(restore_no(&kept[0]), Some(u64::MAX));
+        // A fourth restore drops the oldest readable one (kept[2] is restore 3), never the cut-short ones.
+        let fourth = restore(&r, T, T + 9 * DAY).unwrap();
+        assert_eq!(
+            restore_no(&fourth),
+            Some(4),
+            "numbered past the readable ones"
+        );
+        daily(&r, T + 10 * DAY, T + 10 * DAY - 3600).unwrap();
+        let all = list(&r).unwrap();
+        assert!(all.contains(&kept[0]) && all.contains(&kept[1]), "{all:?}");
+        assert!(!all.contains(&kept[2]), "{all:?}");
+    }
+
+    /// The marker is written before anything moves: a swap that fails puts what was there back unmarked.
+    #[test]
+    fn a_swap_that_fails_leaves_the_data_folder_unmarked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = root(&tmp, "k");
+        daily(&r, T, T - 3600).unwrap();
+        // Nothing staged: the first rename fails.
+        assert!(swap(&r, T + DAY).is_err());
+        assert!(!r.join(BEFORE_RESTORE).exists());
+        assert!(r.join("vault.txt").is_file() && dir(&r).is_dir());
     }
 
     /// Back up now clicked again and again keeps one manual copy a day, so the daily ones stay.
