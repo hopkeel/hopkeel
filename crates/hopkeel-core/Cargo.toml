@@ -86,6 +86,9 @@ tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-
 tokio-util = "=0.7.20"
 toml = "1.2.1"
 ulid = { version = "3.0.0", features = ["serde"] }
+# Member names compared as people see them (NFC), in core as the UI does (rename review, 2026-12-07).
+# MIT/Apache-2.0; its one dependency, tinyvec, is Zlib/MIT/Apache-2.0.
+unicode-normalization = "=0.1.26"
 
 [target.'cfg(unix)'.dependencies]
 # Safe killpg/kill for ending local shells. Already in the tree through portable-pty, so it adds no
