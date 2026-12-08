@@ -5,7 +5,7 @@ import { useShallow } from "zustand/shallow";
 import { commands, type HostSummary, type ViewForm } from "../../bindings";
 import {
   attempt,
-  bulk,
+  settle,
   createVaultId,
   inVault,
   mutate,
@@ -15,7 +15,7 @@ import {
   useHosts,
 } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { outcome } from "../../app/toast";
+import { names, outcome, partly, toast } from "../../app/toast";
 import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
 import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
@@ -598,12 +598,17 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onSubmit={async (v) => {
             const tag = v.replace(/^#/, "");
             if (!tag) return "Enter a tag.";
-            setNotice(
-              await bulk(dlg.ids, async (id) => {
-                const h = await commands.getHost(id);
-                if (!h.tags.includes(tag)) await commands.saveHost({ ...h, tags: [...h.tags, tag] });
-              }),
-            );
+            const label = new Map(dlg.ids.map((id) => [id, hosts.find((h) => h.id === id)?.label ?? id]));
+            const r = await settle(dlg.ids, async (id) => {
+              const h = await commands.getHost(id);
+              if (!h.tags.includes(tag)) await commands.saveHost({ ...h, tags: [...h.tags, tag] });
+            });
+            const first = r.failed[0];
+            if (first) {
+              const failed = r.failed.map((x) => label.get(x.id) ?? x.id);
+              toast(partly("Tagged", "tag", dlg.ids.length, failed, first.reason), true);
+            } else toast(`Tagged ${dlg.ids.length === 1 ? "1 host" : `${dlg.ids.length} hosts`}`);
+            setNotice(r.notice);
             return null;
           }}
         />
@@ -688,11 +693,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           // One commit for the whole selection.
           onConfirm={async () => {
             // Named before the delete: the refresh after it drops them.
-            const names = dlg.ids.map((id) => hosts.find((h) => h.id === id)?.label ?? id).join(", ");
+            const named = names(dlg.ids.map((id) => hosts.find((h) => h.id === id)?.label ?? id));
             return outcome(
               await attempt(() => commands.deleteHosts(dlg.ids)),
-              `Deleted ${names}`,
-              `Couldn't delete ${names}`,
+              `Deleted ${named}`,
+              `Couldn't delete ${named}`,
             );
           }}
         />

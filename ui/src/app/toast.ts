@@ -36,9 +36,35 @@ export function oneLine(text: string): string {
   return line.length > SHORT ? `${line.slice(0, SHORT - 1)}…` : line;
 }
 
-/** The core refused a field's value (a name, a key's text, a jump route): inline only, never a toast. Conflict is not
- * here: it is also "the vault changed meanwhile", a failure. */
-const FIELD_KINDS: ReadonlySet<string> = new Set(["InvalidInput", "InvalidKey", "JumpCycle"]);
+/** The core refused a field's value (a name, a taken name, a key's text, a current passphrase, a jump route): inline
+ * only, never a toast.
+ * Conflict is not here: it is also "the vault changed meanwhile", a failure. Core gives a taken name its own kind,
+ * NameTaken, so this never reads the message. */
+const FIELD_KINDS: ReadonlySet<string> = new Set([
+  "InvalidInput",
+  "InvalidKey",
+  "JumpCycle",
+  "NameTaken",
+  "WrongPassphrase",
+]);
+
+/** At most this many names in a toast; past it, "and <n> more" takes the last place. */
+const NAMED = 3;
+
+/** "a", "a and b", "a, b and c", "a, b and 10 more". */
+export function names(list: readonly string[]): string {
+  const shown = list.length > NAMED ? [...list.slice(0, NAMED - 1), `${list.length - (NAMED - 1)} more`] : [...list];
+  const last = shown.pop() ?? "";
+  return shown.length ? `${shown.join(", ")} and ${last}` : last;
+}
+
+/** A bulk run where `failed` (names) of `total` failed: "Moved 3 of 5; couldn't move web-2 and web-4: <reason>", or
+ * "Couldn't move web-1 and web-2: <reason>" when none went through. */
+export function partly(done: string, verb: string, total: number, failed: readonly string[], reason: unknown): string {
+  const went = total - failed.length;
+  const head = went ? `${done} ${went} of ${total}; couldn't` : "Couldn't";
+  return `${head} ${verb} ${names(failed)}: ${oneLine(errText(reason))}`;
+}
 
 /** A failed save: toasts "<fail>: <reason>" unless the core refused a field's value. Returns the whole error text for
  * the inline error. */

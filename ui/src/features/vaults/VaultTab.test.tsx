@@ -205,6 +205,22 @@ it("remove_confirm_names_unsynced_changes_and_removes_locally", async () => {
   await userEvent.click(within(dlg).getByRole("button", { name: "Remove from this computer" }));
   expect(commands.removeVault).toHaveBeenCalledWith("t1");
   await waitFor(() => expect(useUi.getState().closeTab).toHaveBeenCalledWith("tool:vault"));
+  expect(toastTexts()).toEqual(["Removed Platform team"]);
+});
+
+it("a rename that lands says Renamed, even when the reload after it fails", async () => {
+  const refresh = useHosts.getState().refresh;
+  useHosts.setState({ refresh: () => Promise.reject(new Error("list_vaults failed")) });
+  useVaultTab.setState({ tab: { id: "t1", section: "settings" } });
+  render(<VaultTab />);
+  const name = await screen.findByLabelText("Vault name");
+  await userEvent.clear(name);
+  await userEvent.type(name, "Platform");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  // The save landed: no "Couldn't save"; the failed reload says so inline.
+  await waitFor(() => expect(screen.getByText("list_vaults failed")).toBeInTheDocument());
+  expect(toastTexts()).toEqual(["Renamed Platform team to Platform"]);
+  useHosts.setState({ refresh });
 });
 
 it("remove_confirm_without_unsynced_has_no_warning", async () => {

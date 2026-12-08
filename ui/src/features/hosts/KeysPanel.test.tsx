@@ -163,6 +163,7 @@ it("Change passphrase… (in the ⋯ menu) opens a dialog", async () => {
   await userEvent.click(within(dlg).getByRole("button", { name: "Change passphrase" }));
   expect(commands.changeKeyPassphrase).toHaveBeenCalledWith("k1", null, "pw");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(toastTexts()).toContain("Changed the passphrase of ops-2020");
 });
 
 it("a key row's context menu (right-click or Shift+F10) has the ⋯ menu's items and selects the row", async () => {

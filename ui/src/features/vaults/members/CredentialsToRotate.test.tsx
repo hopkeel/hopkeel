@@ -1,6 +1,9 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 import type { RotationItemDto, RotationListDto } from "../../../bindings";
 
 const { commands, channels } = vi.hoisted(() => ({
@@ -166,6 +169,7 @@ it("rotates a key in three steps: added and tested, shared, then the old key off
   send({ type: "Rotated", data: { old_removed: true } }, "h2");
   finish();
   expect(within(steps).getAllByRole("listitem")[2]).toHaveTextContent("Done");
+  await waitFor(() => expect(toastTexts()).toEqual([expect.stringMatching(/^Removed the old key of /)]));
   await userEvent.click(within(dlg).getByRole("button", { name: "Done" }));
   expect(screen.queryByRole("dialog")).toBeNull();
 });

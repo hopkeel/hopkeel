@@ -1,6 +1,8 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
 
 vi.mock("../../bindings", () => ({
   commands: {
@@ -189,4 +191,5 @@ it("personal_menu_with_a_remote_syncs_copies_and_removes_after_confirm", async (
   );
   expect(commands.removePersonalRemote).toHaveBeenCalledWith(true);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(toastTexts()).toContain("Removed the repository");
 });

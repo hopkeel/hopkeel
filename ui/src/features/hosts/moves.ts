@@ -1,8 +1,8 @@
 import { commands } from "../../bindings";
 import { isAppError } from "../../app/guards";
-import { oneLine, toast, toastFailed } from "../../app/toast";
+import { names, oneLine, partly, toast, toastFailed } from "../../app/toast";
 import { moveFolderPrefs } from "../../extensions/prefs";
-import { bulk, inVault, personalVaultId, teamIds, useHosts } from "../../state/hosts";
+import { errText, inVault, personalVaultId, settle, teamIds, useHosts } from "../../state/hosts";
 import { editorFolderMoved, editorHostMoved } from "../../state/ui";
 import { parseViewQuery } from "./viewQuery";
 
@@ -65,7 +65,11 @@ async function relocate(
     }
     // A failed commit leaves the move on disk: show what is there.
     await useHosts.getState().refresh();
-    return { msg: toastFailed(`Couldn't ${verb} ${from[from.length - 1] ?? ""}`, e) };
+    const fail = `Couldn't ${verb} ${from[from.length - 1] ?? ""}`;
+    // A rename's taken name is its field's own check (inline); a drag has no field, so a move always says so.
+    if (verb === "rename") return { msg: toastFailed(fail, e) };
+    toast(`${fail}: ${oneLine(errText(e))}`, true);
+    return { msg: errText(e) };
   }
   toast(ok);
   moveFolderPrefs(from, to);
@@ -109,11 +113,14 @@ export async function moveHostsTo(ids: string[], target: string[], targetVault?:
   const { hosts } = useHosts.getState();
   const moving = ids.filter((id) => hosts.find((h) => h.id === id)?.folder.join("/") !== target.join("/"));
   if (!moving.length) return null;
-  // Taken before the move: the refresh after it may drop a host from view.
-  const names = moving.map((id) => hosts.find((h) => h.id === id)?.label ?? id).join(", ");
-  const e = await bulk(moving, (id) => commands.moveHost(id, target).then(() => editorHostMoved(id, target)));
-  toast(e ? `Couldn't move ${names}: ${oneLine(e)}` : `Moved ${names} to ${placeName(target)}`, !!e);
-  return e;
+  // Named before the move: the refresh after it may drop a host from view.
+  const label = new Map(moving.map((id) => [id, hosts.find((h) => h.id === id)?.label ?? id]));
+  const named = (xs: readonly string[]) => xs.map((id) => label.get(id) ?? id);
+  const r = await settle(moving, (id) => commands.moveHost(id, target).then(() => editorHostMoved(id, target)));
+  const first = r.failed[0];
+  if (first) toast(partly("Moved", "move", moving.length, named(r.failed.map((x) => x.id)), first.reason), true);
+  else toast(`Moved ${names(named(moving))} to ${placeName(target)}`);
+  return r.notice;
 }
 
 /** A folder path's name in a toast: its last segment, or the vault's top level. */

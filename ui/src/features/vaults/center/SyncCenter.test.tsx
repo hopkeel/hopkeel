@@ -3,6 +3,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { useToasts } from "../../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
 import type { ChangeDto, FailKindDto, OutgoingDto, VaultSummaryDto } from "../../../bindings";
 
 const A = "a".repeat(40);
@@ -958,6 +960,7 @@ it("an_admin_removes_refused_changes_after_a_confirm", async () => {
   await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "ARIA Team Vault");
   await userEvent.click(within(dlg).getByRole("button", { name: "Remove" }));
   expect(commands.removeRefusedChanges).toHaveBeenCalledWith("t1", "b".repeat(40), true);
+  await waitFor(() => expect(toastTexts()).toContain("Removed 2 refused changes"));
 });
 
 /** N5: a long list shows its first 20 and says how many more, never silently fewer than the footer counts. */

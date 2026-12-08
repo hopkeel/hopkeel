@@ -186,7 +186,7 @@ export function HostEditor({
       if (answer === "cancel") return;
     }
     const saving = answer === "personal" ? { ...form, vault_id: personalVaultId() } : form;
-    const r = await run(() => attempt(() => commands.saveHost(saving)));
+    const r = await run(() => attempt(() => commands.saveHost(saving), false));
     if (r === BUSY) return;
     const e = outcome(r, `Saved ${saving.label}`, `Couldn't save ${saving.label}`);
     if (e) return setErr(e);

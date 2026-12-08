@@ -182,10 +182,11 @@ export async function mutate(f: () => Promise<unknown>): Promise<string | null> 
   return r && errText(r.error);
 }
 
-/** As `mutate`, but keeps what was thrown, so a save's toast can tell a refused value from a failure. */
-export async function attempt(f: () => Promise<unknown>): Promise<{ error: unknown } | null> {
+/** As `mutate`, but keeps what was thrown, so a save's toast can tell a refused value from a failure. `overlay` false:
+ * the button already says Saving…, so the Working… overlay stays away (one indicator). */
+export async function attempt(f: () => Promise<unknown>, overlay = true): Promise<{ error: unknown } | null> {
   try {
-    await tracked(f);
+    await (overlay ? tracked(f) : f());
     return null;
   } catch (error) {
     return { error };
@@ -196,12 +197,23 @@ export async function attempt(f: () => Promise<unknown>): Promise<{ error: unkno
 
 /** Runs `f` for every host id, refreshes once, and returns null or which hosts failed. */
 export async function bulk(ids: string[], f: (id: string) => Promise<unknown>): Promise<string | null> {
+  return (await settle(ids, f)).notice;
+}
+
+/** As `bulk`, keeping which ids failed and why, for a toast that names only those. */
+export async function settle(
+  ids: string[],
+  f: (id: string) => Promise<unknown>,
+): Promise<{ failed: { id: string; reason: unknown }[]; notice: string | null }> {
   const results = await Promise.allSettled(ids.map(f));
   await useHosts.getState().refresh();
   const label = (id: string) => useHosts.getState().hosts.find((h) => h.id === id)?.label ?? id;
   const failed = ids.flatMap((id, i) => {
     const r = results[i];
-    return r?.status === "rejected" ? [`${label(id)} (${errText(r.reason)})`] : [];
+    return r?.status === "rejected" ? [{ id, reason: r.reason as unknown }] : [];
   });
-  return failed.length ? `${failed.length} of ${ids.length} failed: ${failed.join(", ")}` : null;
+  const notice = failed.length
+    ? `${failed.length} of ${ids.length} failed: ${failed.map((x) => `${label(x.id)} (${errText(x.reason)})`).join(", ")}`
+    : null;
+  return { failed, notice };
 }

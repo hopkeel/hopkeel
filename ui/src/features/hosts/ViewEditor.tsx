@@ -40,7 +40,7 @@ export function ViewEditor({
         label,
         query,
       });
-    });
+    }, false);
     const e = outcome(r, `Saved ${label}`, `Couldn't save ${label}`);
     if (e) {
       setErr(e);

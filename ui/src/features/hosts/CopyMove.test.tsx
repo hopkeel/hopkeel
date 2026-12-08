@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 import type { CopyToVaultDto, CopyToVaultForm, PendingMoveDto } from "../../bindings";
 
 // Owner redesign R3 (board OwnerCopyMove): copy and move between vaults.
@@ -156,6 +159,7 @@ it("copy_dialog_lists_vaults_and_confirms_team_target", async () => {
   expect(vi.mocked(commands.copyToVault).mock.calls[1]?.[0].readers_digest).toBe("d1");
   // D1: the outcome stays until dismissed; the view doesn't switch.
   expect(await screen.findByText("Copied 1 host to ARIA Team Vault.")).toBeInTheDocument();
+  expect(toastTexts()).toEqual(["Copied ARIA to ARIA Team Vault"]);
   expect(useHosts.getState().navVault).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Open ARIA Team Vault" }));
   expect(useHosts.getState().navVault).toBe("t1");

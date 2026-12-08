@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { commands } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { errText, useHosts } from "../../state/hosts";
+import { toast, toastFailed } from "../../app/toast";
 import { BlockedHint, Flyover } from "../hosts/common";
 import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue } from "../vaults/SignIn";
 import "../vaults/vaults.css";
@@ -71,12 +72,17 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
         ca_pem: null,
         token,
       });
-      await refresh();
-      onClose();
     } catch (e) {
-      setFail({ msg: errText(e), kind: isAppError(e) ? e.kind : "" });
+      setFail({ msg: toastFailed("Couldn't save the repository", e), kind: isAppError(e) ? e.kind : "" });
       setBusy(false);
+      return;
     }
+    toast("Saved the repository");
+    // Saved: a reload that fails says so inline, never as "Couldn't save".
+    await refresh().then(onClose, (e: unknown) => {
+      setFail({ msg: errText(e), kind: "" });
+      setBusy(false);
+    });
   }
 
   return (

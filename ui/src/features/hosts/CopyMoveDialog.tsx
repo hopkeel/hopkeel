@@ -2,6 +2,7 @@ import { useState } from "react";
 import { commands, type HostSummary, type PendingMoveDto } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { errText, teamIds, useHosts } from "../../state/hosts";
+import { names, toast, toastFailed } from "../../app/toast";
 import { movesHost, useMoves, waitingMove } from "../../state/moves";
 import type { CopyMove } from "./clipboard";
 import { Modal } from "./common";
@@ -64,14 +65,24 @@ export function CopyMoveDialog({
   async function commit() {
     if (!dest || !p.dto) return;
     setRun({ busy: true });
+    // What was picked, by name: folders by their last segment, hosts by label.
+    const items = names([
+      ...req.folders.map((f) => f[f.length - 1] ?? ""),
+      ...req.hosts.map((id) => hosts.find((h) => h.id === id)?.label ?? id),
+    ]);
+    const [done, verb] = mode === "move" ? ["Moved", "move"] : ["Copied", "copy"];
     try {
       const out = await commands.copyToVault(formOf(req, dest, newName, p.also, p.dto.readers_digest), mode);
+      toast(`${done} ${items} to ${name(dest.vault)}`);
       onDone({ mode, to: dest.vault, from: name(req.from), dto: out, along: p.along });
     } catch (e) {
-      // Who can open them changed since this was shown: ask again, so the names are the ones sealed to.
-      if (isAppError(e) && e.kind === READERS_CHANGED) p.again();
+      // Who can open them changed since this was shown: ask again, so the names are the ones sealed to. Not a failure.
+      if (isAppError(e) && e.kind === READERS_CHANGED) {
+        p.again();
+        return setRun({ busy: false, err: errText(e) });
+      }
       // Otherwise core's own words: a failed change leaves nothing, or says what it could not undo.
-      setRun({ busy: false, err: errText(e) });
+      setRun({ busy: false, err: toastFailed(`Couldn't ${verb} ${items}`, e) });
     }
   }
 
