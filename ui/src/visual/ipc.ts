@@ -1005,6 +1005,7 @@ const M_RESULTS: Record<string, unknown> = {
     { id: "d-desk", name: "marco-desktop", fingerprint: FP.desk, this: false, added: 0, missing: [] },
   ],
   pending_recovery_updates: [],
+  listed_team_vaults: [],
   "plugin:dialog|open": "/home/you/Downloads/marco.hopkeel-keys",
   create_invite: { id: "i1", code: "K7F4Q-X92MT", text: INVITE_TEXT, expires: 1_764_200_000 },
   read_invite: { url: "git@git.example.com:platform/hopkeel-vault.git", admin: FP.priya, ca: false },

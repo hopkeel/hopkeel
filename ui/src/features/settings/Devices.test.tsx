@@ -185,7 +185,7 @@ it("regenerate while a vault is still on the old key warns first", async () => {
 
 it("a vault still on the previous recovery key offers Update recovery key in <vault>", async () => {
   vi.mocked(commands.pendingRecoveryUpdates).mockResolvedValue([
-    { id: "t1", name: "Platform team", url: "", auth_kind: "", ca_pem: null },
+    { id: "t1", name: "Platform team", url: "", auth_kind: "", ca_pem: null, token_named: false },
   ]);
   vi.mocked(commands.retryRecoveryUpdate).mockResolvedValueOnce(row({ vault_id: "t1", name: "Platform team" }));
   render(<WithRecovery />);
