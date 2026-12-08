@@ -630,11 +630,46 @@ impl AppState {
         for r in &mut rows {
             r.recovery_set_by_revoked = set_by.iter().any(|v| v.to_string() == r.vault_id);
         }
-        let rotate = std::mem::take(&mut *guard(&rotate));
+        let mut rotate = std::mem::take(&mut *guard(&rotate));
+        self.with(|u| {
+            self.name_tokens(u, &mut rotate);
+            Ok(())
+        })?;
         Ok(RevokedDto {
             vaults: rows,
             rotate,
         })
+    }
+
+    /// A team vault's access token in a rotation list is said as one (board UsabilityTokenFollows 3),
+    /// not as "unused secret …": the revoked device could open it, so it is replaced on the server.
+    fn name_tokens(&self, u: &Unlocked, rotate: &mut [RotateItemDto]) {
+        let p = u.vaults.personal();
+        let mut names: Vec<(String, String)> = vec![];
+        for l in p.team_list().unwrap_or_default() {
+            for t in p.tokens_of(&l.id).unwrap_or_default() {
+                names.push((t.to_string(), l.name.clone()));
+            }
+        }
+        for e in Registry::load(&self.paths.registry)
+            .map(|r| r.vaults)
+            .unwrap_or_default()
+        {
+            if let Auth::Token { secret } = e.auth {
+                let name = u
+                    .vaults
+                    .get(e.id)
+                    .map(|o| o.vault.name().to_owned())
+                    .unwrap_or_default();
+                names.push((secret.to_string(), name));
+            }
+        }
+        for r in rotate.iter_mut() {
+            if let Some((_, name)) = names.iter().find(|(s, n)| *s == r.secret && !n.is_empty()) {
+                r.label = format!("Access token for {name}");
+                r.kind = "access token".into();
+            }
+        }
     }
 
     /// What Revoke… would do (M3Devices B), changing nothing: a row per vault on this computer
@@ -692,6 +727,7 @@ impl AppState {
             if !found {
                 return Err(AppError::not_found("device"));
             }
+            self.name_tokens(u, &mut rotate);
             Ok(RevokedDto { vaults, rotate })
         })
     }
@@ -1990,6 +2026,35 @@ mod tests {
     }
 
     /// The new device's screen shows the code as a QR code too: exactly the code's modules.
+    /// Board UsabilityTokenFollows 3: a team vault's access token the revoked device could open is
+    /// listed as that vault's access token, never as "unused secret …".
+    #[tokio::test]
+    async fn a_revoke_lists_a_team_vaults_token_by_its_vault() {
+        let w = world().await;
+        paired(&w).await;
+        let tid: EntityId = w.tid.parse().unwrap();
+        let token =
+            w.a.with(|u| {
+                let r = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+                let p = u.vaults.personal_mut();
+                let (t, _) = p.put_secret("tok".to_string().into(), &r)?;
+                p.set_token_of(&tid, Some(&t))?;
+                Ok(t)
+            })
+            .unwrap();
+        let p =
+            w.a.preview_revoke_device(&keys(&w.b).device().to_string())
+                .unwrap();
+        let item = p
+            .rotate
+            .iter()
+            .find(|x| x.secret == token.to_string())
+            .expect("listed");
+        assert!(item.label.starts_with("Access token for "), "{item:?}");
+        assert_eq!(item.kind, "access token");
+        assert!(!serde_json::to_string(&p).unwrap().contains("\"tok\""));
+    }
+
     #[tokio::test]
     async fn the_pairing_code_comes_with_its_qr_code() {
         let w = world().await;
