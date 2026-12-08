@@ -2565,5 +2565,22 @@ fn an_admin_renames_a_member_and_the_name_must_be_free() {
     assert!(e.to_string().contains(&ana), "{e}");
     let e = t.v.rename_member(marco, " \u{202e} ").unwrap_err();
     assert_eq!(e.kind(), "InvalidInput", "{e}");
+    let e = t.v.rename_member(marco, &"x".repeat(65)).unwrap_err();
+    assert_eq!(e.kind(), "InvalidInput", "{e}");
     assert_eq!(head(&t.v), h);
+    // Names are told apart as people see them: accents in either case, and composed or not (NFC/NFD).
+    let ana_id = t.ana.ks.person();
+    t.v.rename_member(ana_id, "\u{c9}mile").unwrap();
+    for same in ["\u{e9}mile", "E\u{301}mile", "e\u{301}MILE"] {
+        let e = t.v.rename_member(marco, same).unwrap_err();
+        assert_eq!(e.kind(), "Conflict", "{same:?}: {e}");
+    }
+    // A name stored as typed in NFD is compared, and kept, in NFC.
+    t.v.rename_member(marco, "Zo\u{eb}").unwrap();
+    assert_eq!(
+        t.v.rename_member(ana_id, "zoe\u{308}").unwrap_err().kind(),
+        "Conflict"
+    );
+    t.v.rename_member(marco, "Jose\u{301}").unwrap();
+    assert_eq!(t.v.policy().member(marco).unwrap().name, "Jos\u{e9}");
 }

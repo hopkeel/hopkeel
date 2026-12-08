@@ -51,6 +51,7 @@ import { useHosts } from "../../../state/hosts";
 import { useUi } from "../../../state/ui";
 import { AddPerson } from "./AddPerson";
 import { Invite } from "./Invite";
+import { RenameMember } from "./RenameMember";
 import { blockText } from "./editBlock";
 import { Members } from "./Members";
 import { onReencrypt } from "./reencrypt";
@@ -493,4 +494,33 @@ it("an_admin_renames_a_member_and_a_taken_name_is_refused", async () => {
   await user.click(within(box).getByRole("button", { name: "Rename" }));
   expect(commands.renameMember).toHaveBeenCalledWith("t1", "m", "Marco Rossi");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+/** Review 2026-12-07: names are told apart as core tells them: accents in either case, composed or not; and a name
+ * past the limit is refused before it is sent. */
+it("a_rename_tells_names_apart_as_core_does", async () => {
+  const user = userEvent.setup();
+  const marco = MARCO;
+  const emile = { ...marco, id: "e", name: "\u00c9mile" };
+  render(
+    <RenameMember
+      vaultId="t1"
+      vaultName="Platform team"
+      person={marco}
+      members={[marco, emile]}
+      onClose={() => {}}
+      onDone={() => {}}
+    />,
+  );
+  const box = await screen.findByRole("dialog", { name: "Rename Marco" });
+  const input = within(box).getByRole("textbox", { name: "Name" });
+  for (const same of ["\u00e9mile", "E\u0301mile", " e\u0301MILE "]) {
+    await user.clear(input);
+    await user.type(input, same);
+    expect(within(box).getByRole("alert")).toHaveTextContent("\u00c9mile is already in Platform team.");
+  }
+  await user.clear(input);
+  await user.type(input, "x".repeat(65));
+  expect(within(box).getByRole("alert")).toHaveTextContent("A name can be at most 64 characters.");
+  expect(within(box).getByRole("button", { name: "Rename" })).toBeDisabled();
 });

@@ -325,9 +325,17 @@ impl Vault {
     pub fn rename_member(&mut self, person: EntityId, name: &str) -> Result<Vec<PathBuf>> {
         self.check_admin()?;
         self.guard.writable()?;
-        let name = crate::change::summary::clean(name).trim().to_owned();
+        let name: String = {
+            use unicode_normalization::UnicodeNormalization;
+            crate::change::summary::clean(name).trim().nfc().collect()
+        };
         if name.is_empty() {
             return Err(CoreError::InvalidInput("enter a name".into()));
+        }
+        if name.chars().count() > MEMBER_NAME_MAX {
+            return Err(CoreError::InvalidInput(format!(
+                "a name can be at most {MEMBER_NAME_MAX} characters"
+            )));
         }
         let mut m = self
             .policy
@@ -338,7 +346,7 @@ impl Vault {
             .policy
             .members
             .iter()
-            .find(|o| o.id != person && o.name.trim().eq_ignore_ascii_case(&name))
+            .find(|o| o.id != person && name_key(&o.name) == name_key(&name))
         {
             return Err(CoreError::Conflict(format!(
                 "{} is already in this vault: pick another name",
@@ -586,4 +594,14 @@ impl Vault {
         };
         Ok((u32::try_from(n).unwrap_or(u32::MAX), rotate))
     }
+}
+
+/// The longest member name a rename takes.
+pub const MEMBER_NAME_MAX: usize = 64;
+
+/// A member name as people tell names apart: the same letters however they were composed, case and the spaces at
+/// the ends aside. The UI compares with the same key (`nameKey` in RenameMember.tsx).
+pub fn name_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.trim().nfc().collect::<String>().to_lowercase()
 }
