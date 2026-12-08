@@ -14,7 +14,8 @@ mod storage_seam;
 use commands::{
     activity, backup, changes, conflicts, devices, edit, env_clip, ext, grab, guac, hosts, invites,
     keys, links, local, members, nearby, outbox, prompt, refused, reset, rotation, run,
-    run_on_connect, session, sftp, signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
+    run_on_connect, session, sftp, signing, snippets, sync, totp, tunnels, two_step, update, vault,
+    vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -30,6 +31,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vault::change_passphrase,
             vault::passphrase_age_days,
             vault::lock,
+            update::check_update,
+            update::install_update,
             reset::reset_computer,
             reset::last_reset,
             reset::undo_reset,
@@ -255,6 +258,14 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("GUAC_EVENT", guac::GUAC_EVENT)
 }
 
+/// What the app does as it exits: on a normal exit, and before an update's installer ends it (Windows).
+pub fn before_exit(state: &state::AppState) {
+    state.end_local_shells();
+    state.stop_edits();
+    // A sealed value copied in the last 30 s does not outlive the app.
+    env_clip::on_exit(&env_clip::SystemClip, &env_clip::PENDING);
+}
+
 fn main() {
     #[expect(
         clippy::expect_used,
@@ -310,7 +321,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state.clone())
+        .manage(update::Pending::default())
         // A page load in the main window leaves no tab to read the remote desktop sessions
         // (a reload, a crash recovery): end them rather than hold them for acks that never come.
         .on_page_load(|w, p| {
@@ -333,12 +346,7 @@ fn main() {
     tauri::async_runtime::spawn(sync_service::run(state.clone(), emitter.clone()));
     // Nothing is dropped at process exit, so local shells are ended here rather than left orphaned.
     app.run(move |_app, ev| match ev {
-        tauri::RunEvent::Exit => {
-            state.end_local_shells();
-            state.stop_edits();
-            // A sealed value copied in the last 30 s does not outlive the app.
-            env_clip::on_exit(&env_clip::SystemClip, &env_clip::PENDING);
-        }
+        tauri::RunEvent::Exit => before_exit(&state),
         tauri::RunEvent::WindowEvent {
             event: tauri::WindowEvent::Focused(true),
             ..

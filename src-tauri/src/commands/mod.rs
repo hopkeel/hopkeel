@@ -35,5 +35,6 @@ pub mod targets;
 pub mod totp;
 pub mod tunnels;
 pub mod two_step;
+pub mod update;
 pub mod vault;
 pub mod vaults;

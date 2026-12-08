@@ -28,6 +28,11 @@ add darwin-aarch64 '*.app.tar.gz'
 # NSIS updates per user without an admin prompt; the MSI is the fallback.
 add windows-x86_64 '*-setup.exe'
 [[ $(jq -r 'has("windows-x86_64")' <<<"$platforms") == true ]] || add windows-x86_64 '*.msi'
+# An app installed from a .deb, .rpm or .msi asks for <os>-<arch>-<installer> first, and updates
+# with the same kind of package.
+add linux-x86_64-deb '*.deb'
+add linux-x86_64-rpm '*.rpm'
+add windows-x86_64-msi '*.msi'
 
 if [[ "$platforms" == '{}' ]]; then
   echo "updater-manifest: no signed bundles in $dir" >&2

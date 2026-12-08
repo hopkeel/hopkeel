@@ -77,18 +77,22 @@ cmp -s "$tmp/before.md" "$tmp/CHANGELOG.md" || fail "a second bump to 1.1.0 move
 
 unset HOPKEEL_ROOT
 
-# updater-manifest: unsigned bundles are skipped, NSIS beats MSI, one Mac bundle fills both keys.
+# updater-manifest: unsigned bundles are skipped, NSIS beats MSI, one Mac bundle fills both keys, and
+# a package kind has its own key.
 b="$tmp/bundles"
 mkdir -p "$b"
 touch "$b/Hopkeel_1.0.0_amd64.deb" "$b/Hopkeel_1.0.0_x64_en-US.msi" "$b/Hopkeel_1.0.0_x64-setup.exe" \
   "$b/Hopkeel_1.0.0_universal.app.tar.gz" "$b/Hopkeel_1.0.0_amd64.AppImage"
 expect_fail "$here/updater-manifest" v1.0.0 "$b" o/r
-for f in Hopkeel_1.0.0_x64_en-US.msi Hopkeel_1.0.0_x64-setup.exe Hopkeel_1.0.0_universal.app.tar.gz; do
+for f in Hopkeel_1.0.0_x64_en-US.msi Hopkeel_1.0.0_x64-setup.exe Hopkeel_1.0.0_universal.app.tar.gz \
+  Hopkeel_1.0.0_amd64.deb; do
   printf 'sig-%s\n' "$f" >"$b/$f.sig"
 done
 m="$("$here/updater-manifest" v1.0.0 "$b" o/r)"
 jq -e '.version == "1.0.0"
-  and (.platforms | keys) == ["darwin-aarch64", "darwin-x86_64", "windows-x86_64"]
+  and (.platforms | keys) == ["darwin-aarch64", "darwin-x86_64", "linux-x86_64-deb", "windows-x86_64", "windows-x86_64-msi"]
+  and .platforms["linux-x86_64-deb"].url == "https://github.com/o/r/releases/download/v1.0.0/Hopkeel_1.0.0_amd64.deb"
+  and .platforms["windows-x86_64-msi"].signature == "sig-Hopkeel_1.0.0_x64_en-US.msi"
   and .platforms["windows-x86_64"].url == "https://github.com/o/r/releases/download/v1.0.0/Hopkeel_1.0.0_x64-setup.exe"
   and .platforms["windows-x86_64"].signature == "sig-Hopkeel_1.0.0_x64-setup.exe"
   and .platforms["darwin-aarch64"] == .platforms["darwin-x86_64"]' <<<"$m" >/dev/null ||
