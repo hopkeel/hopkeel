@@ -165,7 +165,7 @@ pub async fn install_update(
     on_event: Channel<InstallEvent>,
 ) -> Result<()> {
     app_set_up(&app)?;
-    let _installing = pending.begin()?;
+    let installing = pending.begin()?;
     let update = guard(&pending.found)
         .clone()
         .ok_or_else(|| AppError::new("NoUpdate", NO_UPDATE))?;
@@ -190,6 +190,8 @@ pub async fn install_update(
         .map_err(|e| AppError::new("Internal", e.to_string()))?
         .map_err(failed)?;
     let _ = on_event.send(InstallEvent::Restarting);
+    // Installed: the flag stays set until the restart, so nothing installs again meanwhile.
+    std::mem::forget(installing);
     // Through the event loop, so the app's exit cleanup runs (local shells, edits, the clipboard).
     app.request_restart();
     Ok(())
