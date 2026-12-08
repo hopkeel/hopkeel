@@ -609,6 +609,25 @@ impl VaultStore for GitStore {
         }
     }
 
+    fn pack(&self, to: &ChangeId) -> Result<Vec<u8>> {
+        let mut w = self.repo.revwalk()?;
+        w.push(oid(to)?)?;
+        let mut pb = self.repo.packbuilder()?;
+        pb.insert_walk(&mut w)?;
+        let mut buf = git2::Buf::new();
+        pb.write_buf(&mut buf)?;
+        Ok(buf.to_vec())
+    }
+
+    fn unpack(&mut self, pack: &[u8]) -> Result<()> {
+        use std::io::Write as _;
+        let odb = self.repo.odb()?;
+        let mut w = odb.packwriter()?;
+        w.write_all(pack)?;
+        w.commit()?;
+        Ok(())
+    }
+
     fn set_ref(&mut self, name: &str, to: Option<&ChangeId>) -> Result<()> {
         match to {
             Some(t) => {
@@ -849,6 +868,26 @@ mod tests {
 
     fn pos(v: &[ChangeId], id: &ChangeId) -> usize {
         v.iter().position(|x| x == id).unwrap()
+    }
+
+    #[test]
+    fn pack_and_unpack_carry_the_whole_history_and_move_no_ref() {
+        let (_d, s, [_, _, _, m]) = branchy();
+        let pack = s.pack(&m).unwrap();
+        let d2 = TempDir::new().unwrap();
+        let mut t = GitStore::init(d2.path()).unwrap();
+        t.unpack(&pack).unwrap();
+        assert_eq!(t.head().unwrap(), None, "nothing checked out");
+        assert!(t.refs_under("refs/").unwrap().is_empty());
+        assert_eq!(t.range(None, &m).unwrap(), s.range(None, &m).unwrap());
+        assert_eq!(
+            t.read_at(&m, "side").unwrap(),
+            s.read_at(&m, "side").unwrap()
+        );
+        // A truncated pack is refused.
+        let d3 = TempDir::new().unwrap();
+        let mut u = GitStore::init(d3.path()).unwrap();
+        assert!(u.unpack(&pack[..pack.len() / 2]).is_err());
     }
 
     #[test]

@@ -25,7 +25,7 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-pub use channel::MAX_PAYLOAD;
+pub use channel::{MAX_PAYLOAD, MAX_RESPONSE};
 pub use mdns::NO_NETWORK_SETTINGS;
 
 use crate::invite::InviteKey;
@@ -138,12 +138,22 @@ pub enum Ended {
     Stopped,
 }
 
-/// What a listener does with a payload: `Some(response)` holds it, `None` refuses it.
-pub type Handler = Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send>;
+/// What a listener does with a payload.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Send this back and end the advertisement as `Delivered`.
+    Done(Vec<u8>),
+    /// Send this back and keep listening (a pairing's request, held until Approve, SS-R5).
+    More(Vec<u8>),
+    /// Send nothing and keep listening.
+    Refuse,
+}
+
+/// What a listener does with a payload.
+pub type Handler = Box<dyn FnMut(&[u8]) -> Answer + Send>;
 
 /// The work of one advertisement. `handle` gets a payload only after both key confirmations
-/// passed; its `Some(response)` is sent back and ends the advertisement as `Delivered`, `None`
-/// refuses that payload and it keeps listening. `ended` is called once, on the listener's thread.
+/// passed (see [`Answer`]). `ended` is called once, on the listener's thread.
 pub struct Session {
     pub password: Password,
     pub handle: Handler,
@@ -199,6 +209,13 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub fn advertise(session: Session) -> Result<AdvertiseGuard> {
     let ip = mdns::local_ip()?;
     listen(ip, Some(mdns_sd::MDNS_PORT), session)
+}
+
+/// Test-only (feature `test-support`): the listener on loopback, announced nowhere, so two app
+/// states can pair on one machine with no network.
+#[cfg(feature = "test-support")]
+pub fn listen_on_loopback(session: Session) -> Result<AdvertiseGuard> {
+    listen(Ipv4Addr::LOCALHOST, None, session)
 }
 
 /// The listener on `ip`, announced on `mdns_port` when given.
@@ -384,7 +401,7 @@ mod tests {
     fn session(b: u8, tx: mpsc::Sender<Ended>) -> Session {
         Session {
             password: pw(b),
-            handle: Box::new(|p| Some(p.to_vec())),
+            handle: Box::new(|p| Answer::Done(p.to_vec())),
             ended: Box::new(move |e| {
                 let _ = tx.send(e);
             }),
@@ -445,7 +462,7 @@ mod tests {
             handle: Box::new(move |_| {
                 let _ = got_tx.send(());
                 let _ = go_rx.recv_timeout(Duration::from_secs(5));
-                None
+                Answer::Refuse
             }),
             ended: Box::new(move |e| {
                 let _ = tx.send(e);
@@ -507,6 +524,32 @@ mod tests {
         assert!(g.finished());
     }
 
+    /// `More` answers and keeps listening (a pairing's request, then its polls); `Done` ends it.
+    #[test]
+    fn more_keeps_listening_until_done() {
+        let (tx, rx) = mpsc::channel();
+        let s = Session {
+            password: pw(1),
+            handle: Box::new(|p| match p {
+                b"last" => Answer::Done(b"bye".to_vec()),
+                _ => Answer::More(b"wait".to_vec()),
+            }),
+            ended: Box::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        };
+        let g = listen(Ipv4Addr::LOCALHOST, None, s).unwrap();
+        for _ in 0..3 {
+            assert_eq!(exchange(&peer(g.addr()), &pw(1), b"poll").unwrap(), b"wait");
+        }
+        assert!(!g.finished());
+        assert_eq!(exchange(&peer(g.addr()), &pw(1), b"last").unwrap(), b"bye");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(Ended::Delivered)
+        );
+    }
+
     #[test]
     fn wrong_code_drops_the_connection_and_ends_after_max_wrong() {
         let (tx, rx) = mpsc::channel();
@@ -557,7 +600,7 @@ mod tests {
             password: pw(5),
             handle: Box::new(move |p| {
                 lock(&g2).push(p.to_vec());
-                Some(b"held".to_vec())
+                Answer::Done(b"held".to_vec())
             }),
             ended: Box::new(move |e| {
                 let _ = tx.send(e);

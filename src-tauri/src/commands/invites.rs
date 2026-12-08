@@ -931,6 +931,7 @@ mod tests {
     use crate::commands::vaults::JoinStatus;
     use crate::sync_service::{round, Op};
     use hopkeel_core::change::Signer;
+    use hopkeel_core::nearby::Answer;
     use ssh_key::HashAlg;
 
     type Rec = crate::state::test_support::RecordingEmitter;
@@ -1109,12 +1110,12 @@ mod tests {
         let rec = Arc::new(Rec::default());
         let inv = parse_id(&made.id).unwrap();
         let mut wrong = a.join_handler(rec.clone(), 1, id, parse_id(&other.id).unwrap());
-        assert_eq!(wrong(&payload), None);
+        assert_eq!(wrong(&payload), Answer::Refuse);
         let mut listen = a.join_handler(rec.clone(), 1, id, inv);
-        assert_eq!(listen(b"junk"), None);
-        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        assert_eq!(listen(b"junk"), Answer::Refuse);
+        assert_eq!(listen(&payload), Answer::Done(b"held".to_vec()));
         // Sent again (a retry after a lost answer): delivered, no second card.
-        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        assert_eq!(listen(&payload), Answer::Done(b"held".to_vec()));
         assert_eq!(requests(&rec).len(), 1);
         let reqs = requests(&rec);
         assert_eq!(reqs.len(), 1);
@@ -1145,8 +1146,8 @@ mod tests {
         let rec = Arc::new(Rec::default());
         let mut listen =
             w.a.join_handler(rec.clone(), 1, w.id, parse_id(&w.inv).unwrap());
-        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
-        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        assert_eq!(listen(&payload), Answer::Done(b"held".to_vec()));
+        assert_eq!(listen(&payload), Answer::Done(b"held".to_vec()));
         assert!(requests(&rec).is_empty(), "held by the round: no new card");
         assert!(nearby_requests(&rec).is_empty(), "nor a nearby mark");
         // A valid request for the same invite, under the held request's name.
@@ -1155,7 +1156,7 @@ mod tests {
         let (_, other) = invite::join_request(&bundle, &code, now() + 1).unwrap();
         assert_ne!(other, bytes);
         let clash = hopkeel_core::nearby::request_payload(&name, &other);
-        assert_eq!(listen(&clash), None);
+        assert_eq!(listen(&clash), Answer::Refuse);
         assert!(requests(&rec).is_empty());
         assert_eq!(w.a.list_invites(&w.vid).unwrap()[0].requests, w.reqs);
     }

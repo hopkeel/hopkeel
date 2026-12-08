@@ -266,7 +266,10 @@ impl OutputSave {
 /// absolute and at most `PATH_MAX`; not a symlink, folder or special file (a FIFO would hang the
 /// open); outside Hopkeel's own data. Owner-only (0600), emptied only once it is known to be a
 /// regular file.
-fn open_save_file(protected: &[std::path::PathBuf], path: &str) -> Result<std::fs::File> {
+pub(crate) fn open_save_file(
+    protected: &[std::path::PathBuf],
+    path: &str,
+) -> Result<std::fs::File> {
     use super::sftp::{absolute, outside, resolve};
     let target = absolute(path)?;
     let choose = || {

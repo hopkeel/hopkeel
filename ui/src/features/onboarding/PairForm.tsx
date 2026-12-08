@@ -3,12 +3,13 @@ import type { AddVaultForm } from "../../bindings";
 import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue } from "../vaults/SignIn";
 import { length, MIN } from "../unlock/passphrase";
 
-/** What starting a pairing needs: this device's passphrase and name, and where the personal vault's remote is. */
+/** What starting a pairing needs: this device's passphrase and name, and where the personal vault's remote is (none:
+ * Personal has no repository, so its first copy comes nearby or in a pairing file, SS-R5). */
 export type PairStart = {
   passphrase: string;
   deviceName: string;
-  form: AddVaultForm;
-  /** "Also look on this network": this pairing only (M3-R21); nothing is saved from it. */
+  form: AddVaultForm | null;
+  /** "Also look on this network": this pairing only (M3-R21); nothing is saved from it. On with no repository. */
   nearby: boolean;
 };
 
@@ -25,9 +26,10 @@ export async function caFingerprint(pem: string): Promise<string | null> {
   }
 }
 
-/** Pair this device's first step (M3Pairing, new device): the personal vault's remote and how to sign in to it (an ssh
- * host key is confirmed in the same prompt as Add team vault's first sync), then this device's passphrase and name. A
- * pair link fills the remote; nothing starts until the person presses Start pairing. */
+/** Pair this device's first step (M3Pairing, new device): the personal vault's remote, if it has one, and how to sign in
+ * to it (an ssh host key is confirmed in the same prompt as Add team vault's first sync), then this device's passphrase
+ * and name. A pair link fills the remote; nothing starts until the person presses Start pairing. With no remote the
+ * pairing looks on this network (SS-R5), so that box is on. */
 export function PairForm({
   link,
   busy,
@@ -50,9 +52,9 @@ export function PairForm({
   const [nearby, setNearby] = useState(false);
   const [gapErr, setGapErr] = useState<string | null>(null);
   const caWanted = link?.ca ?? null;
+  const repo = url.trim() !== "";
   const gap =
-    (!url.trim() ? "Enter your personal vault's repository address" : null) ??
-    signInGap(url, signin) ??
+    (repo ? signInGap(url, signin) : null) ??
     (caWanted && !pem ? "Choose the server's certificate the link names" : null) ??
     (caWanted && pem?.fp !== caWanted ? "That certificate isn't the one the link names" : null) ??
     (!device.trim() ? "Name this device" : null);
@@ -67,8 +69,8 @@ export function PairForm({
     onStart({
       passphrase: pass,
       deviceName: device.trim(),
-      form: { url: url.trim(), auth, ca_pem: isHttps(url) ? (pem?.text ?? null) : null, token },
-      nearby,
+      form: repo ? { url: url.trim(), auth, ca_pem: isHttps(url) ? (pem?.text ?? null) : null, token } : null,
+      nearby: nearby || !repo,
     });
   }
   const shown = gapErr ?? err;
@@ -76,8 +78,8 @@ export function PairForm({
     <form className="card pair-card" onSubmit={submit} aria-labelledby="pair-h">
       <h1 id="pair-h">Pair this device</h1>
       <p>
-        Add this computer to the Hopkeel you use on another device. It joins through your personal vault's repository;
-        that device approves it.
+        Add this computer to the Hopkeel you use on another device. That device approves it over this network, through
+        your personal vault's repository, or with a pairing file.
       </p>
       <label>
         Personal vault repository address
@@ -87,15 +89,21 @@ export function PairForm({
           spellCheck={false}
           value={url}
           autoFocus={!link}
+          aria-describedby="pair-repo-hint"
           onChange={(e) => setUrl(e.target.value)}
         />
       </label>
-      <SignIn
-        url={url}
-        noIdentity
-        value={{ ...signin, choice: effectiveChoice(url, signin.choice) }}
-        onChange={setSignin}
-      />
+      <span id="pair-repo-hint" className="dim small">
+        Leave it empty if Personal has no repository: pair over this network or with a pairing file.
+      </span>
+      {repo && (
+        <SignIn
+          url={url}
+          noIdentity
+          value={{ ...signin, choice: effectiveChoice(url, signin.choice) }}
+          onChange={setSignin}
+        />
+      )}
       {isHttps(url) && (
         <label>
           Server certificate {caWanted ? "(the link names one)" : "(optional, for a private authority)"}
@@ -130,7 +138,12 @@ export function PairForm({
         <input type="text" placeholder="e.g. Studio PC" value={device} onChange={(e) => setDevice(e.target.value)} />
       </label>
       <label className="check">
-        <input type="checkbox" checked={nearby} onChange={(e) => setNearby(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={nearby || !repo}
+          disabled={!repo}
+          onChange={(e) => setNearby(e.target.checked)}
+        />
         Also look on this network
       </label>
       {shown && (
@@ -140,7 +153,7 @@ export function PairForm({
       )}
       <div className="row">
         <button className="btn btn-primary" type="submit" disabled={busy}>
-          {busy ? "Reaching your repository…" : "Start pairing"}
+          {busy ? (repo ? "Reaching your repository…" : "Starting…") : "Start pairing"}
         </button>
         <button className="btn" type="button" disabled={busy} onClick={onBack}>
           Back

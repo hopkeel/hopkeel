@@ -334,10 +334,10 @@ export const commands = {
 	 */
 	previewRevokeDevice: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<RevokedDto>("preview_revoke_device", { id }, options),
 	/**
-	 *  New device, from the start screen: make device keys (no recovery key), clone the personal
-	 *  vault's remote and push the pairing request.
+	 *  New device, from the start screen: make device keys (no recovery key) and the two codes; with
+	 *  the personal vault's repository (`form`), clone it and push the pairing request.
 	 */
-	startPairing: (passphrase: string, deviceName: string, form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<PairingStartedDto>("start_pairing", { passphrase, deviceName, form }, options),
+	startPairing: (passphrase: string, deviceName: string, form: AddVaultForm | null, options?: InvokeOptions) => __TAURI_INVOKE<PairingStartedDto>("start_pairing", { passphrase, deviceName, form }, options),
 	pairingStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PairingStatusDto>("pairing_status", undefined, options),
 	/**  New device: the user confirmed the approver's fingerprint; trust and become paired. */
 	confirmPairing: (fingerprint: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ListedVaultDto[]>("confirm_pairing", { fingerprint, confirm }, options),
@@ -346,6 +346,13 @@ export const commands = {
 	findPairing: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingRequestDto[]>("find_pairing", { code }, options),
 	/**  Existing device: approve the request whose words the user compared. */
 	approvePairing: (requestId: string, digest: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PairingApprovedDto>("approve_pairing", { requestId, digest, confirm }, options),
+	/**  New device: opens a pairing file saved on another of this person's devices (SS-R9). */
+	openPairingFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingFileDto>("open_pairing_file", { path }, options),
+	/**
+	 *  Existing device: saves the pairing file of an approval made here; returns until when it is
+	 *  valid (Unix seconds).
+	 */
+	savePairingFile: (digest: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("save_pairing_file", { digest, path }, options),
 	listedTeamVaults: (options?: InvokeOptions) => __TAURI_INVOKE<ListedVaultDto[]>("listed_team_vaults", undefined, options),
 	/**  Adds one of this person's devices to a vault that doesn't list it (an Approve missed it). */
 	addMyDevice: (vaultId: string, deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceVaultDto>("add_my_device", { vaultId, deviceId }, options),
@@ -1677,6 +1684,13 @@ export type PairingApprovedDto = {
 	vaults: DeviceVaultDto[],
 	/**  The approval is on the remote (the personal vault's push landed): the new device can go on. */
 	approved: boolean,
+	/**
+	 *  The approval with the personal vault's first copy is made, for the new device to take
+	 *  nearby or in a pairing file, until then (Unix seconds); None when it couldn't be made.
+	 */
+	file_until: number | null,
+	/**  Why it couldn't be made (the vault too large, say). */
+	file_error: string | null,
 };
 
 export type PairingEvent = 
@@ -1685,6 +1699,19 @@ export type PairingEvent =
  *  drop its card.
  */
 { type: "Withdrawn"; request_id: string };
+
+/**  A pairing file opened on the new device (board PairByFile 5), or why not. */
+export type PairingFileDto = 
+/**
+ *  Made for this request, signed by `name` (a device of this person, as the history it
+ *  carries shows), valid until `until`: the words are this request's, to compare.
+ */
+{ state: "opened"; name: string; fingerprint: string; words: string[]; until: number } | 
+/**  `until`: when an expired file stopped working. */
+{ state: "refused"; why: PairingFileRefusal; until: number | null };
+
+/**  Why a pairing file was refused (board PairByFile 6). */
+export type PairingFileRefusal = "other_computer" | "expired" | "changed";
 
 /**  What Approve compares: the new device and the six words. */
 export type PairingRequestDto = {
@@ -1701,6 +1728,11 @@ export type PairingRequestDto = {
 export type PairingStartedDto = {
 	/**  `K7F 4QX`. */
 	code: string,
+	/**
+	 *  The long code (SS-R5), to copy and paste on the other device for the repository route;
+	 *  None without a repository.
+	 */
+	long_code: string | null,
 	words: string[],
 	/**  Unix seconds. */
 	expires: number,
@@ -1714,8 +1746,13 @@ export type PairingStatusDto = { state: "waiting" } |
  *  "Approved by <name> · <fingerprint>": the user confirms it matches Settings › Devices on
  *  that device before anything is trusted.
  */
-{ state: "approved"; name: string; fingerprint: string } | 
-/**  The request is gone without an approval, or expired. */
+{ state: "approved"; name: string; fingerprint: string; 
+/**  Confirm before this (Unix seconds): the code's expiry, or a nearby approval's. */
+until: number } | 
+/**
+ *  The request is gone without an approval, or the code expired (a pairing file saved in
+ *  time can still be opened).
+ */
 { state: "expired" };
 
 export type ParentDto = {

@@ -18,6 +18,7 @@ pub mod model;
 pub mod nearby;
 pub mod net;
 pub mod pairing;
+pub mod pairing_file;
 pub mod plain_text;
 pub mod policy;
 pub mod reset;

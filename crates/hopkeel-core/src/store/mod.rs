@@ -155,6 +155,23 @@ pub trait VaultStore: Send + Any {
     /// Point `name` at `to`; `None` deletes it.
     fn set_ref(&mut self, name: &str, to: Option<&ChangeId>) -> Result<()>;
 
+    /// The whole history up to `to` as one blob (git: a pack), for a pairing's first copy
+    /// (SS-R5). An engine that can't refuses.
+    fn pack(&self, to: &ChangeId) -> Result<Vec<u8>> {
+        let _ = to;
+        Err(CoreError::InvalidInput(
+            "this vault's storage can't be copied to another device".into(),
+        ))
+    }
+
+    /// Adds what a [`VaultStore::pack`] holds; no ref moves and nothing is checked out.
+    fn unpack(&mut self, pack: &[u8]) -> Result<()> {
+        let _ = pack;
+        Err(CoreError::InvalidInput(
+            "this vault's storage can't take a copy from another device".into(),
+        ))
+    }
+
     /// The change that last set TOML key `field` of file `path` to its value at `head`, for
     /// display only ("Set by"): walking back, a change keeps the blame only when no parent already
     /// had the same value (a merge carrying someone else's edit is not its setter); a file missing

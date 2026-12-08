@@ -25,7 +25,7 @@ use hopkeel_core::crypto::{KeyStore, PendingDevice};
 use hopkeel_core::invite;
 use hopkeel_core::model::{EntityId, KnownHostEntry};
 use hopkeel_core::nearby;
-use hopkeel_core::pairing::{self, Approval, Found, PairDevice, PairingCode, PairingKey};
+use hopkeel_core::pairing::{self, Approval, Found, LongCode, PairDevice, PairingCode, PairingKey};
 use hopkeel_core::store as history;
 use hopkeel_core::sync::transport::ApprovedSlot;
 use hopkeel_core::sync::{self as engine, SyncState};
@@ -82,8 +82,8 @@ fn fp(ssh: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A request the typed code checks, held in Rust: Approve re-checks these bytes and never takes a
-/// device from the webview. The code's key is kept only to sign the approval.
+/// A request its long code checks, held in Rust: Approve re-checks these bytes and never takes a
+/// device from the webview. The long code's key is kept only to key the approval and the file.
 struct Held {
     name: String,
     bytes: Vec<u8>,
@@ -91,10 +91,17 @@ struct Held {
     key: Arc<PairingKey>,
 }
 
-/// What a request the typed code checks shows, and what is held of it for Approve: the same for
+/// An approval made and waiting to reach the new device (SS-R5, SS-R9): the pairing file's bytes,
+/// handed to it nearby when it asks, or saved as a file. Kept until it expires or the app locks.
+pub(crate) struct Ready {
+    pub(crate) file: Vec<u8>,
+    pub(crate) expires: i64,
+}
+
+/// What a request its long code checks shows, and what is held of it for Approve: the same for
 /// one fetched from the remote and one received nearby (M3-R21).
 fn found_request(
-    code: &PairingCode,
+    code: &LongCode,
     key: &Arc<PairingKey>,
     name: &str,
     bytes: Vec<u8>,
@@ -121,29 +128,74 @@ fn found_request(
     Ok((id, dto, held))
 }
 
-/// The new device's pairing in progress. Nothing of it is on disk but the clone: its keys become
-/// a key store only once paired.
-struct Mine {
-    pending: PendingDevice,
-    /// The clone of the personal vault's remote (`teams/pending-…`, swept at unlock).
+/// The personal vault's repository, when the new device was given one: its clone
+/// (`teams/pending-…`, swept at unlock) and how to reach it.
+pub(crate) struct Repo {
     dir: PathBuf,
     vault: EntityId,
     url: String,
     signin: Signin,
     ca: Option<String>,
     helper: ApprovedSlot,
-    request: String,
-    bytes: Vec<u8>,
-    key: Arc<PairingKey>,
-    expires: i64,
-    /// What `pairing_status` showed; `confirm_pairing` trusts nothing else.
+}
+
+/// An approval that came nearby or in a pairing file, already verified as `confirm_pairing`
+/// verifies a fetched one: the history in `dir` (`teams/pending-…`) verifies from its anchor and
+/// the change adding this device is signed by exactly `approval`'s key. Trusted only once the
+/// user confirms it, before `until`.
+pub(crate) struct Verified {
+    pub(crate) dir: PathBuf,
+    pub(crate) trust: hopkeel_core::verify::TrustState,
+    pub(crate) person: EntityId,
+    pub(crate) recovery: String,
+    pub(crate) approval: Approval,
+    pub(crate) until: i64,
+}
+
+/// The new device's pairing in progress. Nothing of it is on disk but the clone (or a verified
+/// copy): its keys become a key store only once paired.
+pub(crate) struct Mine {
+    pub(crate) pending: PendingDevice,
+    repo: Option<Repo>,
+    pub(crate) request: String,
+    pub(crate) bytes: Vec<u8>,
+    /// The long code (SS-R5): shown to copy, sent nearby inside the short code's channel.
+    pub(crate) long: LongCode,
+    /// `K(long)`: the request's check, the approval's and the pairing file's.
+    pub(crate) key: Arc<PairingKey>,
+    /// `K(short code)`: only the nearby channel's password.
+    pub(crate) short: Arc<PairingKey>,
+    /// The code's 10 minutes.
+    pub(crate) expires: i64,
+    /// What `pairing_status` showed from the repository; `confirm_pairing` trusts nothing else.
     approval: Option<Approval>,
+    pub(crate) verified: Option<Verified>,
+}
+
+impl Mine {
+    /// After the code's 10 minutes, a pairing file saved in them can still be opened for its 30
+    /// (SS-R9): the keys are kept that long.
+    pub(crate) fn keep_until(&self) -> i64 {
+        self.expires
+            .saturating_add(hopkeel_core::pairing_file::WINDOW_SECS)
+    }
+
+    /// Every directory it holds.
+    fn dirs(&self) -> impl Iterator<Item = &PathBuf> {
+        self.repo
+            .as_ref()
+            .map(|r| &r.dir)
+            .into_iter()
+            .chain(self.verified.as_ref().map(|v| &v.dir))
+    }
 }
 
 #[derive(Default)]
 pub struct Pairings {
     found: Mutex<HashMap<String, Held>>,
-    mine: Mutex<Option<Mine>>,
+    pub(crate) mine: Mutex<Option<Mine>>,
+    /// Approvals made here and waiting for their new device, by request digest.
+    pub(crate) ready: Mutex<HashMap<String, Ready>>,
     /// Host keys the user accepted (and asked to save) before setup: held here, used by the
     /// pairing's later dials, and saved into the personal vault once paired.
     pub(crate) host_keys: Mutex<Vec<KnownHostEntry>>,
@@ -156,12 +208,13 @@ impl Pairings {
     /// Lock: found requests and keys go; a pairing in progress is dropped with its clone.
     pub fn clear(&self, teams: &std::path::Path) {
         guard(&self.found).clear();
+        guard(&self.ready).clear();
         if let Some(m) = guard(&self.mine).take() {
-            remove_under(teams, &m.dir);
+            m.dirs().for_each(|d| remove_under(teams, d));
         }
     }
 
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         let t = i64::from(crate::sync_service::now_secs());
         #[cfg(test)]
         let t = t + self.skew.load(std::sync::atomic::Ordering::SeqCst);
@@ -247,6 +300,11 @@ pub struct PairingApprovedDto {
     pub vaults: Vec<DeviceVaultDto>,
     /// The approval is on the remote (the personal vault's push landed): the new device can go on.
     pub approved: bool,
+    /// The approval with the personal vault's first copy is made, for the new device to take
+    /// nearby or in a pairing file, until then (Unix seconds); None when it couldn't be made.
+    pub file_until: Option<u32>,
+    /// Why it couldn't be made (the vault too large, say).
+    pub file_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -285,6 +343,9 @@ pub struct RegeneratedDto {
 pub struct PairingStartedDto {
     /// `K7F 4QX`.
     pub code: String,
+    /// The long code (SS-R5), to copy and paste on the other device for the repository route;
+    /// None without a repository.
+    pub long_code: Option<String>,
     pub words: Vec<String>,
     /// Unix seconds.
     pub expires: u32,
@@ -302,8 +363,11 @@ pub enum PairingStatusDto {
     Approved {
         name: String,
         fingerprint: String,
+        /// Confirm before this (Unix seconds): the code's expiry, or a nearby approval's.
+        until: u32,
     },
-    /// The request is gone without an approval, or expired.
+    /// The request is gone without an approval, or the code expired (a pairing file saved in
+    /// time can still be opened).
     Expired,
 }
 
@@ -1107,16 +1171,17 @@ impl AppState {
     /// these bytes; `Some(Some(request))`: found now.
     pub(crate) fn receive_pairing(
         &self,
-        code: &PairingCode,
-        key: &Arc<PairingKey>,
+        long: &LongCode,
         name: &str,
         bytes: Vec<u8>,
     ) -> Option<Option<PairingRequestDto>> {
         self.with(|_| Ok(())).ok()?;
-        let Found::Match(r) = pairing::match_request(name, &bytes, key, self.pairings.now()) else {
+        let key = Arc::new(long.key().ok()?);
+        let Found::Match(r) = pairing::match_request(name, &bytes, &key, self.pairings.now())
+        else {
             return None;
         };
-        let (id, dto, held) = found_request(code, key, name, bytes, r).ok()?;
+        let (id, dto, held) = found_request(long, &key, name, bytes, r).ok()?;
         let mut found = guard(&self.pairings.found);
         match found.get(&id) {
             // Found already (by a find, or an earlier nearby try): delivered, nothing new.
@@ -1129,25 +1194,28 @@ impl AppState {
         }
     }
 
-    /// New device (Pair this device, nearby): the request it pushed, as it goes nearby.
-    pub(crate) fn outgoing_pairing(&self) -> Result<(nearby::Password, Vec<u8>)> {
+    /// New device (Pair this device, nearby): the short code's channel password, its request with
+    /// its long code (as it goes nearby), and how it asks for its approval after.
+    pub(crate) fn outgoing_pairing(&self) -> Result<(nearby::Password, Vec<u8>, Vec<u8>)> {
         let m = guard(&self.pairings.mine);
         let m = m.as_ref().ok_or_else(|| AppError::not_found("pairing"))?;
         Ok((
-            nearby::Password::pairing(&m.key)?,
-            nearby::request_payload(&m.request, &m.bytes),
+            nearby::Password::pairing(&m.short)?,
+            pairing::nearby_request(&m.long, &m.request, &m.bytes),
+            pairing::nearby_poll(&pairing::digest(&m.bytes)),
         ))
     }
 
-    /// Existing device: the pairing requests on the personal vault's remote that `code` checks,
-    /// with their compare words. Expired requests, junk, and approvals whose request is gone are
-    /// deleted. Nothing is approved here.
+    /// Existing device: the pairing requests on the personal vault's remote that the long code
+    /// `code` checks, with their compare words. Expired requests, junk, and approvals whose
+    /// request is gone are deleted. Nothing is approved here. The short code is refused: a
+    /// repository only ever holds what the long code keys (SS-R5).
     pub async fn find_pairing(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         code: String,
     ) -> Result<Vec<PairingRequestDto>> {
-        let code = PairingCode::parse(&code)?;
+        let code = LongCode::parse(&code)?;
         let (pid, e) = blocking(self, |s| s.personal_remote()).await?;
         let signin = self.signin_of(&e).await?;
         let tell = emitter.clone();
@@ -1162,7 +1230,6 @@ impl AppState {
             )
             .await?;
         blocking(self, move |s| {
-            // scrypt: on the blocking pool (RS-11).
             let key = Arc::new(code.key()?);
             let remote = engine::remote(ctx, None);
             let mut store = history::open(&s.paths.vault)?;
@@ -1283,12 +1350,22 @@ impl AppState {
                 return Err(e);
             }
         };
-        let pid = blocking(self, |s| s.with(|u| Ok(u.vaults.personal().id()))).await?;
+        let (pid, has_repo) = blocking(self, |s| {
+            Ok((
+                s.with(|u| Ok(u.vaults.personal().id()))?,
+                s.personal_remote().is_ok(),
+            ))
+        })
+        .await?;
         let mut approved = false;
         for row in vaults.iter_mut().filter(|r| r.error.is_none()) {
             let Ok(id) = crate::state::parse_id(&row.vault_id) else {
                 continue;
             };
+            // Personal with no repository: its change stays here and goes in the first copy.
+            if id == pid && !has_repo {
+                continue;
+            }
             let state = round(self, emitter.clone(), id, Op::SyncNow).await;
             if id == pid {
                 approved = matches!(
@@ -1298,10 +1375,66 @@ impl AppState {
             }
             row.state = state.ok();
         }
-        if !approved {
+        let (bytes, device, key) = (held.bytes.clone(), held.device.clone(), held.key.clone());
+        let made = blocking(self, move |s| s.make_ready(&bytes, &device, &key)).await;
+        let (file_until, file_error) = match made {
+            Ok(t) => (Some(secs(t)), None),
+            Err(e) => (None, Some(e.message)),
+        };
+        if !approved && file_until.is_none() {
             put_back(self, held);
         }
-        Ok(PairingApprovedDto { vaults, approved })
+        Ok(PairingApprovedDto {
+            vaults,
+            approved,
+            file_until,
+            file_error,
+        })
+    }
+
+    /// The approval for request `req` with the personal vault's first copy (SS-R5, SS-R9),
+    /// encrypted to the new device's key, keyed by its long code and signed by this device, held
+    /// for it to take nearby or to save as a file. Returns until when it is valid.
+    fn make_ready(&self, req: &[u8], device: &PairDevice, key: &PairingKey) -> Result<i64> {
+        let now = self.pairings.now();
+        let expires = now.saturating_add(hopkeel_core::pairing_file::WINDOW_SECS);
+        let to = device.recipient()?;
+        let file = self.with(|u| {
+            let v = u.vaults.personal();
+            let store = history::open(&self.paths.vault)?;
+            let tip = store
+                .head()?
+                .ok_or_else(|| AppError::not_found("the personal vault's history"))?;
+            let pack = store.pack(&tip)?;
+            Ok(hopkeel_core::pairing_file::make(
+                key,
+                req,
+                &to,
+                &*u.keys,
+                &self.approver_name(u),
+                v.id(),
+                &tip,
+                &pack,
+                expires,
+            )?)
+        })?;
+        let mut ready = guard(&self.pairings.ready);
+        ready.retain(|_, r| r.expires > now);
+        ready.insert(pairing::digest(req), Ready { file, expires });
+        Ok(expires)
+    }
+
+    /// The name this device's vaults call it now (Rename), else the key store's.
+    fn approver_name(&self, u: &Unlocked) -> String {
+        let k = &u.keys;
+        u.vaults
+            .personal()
+            .policy()
+            .member(k.person())
+            .and_then(|m| m.devices.iter().find(|d| d.id == k.device()))
+            .map(|d| d.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| k.device_name().to_owned())
     }
 
     /// `…/<id>/approved` on the personal vault's remote: this device's name and fingerprint.
@@ -1320,20 +1453,10 @@ impl AppState {
             .await?;
         let (name, req, key) = (h.name.clone(), h.bytes.clone(), h.key.clone());
         blocking(self, move |s| {
-            // The name this device's vaults call it now (Rename), else the key store's.
             let (me, fingerprint) = s.with(|u| {
-                let k = &u.keys;
-                let named = u
-                    .vaults
-                    .personal()
-                    .policy()
-                    .member(k.person())
-                    .and_then(|m| m.devices.iter().find(|d| d.id == k.device()))
-                    .map(|d| d.name.clone())
-                    .filter(|n| !n.is_empty());
                 Ok((
-                    named.unwrap_or_else(|| k.device_name().to_owned()),
-                    k.public_key().fingerprint(HashAlg::Sha256).to_string(),
+                    s.approver_name(u),
+                    u.keys.public_key().fingerprint(HashAlg::Sha256).to_string(),
                 ))
             })?;
             let bytes = pairing::approval(&key, &req, &me, &fingerprint)?;
@@ -1348,15 +1471,17 @@ impl AppState {
     }
 
     /// New device, from the start screen ("Pair this device"): makes this device's keys in memory
-    /// (sealed under `passphrase`; no recovery key is made, ever), clones the personal vault's
-    /// remote and pushes a pairing request (its public keys, name, OS and time, checked by the
-    /// code). Nothing is written but the clone (a swept `pending-` directory) until paired.
+    /// (sealed under `passphrase`; no recovery key is made, ever) and its two codes (SS-R5): the
+    /// short one to type nearby and the long one for the repository. Given the personal vault's
+    /// repository (`form`), it clones it and pushes a pairing request checked by the long code;
+    /// without one, the request only goes nearby. Nothing is written but the clone (a swept
+    /// `pending-` directory) until paired.
     pub async fn start_pairing(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         passphrase: String,
         device_name: String,
-        form: AddVaultForm,
+        form: Option<AddVaultForm>,
     ) -> Result<PairingStartedDto> {
         let passphrase = SecretString::from(passphrase);
         super::vault::check_new_passphrase(&passphrase)?;
@@ -1370,48 +1495,67 @@ impl AppState {
                 "Pair this device only on a new install: this one is already set up",
             ));
         }
-        let (url, signin, ca) = check_form(form)?;
-        // Host key confirms work before setup (the keys are held, see `hold_host_keys`).
-        guard(&self.prompts).open = true;
-        if matches!(signin, Signin::Identity(_)) {
+        let form = form.map(check_form).transpose()?;
+        if matches!(&form, Some((_, Signin::Identity(_), _))) {
             return Err(AppError::invalid(
                 "a new device signs in with the ssh agent, a token or the credential helper",
             ));
         }
-        // scrypt (sealing the device key): on the blocking pool (RS-11).
-        let pending = blocking(self, move |_| {
+        // Host key confirms work before setup (the keys are held, see `hold_host_keys`).
+        guard(&self.prompts).open = true;
+        // scrypt (sealing the device key, the short code's key): on the blocking pool (RS-11).
+        let (pending, code, short) = blocking(self, move |_| {
             #[cfg(test)]
             let p = PendingDevice::new_with_work_factor(&passphrase, &name, 1);
             #[cfg(not(test))]
             let p = PendingDevice::new(&passphrase, &name);
-            Ok(p?)
+            let code = PairingCode::generate();
+            let short = code.key()?;
+            Ok((p?, code, short))
         })
         .await?;
-        let helper = ApprovedSlot::default();
-        let ctx = self
-            .transport(emitter, &url, &signin, ca.clone(), true, &helper)
-            .await?;
-        let dir = self
-            .paths
-            .teams
-            .join(format!("pending-{}", EntityId::new()));
-        let d = dir.clone();
-        let res = blocking(self, move |s| {
-            let remote = engine::remote(ctx, None);
-            let cloned = engine::clone_remote(&*remote, &d, Some(&pending.public_key()))?;
-            let code = PairingCode::generate();
-            // scrypt: on the blocking pool (RS-11).
-            let key = code.key()?;
-            let (name, bytes) = pairing::request(&this_device(&pending)?, &key, s.pairings.now())?;
-            remote.push_ref(&*cloned.store, &name, &bytes)?;
-            Ok((pending, cloned.vault, code, key, name, bytes))
-        })
-        .await;
-        let (pending, vault, code, key, request, bytes) = match res {
-            Ok(x) => x,
-            Err(e) => {
-                remove_under(&self.paths.teams, &dir);
-                return Err(e);
+        let long = LongCode::generate();
+        let key = long.key()?;
+        let (request, bytes) =
+            pairing::request(&this_device(&pending)?, &key, self.pairings.now())?;
+        let repo = match form {
+            None => None,
+            Some((url, signin, ca)) => {
+                let helper = ApprovedSlot::default();
+                let ctx = self
+                    .transport(emitter, &url, &signin, ca.clone(), true, &helper)
+                    .await?;
+                let dir = self
+                    .paths
+                    .teams
+                    .join(format!("pending-{}", EntityId::new()));
+                let (d, me, name, b) = (
+                    dir.clone(),
+                    pending.public_key(),
+                    request.clone(),
+                    bytes.clone(),
+                );
+                let res = blocking(self, move |_| {
+                    let remote = engine::remote(ctx, None);
+                    let cloned = engine::clone_remote(&*remote, &d, Some(&me))?;
+                    remote.push_ref(&*cloned.store, &name, &b)?;
+                    Ok(cloned.vault)
+                })
+                .await;
+                match res {
+                    Ok(vault) => Some(Repo {
+                        dir,
+                        vault,
+                        url,
+                        signin,
+                        ca,
+                        helper,
+                    }),
+                    Err(e) => {
+                        remove_under(&self.paths.teams, &dir);
+                        return Err(e);
+                    }
+                }
             }
         };
         let expires = self.pairings.now().saturating_add(pairing::EXPIRY_SECS);
@@ -1419,15 +1563,20 @@ impl AppState {
         let qr = match hopkeel_core::crypto::qr_matrix(shown.expose_secret().as_bytes()) {
             Ok(q) => q,
             Err(e) => {
-                remove_under(&self.paths.teams, &dir);
+                if let Some(r) = &repo {
+                    remove_under(&self.paths.teams, &r.dir);
+                }
                 return Err(e.into());
             }
         };
         let out = PairingStartedDto {
             code: shown.expose_secret().to_owned(),
+            long_code: repo
+                .is_some()
+                .then(|| long.shown().expose_secret().to_owned()),
             qr_width: u32::try_from(qr.width).unwrap_or(0),
             qr_dark: qr.dark,
-            words: pairing::words(&code, &bytes)
+            words: pairing::words(&long, &bytes)
                 .iter()
                 .map(|w| (*w).to_owned())
                 .collect(),
@@ -1435,49 +1584,70 @@ impl AppState {
         };
         let old = guard(&self.pairings.mine).replace(Mine {
             pending,
-            dir,
-            vault,
-            url,
-            signin,
-            ca,
-            helper,
+            repo,
             request,
             bytes,
+            long,
             key: Arc::new(key),
+            short: Arc::new(short),
             expires,
             approval: None,
+            verified: None,
         });
         if let Some(m) = old {
-            remove_under(&self.paths.teams, &m.dir);
+            m.dirs().for_each(|d| remove_under(&self.paths.teams, d));
         }
         Ok(out)
     }
 
-    /// New device: is the request approved yet? An approval counts only if the code's key checks
-    /// it and it names exactly this request.
+    /// New device: is the request approved yet? An approval that came nearby or in a pairing
+    /// file (already verified) counts first; then one on the repository counts only if the long
+    /// code's key checks it and it names exactly this request. Once the code expired it says
+    /// so, but the keys stay for a pairing file saved in time (`Mine::keep_until`).
     pub async fn pairing_status(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
     ) -> Result<PairingStatusDto> {
-        let (url, signin, ca, helper, dir, request, bytes, key, expires) = {
+        let now = self.pairings.now();
+        let (repo, request, bytes, key, expires) = {
             let m = guard(&self.pairings.mine);
             let m = m.as_ref().ok_or_else(|| AppError::not_found("pairing"))?;
+            if let Some(v) = &m.verified {
+                return Ok(PairingStatusDto::Approved {
+                    name: v.approval.name.clone(),
+                    fingerprint: v.approval.fingerprint.clone(),
+                    until: secs(v.until),
+                });
+            }
+            let repo = m.repo.as_ref().map(|r| {
+                (
+                    r.url.clone(),
+                    r.signin.clone(),
+                    r.ca.clone(),
+                    r.helper.clone(),
+                    r.dir.clone(),
+                )
+            });
             (
-                m.url.clone(),
-                m.signin.clone(),
-                m.ca.clone(),
-                m.helper.clone(),
-                m.dir.clone(),
+                repo,
                 m.request.clone(),
                 m.bytes.clone(),
                 m.key.clone(),
                 m.expires,
             )
         };
-        if self.pairings.now() >= expires {
-            self.drop_pairing(&request);
+        if now >= expires {
+            let gone = guard(&self.pairings.mine)
+                .as_ref()
+                .is_some_and(|m| now >= m.keep_until());
+            if gone {
+                self.drop_pairing(&request);
+            }
             return Ok(PairingStatusDto::Expired);
         }
+        let Some((url, signin, ca, helper, dir)) = repo else {
+            return Ok(PairingStatusDto::Waiting);
+        };
         let ctx = self
             .transport(emitter, &url, &signin, ca, true, &helper)
             .await?;
@@ -1505,6 +1675,7 @@ impl AppState {
                 PairingStatusDto::Approved {
                     name: a.name,
                     fingerprint: a.fingerprint,
+                    until: secs(expires),
                 }
             }
             None if !present => {
@@ -1521,20 +1692,20 @@ impl AppState {
         let mut mine = guard(&self.pairings.mine);
         if mine.as_ref().is_some_and(|m| m.request == request) {
             if let Some(m) = mine.take() {
-                remove_under(&self.paths.teams, &m.dir);
+                m.dirs().for_each(|d| remove_under(&self.paths.teams, d));
             }
             guard(&self.pairings.host_keys).clear();
         }
     }
 
     /// New device, after the user confirmed "Approved by <name> · <fingerprint>" matches that
-    /// device's Settings › Devices: fetches and verifies the history from its genesis anchor (the
-    /// anchor's signer pinned, as for any trust setup), then requires that the change adding this
-    /// device is signed by exactly the confirmed key, a device of the same person
-    /// (`pairing::approved_in`); otherwise `PinMismatch` and nothing is written. Then this
-    /// device's key store is written for that person with their recovery recipient (it never had
-    /// one of its own), the clone becomes the personal vault and syncs with the remote, and the app
-    /// is unlocked. Returns the team vaults the personal vault lists, to sign in to (M3-R13).
+    /// device's Settings › Devices. An approval that came nearby or in a pairing file was verified
+    /// when it came (`verify_paired_history`); one on the repository is verified now, after a
+    /// fetch. Either way nothing is written unless the history verifies from its anchor and the
+    /// change adding this device is signed by exactly the confirmed key (else `PinMismatch`).
+    /// Then this device's key store is written for that person with their recovery recipient (it
+    /// never had one of its own), the copy becomes the personal vault, and the app is unlocked.
+    /// Returns the team vaults the personal vault lists, to sign in to (M3-R13).
     pub async fn confirm_pairing(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -1546,26 +1717,64 @@ impl AppState {
                 "confirm the fingerprint matches the other device first",
             ));
         }
+        let other = || AppError::new("Conflict", "that is not the fingerprint the approval shows");
+        let copied = {
+            let mut mine = guard(&self.pairings.mine);
+            let m = mine
+                .as_ref()
+                .ok_or_else(|| AppError::not_found("pairing"))?;
+            match &m.verified {
+                Some(v) if v.approval.fingerprint != fingerprint => return Err(other()),
+                Some(v) if self.pairings.now() >= v.until => {
+                    return Err(AppError::new(
+                        "Conflict",
+                        "this approval has expired: show a new code and approve again",
+                    ))
+                }
+                Some(_) => mine.take(),
+                None => None,
+            }
+        };
+        if let Some(m) = copied {
+            let Some(v) = m.verified else {
+                return Err(AppError::not_found("pairing"));
+            };
+            let vault = v.trust.vault;
+            let (link, helper) = match m.repo {
+                Some(r) => {
+                    // The copy is that repository's history: its clone isn't needed.
+                    remove_under(&self.paths.teams, &r.dir);
+                    (Some((r.url, r.signin, r.ca)), Some(r.helper))
+                }
+                None => (None, None),
+            };
+            let pending = m.pending;
+            blocking(self, move |s| {
+                s.become_paired(v.dir, v.trust, v.person, &v.recovery, pending, link)
+            })
+            .await?;
+            if let Some(h) = helper {
+                guard(&self.helper_creds).insert(vault, h);
+            }
+            return blocking(self, |s| s.listed_team_vaults()).await;
+        }
         let (dir, vault, url, signin, ca, helper, me, me_key) = {
             let m = guard(&self.pairings.mine);
             let m = m.as_ref().ok_or_else(|| AppError::not_found("pairing"))?;
+            let not_yet = || AppError::new("Conflict", "not approved yet");
             match &m.approval {
                 Some(a) if a.fingerprint == fingerprint => {}
-                Some(_) => {
-                    return Err(AppError::new(
-                        "Conflict",
-                        "that is not the fingerprint the approval shows",
-                    ))
-                }
-                None => return Err(AppError::new("Conflict", "not approved yet")),
+                Some(_) => return Err(other()),
+                None => return Err(not_yet()),
             }
+            let r = m.repo.as_ref().ok_or_else(not_yet)?;
             (
-                m.dir.clone(),
-                m.vault,
-                m.url.clone(),
-                m.signin.clone(),
-                m.ca.clone(),
-                m.helper.clone(),
+                r.dir.clone(),
+                r.vault,
+                r.url.clone(),
+                r.signin.clone(),
+                r.ca.clone(),
+                r.helper.clone(),
                 m.pending.id(),
                 m.pending.public_key(),
             )
@@ -1576,38 +1785,9 @@ impl AppState {
         let d = dir.clone();
         let approver = fingerprint.clone();
         let (trust, person, recovery) = blocking(self, move |_| {
-            let pin_failed = |e: AppError| AppError::new("PinMismatch", e.message);
             let mut store = history::open(&d)?;
             engine::remote(ctx, None).fetch(&mut *store)?;
-            let tip = store
-                .get_ref(hopkeel_core::sync::INCOMING)?
-                .ok_or_else(|| AppError::not_found("the personal vault"))?;
-            let fu = hopkeel_core::verify::first_use(&*store, &tip, Some(&me_key))?;
-            // The genesis anchor's signer is the vault's pin, as for any trust setup.
-            let anchor = fu.anchor_signer.clone().ok_or_else(|| {
-                pin_failed(AppError::new(
-                    "Forbidden",
-                    "the vault's anchor names no device",
-                ))
-            })?;
-            let mut trust =
-                invite::pin_trust(vault, &fu, &anchor).map_err(|e| pin_failed(e.into()))?;
-            let out = engine::checkout_trusted(&mut *store, &mut trust, false)?;
-            let head = trust
-                .trusted_head
-                .clone()
-                .filter(|_| out.state != SyncState::HistoryRewritten)
-                .ok_or_else(|| {
-                    pin_failed(AppError::new(
-                        "Forbidden",
-                        "this vault's history doesn't verify from its anchor",
-                    ))
-                })?;
-            // The reverse check: added by exactly the device the user confirmed.
-            let (person, recovery) =
-                pairing::approved_in(&*store, vault, &head, me, &me_key, &approver)
-                    .map_err(|e| pin_failed(e.into()))?;
-            Ok((trust, person, recovery))
+            verify_paired_history(&mut *store, vault, me, &me_key, &approver)
         })
         .await?;
         let pending = guard(&self.pairings.mine)
@@ -1615,20 +1795,25 @@ impl AppState {
             .ok_or_else(|| AppError::not_found("pairing"))?
             .pending;
         blocking(self, move |s| {
-            s.become_paired(dir, trust, person, &recovery, pending, url, signin, ca)
+            s.become_paired(
+                dir,
+                trust,
+                person,
+                &recovery,
+                pending,
+                Some((url, signin, ca)),
+            )
         })
         .await?;
         guard(&self.helper_creds).insert(vault, helper);
         blocking(self, |s| s.listed_team_vaults()).await
     }
 
-    /// Makes the verified clone at `dir` the personal vault and writes this device's key store for
-    /// `person`, then unlocks. Only from the start screen. If the key store can't be written, the
-    /// clone is moved back and the device stays at the start screen.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one call site; each is a distinct input"
-    )]
+    /// Makes the verified copy at `dir` the personal vault and writes this device's key store for
+    /// `person`, then unlocks. Only from the start screen. `link`: the personal vault's
+    /// repository and its sign-in, when it has one (none: no registry entry, "Not backed up").
+    /// If the key store can't be written, the copy is moved back and the device stays at the
+    /// start screen.
     fn become_paired(
         &self,
         dir: PathBuf,
@@ -1636,9 +1821,7 @@ impl AppState {
         person: EntityId,
         recovery: &str,
         pending: PendingDevice,
-        url: String,
-        signin: Signin,
-        ca: Option<String>,
+        link: Option<(String, Signin, Option<String>)>,
     ) -> Result<()> {
         let _writer = guard(&self.key_file_lock);
         if self.app_status() != AppStatus::Setup {
@@ -1677,29 +1860,32 @@ impl AppState {
         }
         // Trust and the registry entry first: `device.age` is the commit point. A token is sealed
         // into the vault, which needs the key store: its entry is written after.
-        let entry = |auth: Auth| Entry {
-            id: vid,
-            path: self.paths.vault.clone(),
-            url: url.clone(),
-            auth,
-            ca_pem: ca.clone(),
-            paused: false,
-            joining: None,
+        let entry = |auth: Auth| {
+            link.as_ref().map(|(url, _, ca)| Entry {
+                id: vid,
+                path: self.paths.vault.clone(),
+                url: url.clone(),
+                auth,
+                ca_pem: ca.clone(),
+                paused: false,
+                joining: None,
+            })
         };
-        let early = match &signin {
-            Signin::Agent => Some(Auth::Agent),
-            Signin::Identity(id) => Some(Auth::Identity { id: *id }),
-            Signin::CredentialHelper => Some(Auth::CredentialHelper),
-            Signin::Token(_) => None,
+        let signin = link.as_ref().map(|(_, s, _)| s);
+        let early = match signin {
+            Some(Signin::Agent) => entry(Auth::Agent),
+            Some(Signin::Identity(id)) => entry(Auth::Identity { id: *id }),
+            Some(Signin::CredentialHelper) => entry(Auth::CredentialHelper),
+            Some(Signin::Token(_)) | None => None,
         };
         let saved = trust
             .save(&self.paths.trust)
             .map_err(AppError::from)
             .and_then(|()| {
-                if let Some(auth) = early.clone() {
+                if let Some(e) = early {
                     let mut reg = Registry::load(&self.paths.registry)?;
                     reg.vaults.retain(|e| e.id != vid);
-                    reg.vaults.push(entry(auth));
+                    reg.vaults.push(e);
                     reg.save(&self.paths.registry)?;
                 }
                 Ok(())
@@ -1725,12 +1911,12 @@ impl AppState {
             let o = u.vaults.get_mut(vid).ok_or_else(|| {
                 AppError::new("Conflict", "the paired vault is not the personal one")
             })?;
-            if let Signin::Token(t) = &signin {
+            if let Some(Signin::Token(t)) = signin {
                 let r = [keys.device_recipient(), keys.recovery_recipient()];
                 let secret = o.vault.put_secret(t.clone(), &r)?.0;
                 let mut reg = Registry::load(&self.paths.registry)?;
                 reg.vaults.retain(|e| e.id != vid);
-                reg.vaults.push(entry(Auth::Token { secret }));
+                reg.vaults.extend(entry(Auth::Token { secret }));
                 reg.save(&self.paths.registry)?;
             }
             o.trust = Some(trust);
@@ -1767,20 +1953,65 @@ impl AppState {
             guard(&self.pairings.host_keys).clear();
             return Ok(());
         };
-        if let Ok(ctx) = self
-            .transport(emitter, &m.url, &m.signin, m.ca.clone(), false, &m.helper)
-            .await
-        {
-            let name = m.request.clone();
-            let _ = blocking(self, move |_| {
-                Ok(engine::remote(ctx, None).delete_ref(&name)?)
-            })
-            .await;
+        if let Some(r) = &m.repo {
+            if let Ok(ctx) = self
+                .transport(emitter, &r.url, &r.signin, r.ca.clone(), false, &r.helper)
+                .await
+            {
+                let name = m.request.clone();
+                let _ = blocking(self, move |_| {
+                    Ok(engine::remote(ctx, None).delete_ref(&name)?)
+                })
+                .await;
+            }
         }
-        remove_under(&self.paths.teams, &m.dir);
+        m.dirs().for_each(|d| remove_under(&self.paths.teams, d));
         guard(&self.pairings.host_keys).clear();
         Ok(())
     }
+}
+
+/// The new device's checks on a personal vault's history fetched or copied into `store` (at
+/// `INCOMING`), before anything of it is trusted: it verifies from its genesis anchor (that
+/// signer is the pin, as for any trust setup), and the change adding this device (`me`, `me_key`)
+/// is signed by exactly `approver`'s key, a device of the same person (`pairing::approved_in`).
+/// Anything else is `PinMismatch`. Returns the trust to save, the person and their recovery
+/// recipient.
+pub(crate) fn verify_paired_history(
+    store: &mut dyn history::VaultStore,
+    vault: EntityId,
+    me: EntityId,
+    me_key: &ssh_key::PublicKey,
+    approver: &str,
+) -> Result<(hopkeel_core::verify::TrustState, EntityId, String)> {
+    let pin_failed = |e: AppError| AppError::new("PinMismatch", e.message);
+    let tip = store
+        .get_ref(hopkeel_core::sync::INCOMING)?
+        .ok_or_else(|| AppError::not_found("the personal vault"))?;
+    let fu = hopkeel_core::verify::first_use(&*store, &tip, Some(me_key))?;
+    // The genesis anchor's signer is the vault's pin, as for any trust setup.
+    let anchor = fu.anchor_signer.clone().ok_or_else(|| {
+        pin_failed(AppError::new(
+            "Forbidden",
+            "the vault's anchor names no device",
+        ))
+    })?;
+    let mut trust = invite::pin_trust(vault, &fu, &anchor).map_err(|e| pin_failed(e.into()))?;
+    let out = engine::checkout_trusted(store, &mut trust, false)?;
+    let head = trust
+        .trusted_head
+        .clone()
+        .filter(|_| out.state != SyncState::HistoryRewritten)
+        .ok_or_else(|| {
+            pin_failed(AppError::new(
+                "Forbidden",
+                "this vault's history doesn't verify from its anchor",
+            ))
+        })?;
+    // The reverse check: added by exactly the device the user confirms.
+    let (person, recovery) = pairing::approved_in(&*store, vault, &head, me, me_key, approver)
+        .map_err(|e| pin_failed(e.into()))?;
+    Ok((trust, person, recovery))
 }
 
 fn base(vault: EntityId, subject: &str) -> ReencryptEvent {
@@ -1883,8 +2114,8 @@ pub async fn revoke_device(
     state.revoke_device(emitter, id).await
 }
 
-/// New device, from the start screen: make device keys (no recovery key), clone the personal
-/// vault's remote and push the pairing request.
+/// New device, from the start screen: make device keys (no recovery key) and the two codes; with
+/// the personal vault's repository (`form`), clone it and push the pairing request.
 #[tauri::command]
 #[specta::specta]
 pub async fn start_pairing(
@@ -1892,7 +2123,7 @@ pub async fn start_pairing(
     state: State<'_, Arc<AppState>>,
     passphrase: String,
     device_name: String,
-    form: AddVaultForm,
+    form: Option<AddVaultForm>,
 ) -> Result<PairingStartedDto> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
     state
@@ -2039,7 +2270,7 @@ mod tests {
     }
 
     async fn start(s: &Arc<AppState>, url: &str) -> PairingStartedDto {
-        s.start_pairing(emitter(), PASS.into(), "b-laptop".into(), form(url))
+        s.start_pairing(emitter(), PASS.into(), "b-laptop".into(), Some(form(url)))
             .await
             .unwrap()
     }
@@ -2163,11 +2394,16 @@ mod tests {
         // A third device, old-laptop, pairs; then Ana revokes it.
         let (_dc, c) = fresh();
         let started = c
-            .start_pairing(emitter(), PASS.into(), "old-laptop".into(), form(&w.purl))
+            .start_pairing(
+                emitter(),
+                PASS.into(),
+                "old-laptop".into(),
+                Some(form(&w.purl)),
+            )
             .await
             .unwrap();
         let req =
-            w.a.find_pairing(emitter(), started.code)
+            w.a.find_pairing(emitter(), started.long_code.clone().unwrap())
                 .await
                 .unwrap()
                 .remove(0);
@@ -2259,7 +2495,7 @@ mod tests {
     async fn found(w: &World) -> (PairingStartedDto, PairingRequestDto) {
         let started = start(&w.b, &w.purl).await;
         let mut f =
-            w.a.find_pairing(emitter(), started.code.to_lowercase())
+            w.a.find_pairing(emitter(), started.long_code.clone().unwrap().to_lowercase())
                 .await
                 .unwrap();
         assert_eq!(f.len(), 1, "{f:?}");
@@ -2333,40 +2569,37 @@ mod tests {
             .stdout
     }
 
-    /// The new device sends nearby exactly what it pushed; the existing device's Add device
-    /// listener holds it as `find_pairing` would (same words, digest), and the unchanged Approve,
-    /// bound to that digest, pairs it. A payload the code doesn't check, or a changed digest, is
-    /// refused.
+    /// The new device sends nearby exactly what it pushed, with its long code; the existing
+    /// device's Add device listener holds it as `find_pairing` would (same words, digest), and
+    /// the Approve bound to that digest pairs it. A request its long code doesn't check, or a
+    /// changed digest, is refused. Asked before Approve it says wait; after, it hands over the
+    /// approval with the first copy.
     #[tokio::test(flavor = "multi_thread")]
     async fn nearby_join_and_pairing_payloads_equal_repo_path_payloads_pairing() {
+        use hopkeel_core::nearby::Answer;
         let w = world().await;
         let started = start(&w.b, &w.purl).await;
-        let (_pw, payload) = w.b.outgoing_pairing().unwrap();
-        let (name, bytes) = nearby::read_request(&payload).unwrap();
+        let (_pw, payload, poll) = w.b.outgoing_pairing().unwrap();
+        let Some(pairing::Nearby::Request { name, bytes, .. }) = pairing::read_nearby(&payload)
+        else {
+            panic!("a request");
+        };
         assert_eq!(
             bytes,
             ref_bytes(&w.purl, &name),
             "the repo path's exact bytes"
         );
 
-        let code = PairingCode::parse(&started.code).unwrap();
-        let key = Arc::new(code.key().unwrap());
         let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
-        let mut listen =
-            w.a.pairing_handler(rec.clone(), 1, code.clone(), key.clone());
-        // Another code's key: not this pairing's request.
-        let other = PairingCode::generate();
-        let mut wrong = w.a.pairing_handler(
-            rec.clone(),
-            1,
-            other.clone(),
-            Arc::new(other.key().unwrap()),
-        );
-        assert_eq!(wrong(&payload), None);
-        assert_eq!(listen(b"junk"), None);
-        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
-        // Sent again: delivered, nothing new to tell.
-        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        let mut listen = w.a.pairing_handler(rec.clone(), 1);
+        // Another long code: it doesn't check this request.
+        let forged = pairing::nearby_request(&LongCode::generate(), &name, &bytes);
+        assert_eq!(listen(&forged), Answer::Refuse);
+        assert_eq!(listen(b"junk"), Answer::Refuse);
+        assert_eq!(listen(&payload), Answer::More(b"held".to_vec()));
+        // Sent again: held, nothing new to tell.
+        assert_eq!(listen(&payload), Answer::More(b"held".to_vec()));
+        assert_eq!(listen(&poll), Answer::More(b"wait".to_vec()));
         let got: Vec<PairingRequestDto> = guard(&rec.nearby)
             .iter()
             .filter_map(|e| match &e.change {
@@ -2380,7 +2613,7 @@ mod tests {
         assert_eq!(req.digest, pairing::digest(&bytes));
         // The same as a find over the repo shows.
         let found =
-            w.a.find_pairing(emitter(), started.code.clone())
+            w.a.find_pairing(emitter(), started.long_code.clone().unwrap())
                 .await
                 .unwrap();
         assert_eq!(found.len(), 1);
@@ -2398,6 +2631,14 @@ mod tests {
                 .await
                 .unwrap();
         assert!(done.approved);
+        assert!(done.file_until.is_some(), "{done:?}");
+        let Answer::Done(file) = listen(&poll) else {
+            panic!("the approval");
+        };
+        assert!(matches!(
+            w.b.receive_approval(&file).unwrap(),
+            super::super::pairing_file::PairingFileDto::Opened { .. }
+        ));
         assert!(matches!(
             w.b.pairing_status(emitter()).await.unwrap(),
             PairingStatusDto::Approved { .. }
@@ -2435,7 +2676,8 @@ mod tests {
             w.b.pairing_status(emitter()).await.unwrap(),
             PairingStatusDto::Approved {
                 name: a_name,
-                fingerprint: fp_of(&w.a)
+                fingerprint: fp_of(&w.a),
+                until: started.expires,
             }
         );
         let listed =
@@ -2790,17 +3032,11 @@ mod tests {
     async fn wrong_code_finds_nothing() {
         let w = world().await;
         let started = start(&w.b, &w.purl).await;
-        let wrong = if started.code.starts_with('A') {
-            "BBBBBB"
-        } else {
-            "AAAAAA"
-        };
-        assert!(w
-            .a
-            .find_pairing(emitter(), wrong.into())
-            .await
-            .unwrap()
-            .is_empty());
+        let wrong = LongCode::generate().shown().expose_secret().to_owned();
+        assert!(w.a.find_pairing(emitter(), wrong).await.unwrap().is_empty());
+        // The short code never reaches the repository route (SS-R5): refused as no long code.
+        let e = w.a.find_pairing(emitter(), started.code).await.unwrap_err();
+        assert_eq!(e.kind, "InvalidInput", "{}", e.message);
         let e =
             w.a.approve_pairing(emitter(), "ab".repeat(16), "00".into(), true)
                 .await
@@ -2871,7 +3107,7 @@ mod tests {
         let started = start(&phone, &purl).await;
         let phone_dev = pending(&phone).0;
         let req = ben
-            .find_pairing(emitter(), started.code)
+            .find_pairing(emitter(), started.long_code.clone().unwrap())
             .await
             .unwrap()
             .remove(0);
@@ -2992,7 +3228,7 @@ mod tests {
         let (_dp, phone) = fresh();
         let started = start(&phone, &purl).await;
         let req = ben
-            .find_pairing(emitter(), started.code)
+            .find_pairing(emitter(), started.long_code.clone().unwrap())
             .await
             .unwrap()
             .remove(0);
@@ -3208,7 +3444,7 @@ mod tests {
         let (_dc, c) = fresh();
         let started = start(&c, &w.purl).await;
         let req =
-            w.a.find_pairing(emitter(), started.code)
+            w.a.find_pairing(emitter(), started.long_code.clone().unwrap())
                 .await
                 .unwrap()
                 .remove(0);
@@ -3266,7 +3502,7 @@ mod tests {
         let (_dc, c) = fresh();
         let started = start(&c, &w.purl).await;
         let req =
-            w.a.find_pairing(emitter(), started.code)
+            w.a.find_pairing(emitter(), started.long_code.clone().unwrap())
                 .await
                 .unwrap()
                 .remove(0);
@@ -3922,7 +4158,7 @@ mod tests {
         let (_dc, c) = fresh();
         let started = start(&c, &w.purl).await;
         let req =
-            w.b.find_pairing(emitter(), started.code)
+            w.b.find_pairing(emitter(), started.long_code.clone().unwrap())
                 .await
                 .unwrap()
                 .remove(0);
@@ -3935,7 +4171,8 @@ mod tests {
             c.pairing_status(emitter()).await.unwrap(),
             PairingStatusDto::Approved {
                 name: "b-laptop".into(),
-                fingerprint: fp_of(&w.b)
+                fingerprint: fp_of(&w.b),
+                until: started.expires,
             }
         );
         c.confirm_pairing(emitter(), fp_of(&w.b), true)
@@ -3963,7 +4200,7 @@ mod tests {
         assert!(guard(&w.b.pairings.mine).is_none());
         assert!(w
             .a
-            .find_pairing(emitter(), started.code)
+            .find_pairing(emitter(), started.long_code.clone().unwrap())
             .await
             .unwrap()
             .is_empty());
@@ -3979,7 +4216,7 @@ mod tests {
         );
         // Pairing is refused once set up.
         let e =
-            w.b.start_pairing(emitter(), PASS.into(), "x".into(), form(&w.purl))
+            w.b.start_pairing(emitter(), PASS.into(), "x".into(), Some(form(&w.purl)))
                 .await
                 .err()
                 .unwrap();
@@ -3990,7 +4227,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn expired_request_is_deleted_by_find() {
         let w = world().await;
-        let code = PairingCode::generate();
+        let code = LongCode::generate();
         let key = code.key().unwrap();
         let dev = PendingDevice::new_with_work_factor(&SecretString::from("p"), "old", 1).unwrap();
         let (name, bytes) = pairing::request(
@@ -4464,7 +4701,7 @@ mod tests {
         let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         assert!(w
             .a
-            .find_pairing(rec.clone(), started.code)
+            .find_pairing(rec.clone(), started.long_code.clone().unwrap())
             .await
             .unwrap()
             .is_empty());
@@ -4498,7 +4735,7 @@ mod tests {
         for _ in 0..2 {
             // No agent key the server takes: each start fails after the host key step.
             let _ = b
-                .start_pairing(auto.clone(), PASS.into(), "b".into(), form(url))
+                .start_pairing(auto.clone(), PASS.into(), "b".into(), Some(form(url)))
                 .await;
         }
         assert_eq!(
@@ -4546,6 +4783,413 @@ mod tests {
             team.error,
             rows.iter().find(|r| r.vault_id == w.tid).unwrap().error,
             "{p:?}"
+        );
+    }
+
+    // ── Pairing with no repository (SS-R5, SS-R9) ──────────────────────────────────────────
+
+    /// Ana set up with a personal vault holding one secret and no repository; `b` and `c` are
+    /// fresh installs beside her.
+    struct Apart {
+        a: Arc<AppState>,
+        _da: tempfile::TempDir,
+        b: Arc<AppState>,
+        _db: tempfile::TempDir,
+        secret: EntityId,
+    }
+
+    async fn apart() -> Apart {
+        let (da, a) = crate::state::test_support::state();
+        a.setup(PASS.into(), "work-laptop".into()).unwrap();
+        let a = Arc::new(a);
+        let secret = a
+            .with(|u| {
+                Ok(u.vaults
+                    .personal_mut()
+                    .put_secret(SecretString::from("pw-1"), &[])?
+                    .0)
+            })
+            .unwrap();
+        let (db, b) = fresh();
+        Apart {
+            a,
+            _da: da,
+            b,
+            _db: db,
+            secret,
+        }
+    }
+
+    /// `s` starts pairing with no repository.
+    async fn start_apart(s: &Arc<AppState>) -> PairingStartedDto {
+        s.start_pairing(emitter(), PASS.into(), "home-pc".into(), None)
+            .await
+            .unwrap()
+    }
+
+    /// Ana's Add device receives `s`'s request (as it does nearby) and approves it: the
+    /// approval waits for `s`. Returns the request's digest.
+    async fn approve_apart(a: &Arc<AppState>, s: &Arc<AppState>) -> PairingApprovedDto {
+        use hopkeel_core::nearby::Answer;
+        let (_, payload, _) = s.outgoing_pairing().unwrap();
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
+        let mut listen = a.pairing_handler(rec.clone(), 1);
+        assert_eq!(listen(&payload), Answer::More(b"held".to_vec()));
+        let req = guard(&rec.nearby)
+            .iter()
+            .find_map(|e| match &e.change {
+                crate::commands::nearby::NearbyChange::Pairing { request } => Some(request.clone()),
+                _ => None,
+            })
+            .unwrap();
+        a.approve_pairing(emitter(), req.request_id, req.digest, true)
+            .await
+            .unwrap()
+    }
+
+    fn digest_of(s: &AppState) -> String {
+        pairing::digest(&guard(&s.pairings.mine).as_ref().unwrap().bytes)
+    }
+
+    /// Paired, `b` is Ana's: her person, her personal vault, her secret, and no repository.
+    fn is_anas(w: &Apart) {
+        let (ka, kb) = (keys(&w.a), keys(&w.b));
+        assert_eq!(kb.person(), ka.person());
+        assert_eq!(personal_id(&w.b), personal_id(&w.a));
+        let pw =
+            w.b.with(|u| Ok(u.vaults.personal().get_secret(w.secret, &u.keys)?))
+                .unwrap();
+        assert_eq!(pw.expose_secret(), "pw-1");
+        assert!(
+            w.b.personal_remote().is_err(),
+            "no repository: Not backed up"
+        );
+        assert!(Registry::load(&w.b.paths.registry)
+            .unwrap()
+            .vaults
+            .is_empty());
+        assert_eq!(w.b.list_devices().unwrap().len(), 2);
+    }
+
+    /// Two app states on loopback, no repository anywhere (T5): Ana's Add device listens with
+    /// the short code; the new device's look sends its request, then asks until Approve, and
+    /// takes the approval with the first copy of Personal over the channel. It confirms who
+    /// approved and is paired; Personal says "Not backed up" on both.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_devices_pair_on_loopback_with_no_repository() {
+        let w = apart().await;
+        let started = start_apart(&w.b).await;
+        assert_eq!(
+            started.long_code, None,
+            "no repository: no long code to paste"
+        );
+        let reca = Arc::new(crate::state::test_support::RecordingEmitter::default());
+        let (tx, ended) = std::sync::mpsc::channel();
+        // Ana types the short code on Add device.
+        let short = PairingCode::parse(&started.code.to_lowercase())
+            .unwrap()
+            .key()
+            .unwrap();
+        let g = nearby::listen_on_loopback(nearby::Session {
+            password: nearby::Password::pairing(&short).unwrap(),
+            handle: w.a.pairing_handler(reca.clone(), 1),
+            ended: Box::new(move |e| {
+                let _ = tx.send(e);
+            }),
+        })
+        .unwrap();
+        let peer = nearby::Peer::new("work-laptop".into(), g.addr());
+        let recb = Arc::new(crate::state::test_support::RecordingEmitter::default());
+        let (pw, payload, ask) = w.b.outgoing_pairing().unwrap();
+        let _look =
+            w.b.look_with(
+                recb.clone(),
+                2,
+                pw,
+                payload,
+                Some(w.b.pairing_poll(ask)),
+                move |_| {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    Ok(vec![peer.clone()])
+                },
+            )
+            .unwrap();
+        let wait = |what: &dyn Fn() -> bool| {
+            let t = std::time::Instant::now();
+            while !what() {
+                assert!(
+                    t.elapsed() < std::time::Duration::from_secs(20),
+                    "timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let req = || {
+            guard(&reca.nearby).iter().find_map(|e| match &e.change {
+                crate::commands::nearby::NearbyChange::Pairing { request } => Some(request.clone()),
+                _ => None,
+            })
+        };
+        wait(&|| req().is_some());
+        let req = req().unwrap();
+        assert_eq!(req.words, started.words, "both devices show the same words");
+        assert_eq!(req.name, "home-pc");
+        // Still waiting: nothing to confirm yet.
+        assert_eq!(
+            w.b.pairing_status(emitter()).await.unwrap(),
+            PairingStatusDto::Waiting
+        );
+        let done =
+            w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+                .await
+                .unwrap();
+        assert!(!done.approved, "no repository to write it to");
+        assert!(done.file_until.is_some(), "{done:?}");
+        let delivered = || {
+            guard(&recb.nearby).iter().any(|e| {
+                matches!(
+                    e.change,
+                    crate::commands::nearby::NearbyChange::Ended {
+                        why: crate::commands::nearby::NearbyEnd::Delivered,
+                        ..
+                    }
+                )
+            })
+        };
+        wait(&delivered);
+        assert_eq!(
+            ended.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(nearby::Ended::Delivered)
+        );
+        let PairingStatusDto::Approved {
+            name, fingerprint, ..
+        } = w.b.pairing_status(emitter()).await.unwrap()
+        else {
+            panic!("approved");
+        };
+        assert_eq!(
+            (name.as_str(), fingerprint.clone()),
+            ("work-laptop", fp_of(&w.a))
+        );
+        // Another fingerprint is not what was shown.
+        let e =
+            w.b.confirm_pairing(emitter(), "SHA256:x".into(), true)
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        let listed =
+            w.b.confirm_pairing(emitter(), fingerprint, true)
+                .await
+                .unwrap();
+        assert!(listed.is_empty());
+        is_anas(&w);
+        // Nothing of the pairing is left beside the personal vault.
+        let left: Vec<_> = std::fs::read_dir(&w.b.paths.teams)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name())
+                    .filter(|n| n != "personal")
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// The pairing file (SS-R9), saved on Ana's device for `b`'s request: opened by `b`, it
+    /// shows who signed it and `b`'s words, and pairs `b`. Opened on another new device, it is
+    /// for another computer; changed, it is refused; past its 30 minutes, it has expired.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pairing_file_opens_only_on_its_device_in_its_window_unchanged() {
+        use super::super::pairing_file::{PairingFileDto, PairingFileRefusal};
+        let w = apart().await;
+        let started = start_apart(&w.b).await;
+        let done = approve_apart(&w.a, &w.b).await;
+        let until = done.file_until.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("home-pc-pairing.hopkeel");
+        let p = path.to_str().unwrap().to_owned();
+        assert_eq!(w.a.save_pairing_file(&digest_of(&w.b), &p).unwrap(), until);
+        // An unknown request has no file to save.
+        assert_eq!(
+            w.a.save_pairing_file(&"0".repeat(64), &p).unwrap_err().kind,
+            "NotFound"
+        );
+        // Another new device, pairing too: not its file.
+        let (_dc, c) = fresh();
+        start_apart(&c).await;
+        assert_eq!(
+            c.open_pairing_file(&p).unwrap(),
+            PairingFileDto::Refused {
+                why: PairingFileRefusal::OtherComputer,
+                until: None
+            }
+        );
+        assert!(guard(&c.pairings.mine).as_ref().unwrap().verified.is_none());
+        // Changed: one byte in the middle.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let altered = dir.path().join("changed.hopkeel");
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 1;
+        std::fs::write(&altered, &bytes).unwrap();
+        assert_eq!(
+            w.b.open_pairing_file(altered.to_str().unwrap()).unwrap(),
+            PairingFileDto::Refused {
+                why: PairingFileRefusal::Changed,
+                until: None
+            }
+        );
+        // Past its window: expired, saying until when it worked.
+        let past = i64::from(until) - i64::from(crate::sync_service::now_secs()) + 1;
+        w.b.pairings
+            .skew
+            .store(past, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            w.b.open_pairing_file(&p).unwrap(),
+            PairingFileDto::Refused {
+                why: PairingFileRefusal::Expired,
+                until: Some(until)
+            }
+        );
+        // In its window, on its device: opened, nothing trusted yet.
+        w.b.pairings
+            .skew
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        let PairingFileDto::Opened {
+            name,
+            fingerprint,
+            words,
+            until: u,
+        } = w.b.open_pairing_file(&p).unwrap()
+        else {
+            panic!("opened");
+        };
+        assert_eq!((name.as_str(), u), ("work-laptop", until));
+        assert_eq!(fingerprint, fp_of(&w.a));
+        assert_eq!(words, started.words);
+        assert_eq!(w.b.app_status(), AppStatus::Setup, "nothing trusted yet");
+        w.b.confirm_pairing(emitter(), fingerprint, true)
+            .await
+            .unwrap();
+        is_anas(&w);
+    }
+
+    /// Someone else who saw the long code can approve this device into their own vault: the file
+    /// opens, but shows their device, which the person checks against their own and refuses.
+    /// A real approval with its copy changed never checks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pairing_file_from_another_persons_device_is_refused() {
+        use super::super::pairing_file::{PairingFileDto, PairingFileRefusal};
+        let w = apart().await;
+        start_apart(&w.b).await;
+        let (_dm, mallory) = app().await;
+        let done = approve_apart(&mallory, &w.b).await;
+        assert!(done.file_until.is_some());
+        let file = guard(&mallory.pairings.ready)
+            .get(&digest_of(&w.b))
+            .unwrap()
+            .file
+            .clone();
+        // It opens and verifies as Mallory's own vault, not Ana's: the person checks the
+        // fingerprint against Ana's device, which isn't this one.
+        let PairingFileDto::Opened { fingerprint, .. } = w.b.receive_approval(&file).unwrap()
+        else {
+            panic!("a well-formed file of Mallory's own vault");
+        };
+        assert_ne!(fingerprint, fp_of(&w.a));
+        // Ana's approval, its pack swapped for Mallory's history, never checks.
+        let ana = approve_apart(&w.a, &w.b).await;
+        assert!(ana.file_until.is_some());
+        let mut f = guard(&w.a.pairings.ready)
+            .get(&digest_of(&w.b))
+            .unwrap()
+            .file
+            .clone();
+        let n = f.len();
+        f[n - 40] ^= 1;
+        assert_eq!(
+            w.b.receive_approval(&f).unwrap(),
+            PairingFileDto::Refused {
+                why: PairingFileRefusal::Changed,
+                until: None
+            }
+        );
+    }
+
+    /// Cancel with no repository ends the pairing and leaves nothing behind; the code's 10
+    /// minutes passing says expired but keeps the keys for a file saved in time, until its 30
+    /// more minutes pass too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_and_timeouts_with_no_repository() {
+        let w = apart().await;
+        start_apart(&w.b).await;
+        approve_apart(&w.a, &w.b).await;
+        let file = guard(&w.a.pairings.ready)
+            .get(&digest_of(&w.b))
+            .unwrap()
+            .file
+            .clone();
+        w.b.receive_approval(&file).unwrap();
+        let verified = guard(&w.b.pairings.mine)
+            .as_ref()
+            .unwrap()
+            .verified
+            .as_ref()
+            .unwrap()
+            .dir
+            .clone();
+        assert!(verified.exists());
+        w.b.cancel_pairing(emitter()).await.unwrap();
+        assert!(guard(&w.b.pairings.mine).is_none());
+        assert!(!verified.exists(), "the copy goes with the pairing");
+        assert_eq!(
+            w.b.pairing_status(emitter()).await.unwrap_err().kind,
+            "NotFound"
+        );
+
+        // The code expires: said, but the keys stay for a file.
+        start_apart(&w.b).await;
+        let ten = pairing::EXPIRY_SECS;
+        w.b.pairings
+            .skew
+            .store(ten, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            w.b.pairing_status(emitter()).await.unwrap(),
+            PairingStatusDto::Expired
+        );
+        assert!(
+            guard(&w.b.pairings.mine).is_some(),
+            "kept for a pairing file"
+        );
+        w.b.pairings.skew.store(
+            ten + hopkeel_core::pairing_file::WINDOW_SECS,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        assert_eq!(
+            w.b.pairing_status(emitter()).await.unwrap(),
+            PairingStatusDto::Expired
+        );
+        assert!(
+            guard(&w.b.pairings.mine).is_none(),
+            "gone after the file's window"
+        );
+
+        w.b.pairings
+            .skew
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        // Ana's approval waits 30 minutes, then is gone: a late ask is told to wait, never
+        // handed a stale copy.
+        start_apart(&w.b).await;
+        approve_apart(&w.a, &w.b).await;
+        let (_, _, ask) = w.b.outgoing_pairing().unwrap();
+        let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
+        let mut listen = w.a.pairing_handler(rec, 1);
+        w.a.pairings.skew.store(
+            hopkeel_core::pairing_file::WINDOW_SECS,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        assert_eq!(
+            listen(&ask),
+            hopkeel_core::nearby::Answer::More(b"wait".to_vec())
         );
     }
 }

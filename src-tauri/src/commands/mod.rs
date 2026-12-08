@@ -19,6 +19,7 @@ pub mod members;
 pub mod moves;
 pub mod nearby;
 pub mod outbox;
+pub mod pairing_file;
 pub mod prompt;
 pub mod refused;
 pub mod reset;

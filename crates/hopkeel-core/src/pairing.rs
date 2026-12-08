@@ -10,6 +10,13 @@
 //!
 //! The request and the approval are sibling refs (`<id>/request`, `<id>/approved`): git cannot
 //! hold a ref `<id>` and a ref `<id>/approved` at once.
+//!
+//! Two codes, independent and both random (SS-R5, owner 2026-12-07). The short code (30 bits,
+//! typed) is only ever the nearby channel's SPAKE2 password: an online guess, a few tries. The
+//! long code ([`LongCode`], 140 bits, copied and pasted, never typed) keys everything stored or
+//! carried: the request's and the approval's check, the compare words and the pairing file. So a
+//! repository host or anyone holding a pairing file has nothing a short code would let them
+//! guess offline, and no route takes the short code where the long one is due.
 use std::rc::Rc;
 
 use hmac::{Hmac, Mac};
@@ -64,27 +71,14 @@ pub struct PairingCode(SecretString);
 impl PairingCode {
     /// 30 random bits from the OS.
     pub fn generate() -> PairingCode {
-        let mut b = Zeroizing::new([0u8; CODE_LEN]);
-        OsRng.fill_bytes(&mut *b);
-        // 256 is a multiple of 32: every character is uniform.
-        let s: String = b
-            .iter()
-            .map(|x| char::from(ALPHABET[usize::from(x & 31)]))
-            .collect();
-        PairingCode(SecretString::from(s))
+        PairingCode(random_code(CODE_LEN))
     }
 
     /// As typed: case, spaces and dashes don't matter (`k7f 4qx`).
     pub fn parse(s: &str) -> Result<PairingCode> {
-        let c: String = s
-            .chars()
-            .filter(|c| *c != '-' && !c.is_whitespace())
-            .map(|c| c.to_ascii_uppercase())
-            .collect();
-        if c.len() != CODE_LEN || !c.bytes().all(|b| ALPHABET.contains(&b)) {
-            return Err(bad("a pairing code is 6 letters and digits, like K7F 4QX"));
-        }
-        Ok(PairingCode(SecretString::from(c)))
+        canonical(s, CODE_LEN)
+            .map(|c| PairingCode(SecretString::from(c)))
+            .ok_or_else(|| bad("a pairing code is 6 letters and digits, like K7F 4QX"))
     }
 
     /// `XXX XXX`, to show on the new device.
@@ -104,7 +98,73 @@ impl PairingCode {
     }
 }
 
-/// `K(code)`. No `Debug`: it checks requests and signs approvals.
+/// Characters in a long code: 28 × 5 = 140 bits.
+pub const LONG_LEN: usize = 28;
+const LONG_DOMAIN: &[u8] = b"hopkeel pairing long code v1\0";
+
+/// `n` characters, each uniform over the 32-character alphabet (256 is a multiple of 32).
+fn random_code(n: usize) -> SecretString {
+    let mut b = Zeroizing::new(vec![0u8; n]);
+    OsRng.fill_bytes(&mut b);
+    SecretString::from(
+        b.iter()
+            .map(|x| char::from(ALPHABET[usize::from(x & 31)]))
+            .collect::<String>(),
+    )
+}
+
+/// As typed or pasted: case, spaces and dashes don't matter. `None` unless `n` alphabet
+/// characters.
+fn canonical(s: &str, n: usize) -> Option<String> {
+    let c: String = s
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (c.len() == n && c.bytes().all(|b| ALPHABET.contains(&b))).then_some(c)
+}
+
+/// The long code (SS-R5): what the request, the approval, the words and the pairing file are
+/// keyed by. No `Debug`: it is secret.
+pub struct LongCode(SecretString);
+
+impl LongCode {
+    /// 140 random bits from the OS.
+    pub fn generate() -> LongCode {
+        LongCode(random_code(LONG_LEN))
+    }
+
+    /// As pasted: case, spaces and dashes don't matter.
+    pub fn parse(s: &str) -> Result<LongCode> {
+        canonical(s, LONG_LEN)
+            .map(|c| LongCode(SecretString::from(c)))
+            .ok_or_else(|| bad("paste the long code the new device shows (28 letters and digits)"))
+    }
+
+    /// `R4KQ 7XWM …`: groups of four, to copy.
+    pub fn shown(&self) -> SecretString {
+        let groups: Vec<&str> = self
+            .0
+            .expose_secret()
+            .as_bytes()
+            .chunks(4)
+            .map(|g| std::str::from_utf8(g).unwrap_or(""))
+            .collect();
+        SecretString::from(groups.join(" "))
+    }
+
+    /// `K(long) = HMAC-SHA256(domain, code)`: 140 random bits need no stretching.
+    pub fn key(&self) -> Result<PairingKey> {
+        let mut m = HmacSha256::new_from_slice(LONG_DOMAIN)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        m.update(self.0.expose_secret().as_bytes());
+        let mut k = Zeroizing::new([0u8; 32]);
+        k.copy_from_slice(&m.finalize().into_bytes());
+        Ok(PairingKey(k))
+    }
+}
+
+/// `K(code)` or `K(long)`. No `Debug`: it checks requests and signs approvals.
 pub struct PairingKey(Zeroizing<[u8; 32]>);
 
 impl PairingKey {
@@ -112,7 +172,7 @@ impl PairingKey {
     pub(crate) fn bytes(&self) -> &[u8; 32] {
         &self.0
     }
-    fn mac(&self, body: &[u8]) -> Result<HmacSha256> {
+    pub(crate) fn mac(&self, body: &[u8]) -> Result<HmacSha256> {
         let mut m =
             HmacSha256::new_from_slice(&*self.0).map_err(|e| CoreError::Crypto(e.to_string()))?;
         m.update(body);
@@ -168,6 +228,13 @@ impl PairDevice {
     /// The `SHA256:` fingerprint of its ssh key (checked: ed25519).
     pub fn fingerprint(&self) -> Result<String> {
         ssh_fp(&self.ssh)
+    }
+
+    /// Its age key: what its pairing file is encrypted to.
+    pub fn recipient(&self) -> Result<age::x25519::Recipient> {
+        self.age
+            .parse()
+            .map_err(|_| CoreError::InvalidKey("a device's age key".into()))
     }
 }
 
@@ -234,8 +301,8 @@ pub fn request(device: &PairDevice, key: &PairingKey, now: i64) -> Result<(Strin
     Ok((name, bytes))
 }
 
-/// The six compare words for a request: 6 × 11 bits of `sha256(code ‖ request bytes)`.
-pub fn words(code: &PairingCode, req: &[u8]) -> [&'static str; 6] {
+/// The six compare words for a request: 6 × 11 bits of `sha256(long code ‖ request bytes)`.
+pub fn words(code: &LongCode, req: &[u8]) -> [&'static str; 6] {
     let list = word_list();
     let h = Sha256::new()
         .chain_update(code.0.expose_secret().as_bytes())
@@ -248,6 +315,58 @@ pub fn words(code: &PairingCode, req: &[u8]) -> [&'static str; 6] {
             .copied()
             .unwrap_or("")
     })
+}
+
+/// What travels nearby on a pairing (SS-R5), inside the short code's SPAKE2 channel.
+pub enum Nearby {
+    /// The new device's request, with its long code: the approver checks the request and shows
+    /// the words with it, and keys what it sends back with it.
+    Request {
+        long: LongCode,
+        name: String,
+        bytes: Vec<u8>,
+    },
+    /// The new device asks for its approval, naming its request by digest.
+    Poll { digest: String },
+}
+
+/// `R ‖ long code ‖ request payload`.
+#[must_use]
+pub fn nearby_request(long: &LongCode, name: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'R'];
+    out.extend_from_slice(long.0.expose_secret().as_bytes());
+    out.extend_from_slice(&crate::nearby::request_payload(name, bytes));
+    out
+}
+
+/// `P ‖ request digest`.
+#[must_use]
+pub fn nearby_poll(digest: &str) -> Vec<u8> {
+    let mut out = vec![b'P'];
+    out.extend_from_slice(digest.as_bytes());
+    out
+}
+
+/// A pairing message read back, if well-formed.
+#[must_use]
+pub fn read_nearby(p: &[u8]) -> Option<Nearby> {
+    match p.split_first()? {
+        (b'R', rest) => {
+            let long = LongCode::parse(std::str::from_utf8(rest.get(..LONG_LEN)?).ok()?).ok()?;
+            let (name, bytes) = crate::nearby::read_request(rest.get(LONG_LEN..)?)?;
+            Some(Nearby::Request { long, name, bytes })
+        }
+        (b'P', rest) => {
+            let d = std::str::from_utf8(rest).ok()?;
+            let hex = d
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            (d.len() == 64 && hex).then(|| Nearby::Poll {
+                digest: d.to_owned(),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// `refs/hopkeel/pairing/<id>/request` → `<id>` (32 lowercase hex), if it is one.
@@ -430,7 +549,7 @@ pub fn approved_in(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn device(name: &str) -> PairDevice {
@@ -459,7 +578,7 @@ mod tests {
 
     #[test]
     fn words_are_deterministic_and_change_with_any_request_byte() {
-        let c = PairingCode::parse("K7F 4QX").unwrap();
+        let c = LongCode::generate();
         let (_, req) = request(&device("laptop"), &c.key().unwrap(), 1_000).unwrap();
         assert_eq!(words(&c, &req), words(&c, &req));
         for i in 0..req.len() {
@@ -467,15 +586,85 @@ mod tests {
             r[i] ^= 1;
             assert_ne!(words(&c, &r), words(&c, &req), "byte {i}");
         }
-        let other = PairingCode::parse("K7F 4QY").unwrap();
+        let other = LongCode::generate();
         assert_ne!(words(&other, &req), words(&c, &req));
         // Golden (checked against an independent sha256 over the file): the list order and the
         // bit layout are part of the format.
-        let g = PairingCode::parse("ABCDEF").unwrap();
+        let g = LongCode::parse("ABCD EFGH IJKL MNOP QRST UVWX YZ23").unwrap();
         assert_eq!(
             words(&g, b"hopkeel"),
-            ["huge", "axis", "cobweb", "macaw", "true", "tennis"]
+            ["celery", "tractor", "nest", "robot", "rigid", "giant"]
         );
+    }
+
+    /// The long code is at least 128 bits (SS-R5): 28 characters of a 32-character alphabet,
+    /// each uniform. A sample shows every character, no two codes alike, and no character far
+    /// from its share.
+    #[test]
+    fn the_long_code_carries_at_least_128_bits() {
+        assert_eq!(ALPHABET.len(), 32);
+        let bits = LONG_LEN * 5;
+        assert!(bits >= 128, "{bits}");
+        let n = 2000;
+        let mut seen = std::collections::HashSet::new();
+        let mut count = [0usize; 32];
+        for _ in 0..n {
+            let c = LongCode::generate();
+            let t = c.0.expose_secret().to_owned();
+            assert_eq!(t.len(), LONG_LEN);
+            for b in t.bytes() {
+                let i = ALPHABET.iter().position(|a| *a == b).unwrap();
+                count[i] += 1;
+            }
+            assert!(seen.insert(t), "a repeated long code");
+        }
+        // Expected 1750 each; ±25 % is about 20 standard deviations wide.
+        let expected = n * LONG_LEN / 32;
+        for (i, c) in count.iter().enumerate() {
+            assert!(
+                c * 4 > expected * 3 && c * 4 < expected * 5,
+                "{} came {c} times",
+                char::from(ALPHABET[i])
+            );
+        }
+        // Shown in groups of four, pasted back with any spacing or case.
+        let c = LongCode::generate();
+        let shown = c.shown().expose_secret().to_owned();
+        assert_eq!(shown.split(' ').count(), 7);
+        let again = LongCode::parse(&shown.to_lowercase().replace(' ', "-")).unwrap();
+        assert_eq!(again.0.expose_secret(), c.0.expose_secret());
+        // The short code is never a long code, nor the reverse.
+        assert!(LongCode::parse("K7F 4QX").is_err());
+        assert!(PairingCode::parse(&shown).is_err());
+        assert!(LongCode::parse(&shown[..shown.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn nearby_pairing_messages_round_trip() {
+        let long = LongCode::generate();
+        let p = nearby_request(&long, "refs/hopkeel/pairing/ab/request", b"bytes");
+        match read_nearby(&p) {
+            Some(Nearby::Request {
+                long: l,
+                name,
+                bytes,
+            }) => {
+                assert_eq!(l.0.expose_secret(), long.0.expose_secret());
+                assert_eq!(
+                    (name.as_str(), bytes.as_slice()),
+                    ("refs/hopkeel/pairing/ab/request", &b"bytes"[..])
+                );
+            }
+            _ => panic!("a request"),
+        }
+        let d = digest(b"x");
+        assert!(
+            matches!(read_nearby(&nearby_poll(&d)), Some(Nearby::Poll { digest }) if digest == d)
+        );
+        for junk in [&b""[..], b"P", b"Pabc", b"Rshort", b"X123"] {
+            assert!(read_nearby(junk).is_none());
+        }
+        assert!(read_nearby(&nearby_poll(&d.to_uppercase())).is_none());
     }
 
     #[test]
@@ -559,7 +748,7 @@ mod tests {
 
     #[test]
     fn forged_request_shows_different_words() {
-        let c = PairingCode::generate();
+        let c = LongCode::generate();
         let (name, real) = request(&device("laptop"), &c.key().unwrap(), 100).unwrap();
         // The remote swaps in its own device under the same check: refused, and its words differ.
         let forged = String::from_utf8(real.clone())
@@ -572,12 +761,8 @@ mod tests {
         );
         assert_ne!(words(&c, &forged), words(&c, &real));
         // A request of its own, made without the code, shows other words to the user too.
-        let (_, own) = request(
-            &device("laptop"),
-            &PairingCode::generate().key().unwrap(),
-            100,
-        )
-        .unwrap();
+        let (_, own) =
+            request(&device("laptop"), &LongCode::generate().key().unwrap(), 100).unwrap();
         assert_ne!(words(&c, &own), words(&c, &real));
     }
 

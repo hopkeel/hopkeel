@@ -29,9 +29,12 @@ vi.mock("../../bindings", () => ({
     pairingStatus: vi.fn(async () => ({ state: "waiting" })),
     confirmPairing: vi.fn(),
     cancelPairing: vi.fn(async () => null),
+    savePairingFile: vi.fn(),
     myKeys: vi.fn(async () => ({ name: "Marco", devices: [], fingerprint: "SHA256:x", recovery: "SHA256:r" })),
   },
 }));
+const dialog = vi.hoisted(() => ({ open: vi.fn(), save: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => dialog);
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { PairThisDevice } from "../onboarding/PairThisDevice";
@@ -99,7 +102,11 @@ async function addDeviceFinds(code = "K7F 4QX") {
 it("nearby off: no nearby command that opens a socket is called and nothing nearby shows, on any screen", async () => {
   vi.mocked(commands.getNearbySetting).mockResolvedValue(false);
   await addDeviceFinds();
-  expect(await screen.findByRole("alert")).toHaveTextContent("No device is waiting with this code.");
+  // The short code only works nearby: off, it says so and how to go on.
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Finding nearby devices is off on this computer, so the code finds nothing. Turn it on in Settings › Devices, or paste the new device's long code.",
+  );
+  expect(commands.findPairing).not.toHaveBeenCalled();
   expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
   useHosts.setState({ vaults: [team] });
   openJoin({ vaultId: "t1" });
@@ -116,13 +123,11 @@ it("nearby off: no nearby command that opens a socket is called and nothing near
   expect(screen.queryByText("Also offering this code on your network")).toBeNull();
 });
 
-it("a malformed code refused by nearby shows nothing nearby (not the blocked notice)", async () => {
-  vi.mocked(commands.findPairing).mockRejectedValueOnce({ kind: "InvalidInput", message: "bad code", details: null });
-  vi.mocked(commands.startNearby).mockRejectedValueOnce({ kind: "InvalidInput", message: "bad code", details: null });
+it("a malformed code says so and starts nothing nearby (not the blocked notice)", async () => {
   await addDeviceFinds("K7");
-  await waitFor(() => expect(commands.startNearby).toHaveBeenCalled());
   await act(async () => {});
-  expect(screen.getByRole("alert")).toHaveTextContent("bad code");
+  expect(screen.getByRole("alert")).toHaveTextContent("The code is 6 letters and digits, as the new device shows it.");
+  expect(commands.startNearby).not.toHaveBeenCalled();
   expect(screen.queryByText(/may block discovery/)).toBeNull();
   expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
 });
@@ -148,9 +153,9 @@ it("Add device: Find also listens nearby with the code; a request received nearb
   const sec = await screen.findByRole("region", { name: "Nearby" });
   expect(sec).toHaveTextContent("On this network");
   expect(sec).toHaveTextContent(/Looking on this network… · stops in (10:00|9:5\d)/);
-  // Nothing found over git: no error, the request may still come nearby.
+  // The short code never goes to the repository (SS-R5): nothing is looked up there, and no error.
+  expect(commands.findPairing).not.toHaveBeenCalled();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByText("If nothing is found, the request still arrives through your repository.")).toBeVisible();
   // Another session's event (a stop and a quick start): ignored.
   emit(session + 1, { type: "Pairing", request: REQ });
   expect(screen.queryByRole("region", { name: "Found: studio-pc" })).toBeNull();
@@ -158,8 +163,9 @@ it("Add device: Find also listens nearby with the code; a request received nearb
   const found = await screen.findByRole("region", { name: "Found: studio-pc" });
   expect(found).toHaveTextContent("Received over your network");
   expect(found).toHaveTextContent("lamp · orbit · cedar · nine · velvet · harbor");
-  // The card shows: the session stops.
-  await waitFor(() => expect(commands.stopNearby).toHaveBeenCalledWith(session));
+  // The card shows and the session keeps listening: the new device asks for its approval over it.
+  await act(async () => {});
+  expect(commands.stopNearby).not.toHaveBeenCalledWith(session);
 });
 
 it("Stop stops that session and says nearby is off for now; closing stops it too", async () => {
@@ -282,6 +288,7 @@ async function pairStarts(look = false) {
     expires: 4_000_000_000,
     qr_width: 2,
     qr_dark: [true, false, false, true],
+    long_code: "R4KQ 7XWM 2HTD 9PFN C3JV 6ZBA E8LS",
   });
   render(<PairThisDevice link={null} onPaired={() => {}} onExit={() => {}} />);
   await u.type(
@@ -297,7 +304,9 @@ async function pairStarts(look = false) {
   await u.click(screen.getByRole("button", { name: "Start pairing" }));
   return u;
 }
-const poll = (st: { state: "waiting" | "expired" } | { state: "approved"; name: string; fingerprint: string }) => {
+const poll = (
+  st: { state: "waiting" | "expired" } | { state: "approved"; name: string; fingerprint: string; until: number },
+) => {
   vi.mocked(commands.pairingStatus).mockResolvedValue(st);
   return act(() => vi.advanceTimersByTimeAsync(3100));
 };
@@ -339,7 +348,12 @@ it("Pair this device: also offering the code; delivered nearby shows on the reve
   expect(scr).toEqual({ screen: "PairThisDevice", opted_in: true });
   emit(session, { type: "Ended", why: "delivered", reason: null });
   expect(screen.getByText("Request delivered over your network")).toBeVisible();
-  await poll({ state: "approved", name: "work-laptop", fingerprint: "SHA256:a9Tm Wq4L 7yKd zE1s" });
+  await poll({
+    state: "approved",
+    name: "work-laptop",
+    fingerprint: "SHA256:a9Tm Wq4L 7yKd zE1s",
+    until: 4_000_000_000,
+  });
   const check = await screen.findByRole("region", { name: "Check who approved this computer" });
   expect(check).toHaveTextContent("RequestReceived over your network");
   // The reverse check is unchanged: It matches / It doesn't match.
@@ -397,8 +411,12 @@ it("Invite, a nearby device tried another code: the neutral note, Try again, no 
 it("a late git find never replaces a card nearby already showed", async () => {
   let answer: (v: PairingRequestDto[]) => void = () => {};
   vi.mocked(commands.findPairing).mockImplementationOnce(() => new Promise((r) => (answer = r)));
-  await addDeviceFinds();
+  const { u } = await addDeviceFinds();
   await screen.findByRole("region", { name: "Nearby" });
+  // Still listening nearby, the long code is pasted too.
+  await u.click(screen.getByRole("button", { name: "Paste long code" }));
+  await u.type(screen.getByLabelText("Long code from the new device"), "R4KQ 7XWM 2HTD 9PFN C3JV 6ZBA E8LS");
+  await u.click(screen.getByRole("button", { name: "Find" }));
   emit(lastStart()[1], { type: "Pairing", request: REQ });
   await screen.findByRole("region", { name: "Found: studio-pc" });
   await act(async () => answer([]));
@@ -434,4 +452,106 @@ it("turning the setting on waits for it to be saved before any screen starts", a
   await act(async () => saved(null));
   await waitFor(() => expect(commands.startNearby).toHaveBeenCalled());
   expect(sw).toHaveAttribute("aria-checked", "true");
+});
+
+/** Add device with no repository: a request received nearby, approved; its approval waits for the new device. */
+async function approvedWithNoRepository() {
+  const until = Math.floor(Date.now() / 1000) + 1800;
+  vi.mocked(commands.approvePairing).mockResolvedValueOnce({
+    vaults: [{ vault_id: "v1", name: "Personal", secrets: 3, waiting: 0, error: null, state: null }],
+    approved: false,
+    file_until: until,
+    file_error: null,
+  });
+  const { u, r } = await addDeviceFinds();
+  await screen.findByRole("region", { name: "Nearby" });
+  const [, session] = lastStart();
+  emit(session, { type: "Pairing", request: REQ });
+  await screen.findByRole("region", { name: "Found: studio-pc" });
+  expect(
+    screen.getByText(
+      "Approving sends studio-pc a first copy of your personal vault over this network, encrypted with the code. No repository needed.",
+    ),
+  ).toBeVisible();
+  await u.click(screen.getByRole("button", { name: "Approve studio-pc" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Sending studio-pc its approval and a first copy of your personal vault over this network…",
+  );
+  // Still listening: the new device takes its approval over this session.
+  expect(commands.stopNearby).not.toHaveBeenCalledWith(session);
+  return { u, r, session, until };
+}
+
+it("Add device with no repository: the new device takes its approval nearby, and it's added", async () => {
+  const { session } = await approvedWithNoRepository();
+  emit(session, { type: "Ended", why: "delivered", reason: null });
+  expect(await screen.findByText(/studio-pc added\./)).toBeVisible();
+});
+
+it("Add device with no repository, the new device never asked: why, and the routes still open (F10); a pairing file", async () => {
+  const { u, session, until } = await approvedWithNoRepository();
+  emit(session, { type: "Ended", why: "expired", reason: null });
+  const why = await screen.findByRole("alert");
+  expect(why).toHaveTextContent(
+    "studio-pc isn't approved yetYour approval couldn't reach studio-pc. It isn't on this network, and Personal has no repository. Nothing was sent.",
+  );
+  const ways = screen.getByRole("list", { name: "Other ways" });
+  expect(ways).toHaveTextContent("NearbyPut both computers on the same network, then approve again.");
+  expect(ways).toHaveTextContent(
+    "Through your repositoryPersonal has no repository yet. Back up to a repository first, then paste studio-pc's long code.",
+  );
+  expect(ways).toHaveTextContent(
+    "Pairing fileSave a file and carry it to studio-pc. Works with no network and no repository.",
+  );
+  // Try again listens once more, for the same approval.
+  await u.click(within(ways).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalledTimes(2));
+  expect(await screen.findByRole("status")).toHaveTextContent("Sending studio-pc its approval");
+  emit(lastStart()[1], { type: "Ended", why: "expired", reason: null });
+  await u.click(await screen.findByRole("button", { name: "Save pairing file…" }));
+  const save = screen.getByRole("region", { name: "Save a pairing file for studio-pc" });
+  expect(save).toHaveTextContent(
+    "studio-pc isn't on this network, and Personal has no repository. Save a pairing file, carry it to studio-pc, and open it there.",
+  );
+  expect(save).toHaveTextContent("Opens onstudio-pc only. It's encrypted to the key in studio-pc's request.");
+  const hhmm = (t: number) => {
+    const d = new Date(t * 1000);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  };
+  expect(save).toHaveTextContent(`Valid until${hhmm(until)} today, 30 minutes from now`);
+  dialog.save.mockResolvedValueOnce("/home/me/studio-pc-pairing.hopkeel");
+  vi.mocked(commands.savePairingFile).mockResolvedValueOnce(until);
+  await u.click(within(save).getByRole("button", { name: "Save pairing file…" }));
+  expect(dialog.save).toHaveBeenCalledWith({ title: "Save pairing file", defaultPath: "studio-pc-pairing.hopkeel" });
+  expect(commands.savePairingFile).toHaveBeenCalledWith("d1", "/home/me/studio-pc-pairing.hopkeel");
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Saved studio-pc-pairing.hopkeelCarry it to studio-pc and open it there: Pair this device › Open pairing file.",
+  );
+});
+
+it("Add device with a repository, a request that came nearby: added, and the session stays for a new device with none", async () => {
+  useHosts.setState({
+    vaults: [
+      { id: "v1", name: "Personal", role: "owner", remote: "git@git.example.com:you/hopkeel-personal.git" },
+    ] as never,
+  }); // why: the fields Add device reads
+  vi.mocked(commands.approvePairing).mockResolvedValueOnce({
+    vaults: [{ vault_id: "v1", name: "Personal", secrets: 3, waiting: 0, error: null, state: null }],
+    approved: true,
+    file_until: Math.floor(Date.now() / 1000) + 1800,
+    file_error: null,
+  });
+  const { u, r } = await addDeviceFinds();
+  await screen.findByRole("region", { name: "Nearby" });
+  const [, session] = lastStart();
+  emit(session, { type: "Pairing", request: REQ });
+  await screen.findByRole("region", { name: "Found: studio-pc" });
+  // With a repository the first copy isn't said to go over the network.
+  expect(screen.queryByText(/No repository needed/)).toBeNull();
+  await u.click(screen.getByRole("button", { name: "Approve studio-pc" }));
+  expect(await screen.findByText(/studio-pc added\./)).toBeVisible();
+  await act(async () => {});
+  expect(commands.stopNearby).not.toHaveBeenCalledWith(session);
+  r.unmount();
+  expect(commands.stopNearby).toHaveBeenCalledWith(session);
 });

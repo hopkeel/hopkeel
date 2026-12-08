@@ -397,6 +397,10 @@ impl PendingDevice {
     pub fn public_key(&self) -> ssh_key::PublicKey {
         self.ssh.public_key().clone()
     }
+    /// Decrypts what was sealed to this device's age key (a pairing file, SS-R9).
+    pub fn open(&self, blob: &[u8]) -> Result<secrecy::SecretSlice<u8>> {
+        super::secrets::open(blob, &self.identity)
+    }
 }
 
 impl KeyStore {

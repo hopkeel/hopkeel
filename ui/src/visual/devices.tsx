@@ -131,24 +131,40 @@ function devicesScene(scene: string): Scene {
   return devices();
 }
 
-/** M3Pairing, existing device: Add device with the code typed and found (or not, or expired, or approved). */
+const LONG = "R4KQ 7XWM 2HTD 9PFN C3JV 6ZBA E8LS";
+
+/** M3Pairing, existing device: Add device with the code typed (nearby) or the long code pasted (the repository, SS-R5)
+ * and found (or not, or expired, or approved). */
 function addScene(scene: string): Scene {
+  const nearby = scene.startsWith("pair-add-nearby");
   return {
     focus: null,
     after: (ready) => {
       useUi.getState().openTool("tool:settings");
       click(".set-nav-item", "Devices", () => requestEditor({ kind: "device" }));
-      when<HTMLInputElement>(".flyover input", (i) => {
-        type(i, scene === "pair-add-wrong" || scene === "pair-add-nearby-wrong" ? "K7F 4QZ" : "K7F 4QX");
-        click(".flyover button", "Find", () => {
-          if (scene.startsWith("pair-add-nearby")) return addNearby(scene, ready);
-          if (scene === "pair-add-wrong") return done(".flyover [role=alert]", ready)();
-          if (scene === "pair-add") return done(".flyover .dv-words", ready)();
-          click(".flyover button", "Approve studio-pc", () =>
-            done(scene === "pair-added" ? ".flyover .dv-rows" : ".flyover [role=alert]", ready)(),
+      const find = () =>
+        when<HTMLInputElement>(".flyover input", (i) => {
+          type(
+            i,
+            nearby
+              ? scene === "pair-add-nearby-wrong"
+                ? "K7F 4QZ"
+                : "K7F 4QX"
+              : scene === "pair-add-wrong"
+                ? "R4KQ 7XWM 2HTD 9PFN C3JV 6ZBA E8LZ"
+                : LONG,
           );
+          click(".flyover button", "Find", () => {
+            if (nearby) return addNearby(scene, ready);
+            if (scene === "pair-add-wrong") return done(".flyover [role=alert]", ready)();
+            if (scene === "pair-add") return done(".flyover .dv-words", ready)();
+            click(".flyover button", "Approve studio-pc", () =>
+              done(scene === "pair-added" ? ".flyover .dv-rows" : ".flyover [role=alert]", ready)(),
+            );
+          });
         });
-      });
+      if (nearby) when(".flyover input", find);
+      else click(".flyover button", "Paste long code", find);
     },
   };
 }
@@ -166,6 +182,23 @@ const STUDIO = {
  * that blocks discovery; a code the listener checked and refused. */
 function addNearby(scene: string, ready: () => void) {
   if (scene === "pair-add-nearby-blocked") return when(".flyover .nb-notice", () => settled(ready));
+  // Boards PairByFile 7 and 4: no repository; approved, the new device never took it; then Save pairing file.
+  if (scene === "pair-add-nearby-unreached" || scene === "pair-add-nearby-save")
+    return when(".flyover .nb-spin", () =>
+      emitNearby({ type: "Pairing", request: STUDIO }, () =>
+        click(".flyover button", "Approve studio-pc", () =>
+          when(".flyover .dv-wait", () =>
+            emitNearby({ type: "Ended", why: "expired", reason: null }, () =>
+              scene === "pair-add-nearby-save"
+                ? when(".flyover .dv-routes", () =>
+                    click(".flyover button", "Save pairing file…", done(".flyover .dv-facts", ready)),
+                  )
+                : done(".flyover .dv-routes", ready)(),
+            ),
+          ),
+        ),
+      ),
+    );
   if (scene === "pair-add-nearby") return when(".flyover .nb-spin", () => settled(ready));
   const change =
     scene === "pair-add-nearby-found"
@@ -178,13 +211,15 @@ function addNearby(scene: string, ready: () => void) {
   );
 }
 
-/** M3Pairing, new device (start screen), and M3Recovery 8's reverse check. */
+/** M3Pairing, new device (start screen), and M3Recovery 8's reverse check; with no repository (SS-R5), a pairing file
+ * opened (SS-R9: boards PairByFile 5, 6) and paired, Not backed up (PairNearby 3). */
 function newScene(scene: string): Scene {
+  const noRepo = scene === "pair-new-norepo" || scene === "pair-done-norepo" || scene.startsWith("pair-file-");
   return {
     focus: null,
     after: (ready) =>
       click(".gate button", "Pair this device", () => {
-        fill("Personal vault repository address", "git@git.example.com:you/hopkeel-personal.git");
+        if (!noRepo) fill("Personal vault repository address", "git@git.example.com:you/hopkeel-personal.git");
         fill("Passphrase for this device", "correct horse battery staple");
         fill("Confirm passphrase", "correct horse battery staple");
         fill("Device name", "studio-pc");
@@ -192,7 +227,17 @@ function newScene(scene: string): Scene {
         if (scene.endsWith("-nearby")) document.querySelector<HTMLInputElement>(".gate input[type=checkbox]")?.click();
         requestAnimationFrame(() =>
           click(".gate button", "Start pairing", () => {
-            if (scene === "pair-new") return done(".pair-big", ready)();
+            if (scene === "pair-new" || scene === "pair-new-norepo") return done(".pair-routes", ready)();
+            if (scene.startsWith("pair-file-"))
+              return click(
+                ".gate button",
+                "Open pairing file…",
+                done(scene === "pair-file-open" ? "#pair-file-h" : "#pair-refused-h", ready),
+              );
+            if (scene === "pair-done-norepo")
+              return click(".gate button", "Open pairing file…", () =>
+                click(".gate button", "They match", done(".pair-note", ready)),
+              );
             // Task 15b (M3Nearby 3a, 3b): also offering the code; delivered nearby, then approved.
             if (scene === "pair-new-nearby") return done(".nb-offer", ready)();
             if (scene === "pair-check-nearby")

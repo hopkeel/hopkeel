@@ -200,6 +200,8 @@
     "allow-cancel-pairing",
     "allow-find-pairing",
     "allow-approve-pairing",
+    "allow-open-pairing-file",
+    "allow-save-pairing-file",
     "allow-listed-team-vaults",
     "allow-add-my-device",
     "allow-get-nearby-setting",

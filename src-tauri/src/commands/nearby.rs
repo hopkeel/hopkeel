@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 
 use hopkeel_core::invite::InviteKey;
 use hopkeel_core::model::EntityId;
-use hopkeel_core::nearby::{self, AdvertiseGuard, Cancel, Ended, Handler, Password, Peer, Session};
-use hopkeel_core::pairing::PairingCode;
+use hopkeel_core::nearby::{
+    self, AdvertiseGuard, Answer, Cancel, Ended, Handler, Password, Peer, Session,
+};
+use hopkeel_core::pairing::{self, PairingCode};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -34,6 +36,18 @@ const LOOK: Duration = Duration::from_secs(3);
 const STOPPED_KEPT: usize = 32;
 /// What a listener answers a request it holds with.
 const HELD: &[u8] = b"held";
+/// What Add device answers a new device asking for its approval before Approve was pressed.
+const WAIT: &[u8] = b"wait";
+
+/// Takes an approval: `None` when kept, else why it was refused.
+pub(crate) type Take = Box<dyn FnMut(&[u8]) -> Option<String> + Send>;
+
+/// Pair this device, once its request is held: what it asks with, and what it does with the
+/// approval that comes (`None`: taken and verified; `Some(why)`: refused, nothing kept).
+pub(crate) struct Poll {
+    pub(crate) payload: Vec<u8>,
+    pub(crate) take: Take,
+}
 
 /// Which screen is open, with what its session needs. No `Debug`: `AddDevice` carries the code.
 #[derive(Clone, Deserialize, Type)]
@@ -101,7 +115,7 @@ fn tell(emitter: &dyn Emitter, session: u32, change: NearbyChange) {
 
 /// Ends a requester's loop when dropped, and shuts down its dial in progress (so nothing is
 /// delivered after a stop, a lock or the setting turned off).
-struct StopFlag(Cancel);
+pub(crate) struct StopFlag(Cancel);
 
 impl Drop for StopFlag {
     fn drop(&mut self) {
@@ -109,7 +123,7 @@ impl Drop for StopFlag {
     }
 }
 
-enum Running {
+pub(crate) enum Running {
     Advertise(#[expect(dead_code, reason = "held for its Drop")] AdvertiseGuard),
     Look(#[expect(dead_code, reason = "held for its Drop")] StopFlag),
 }
@@ -293,19 +307,19 @@ impl AppState {
                 let code = PairingCode::parse(&code)?;
                 self.with(|_| Ok(()))?;
                 // scrypt: on the blocking pool (RS-11).
-                let c = code.clone();
-                let key = Arc::new(blocking(self, move |_| Ok(c.key()?)).await?);
-                let handle = self.pairing_handler(emitter.clone(), session, code, key.clone());
+                let key = blocking(self, move |_| Ok(code.key()?)).await?;
+                let handle = self.pairing_handler(emitter.clone(), session);
                 self.advertise(emitter, session, Password::pairing(&key)?, handle)
                     .await?
             }
             NearbyScreen::Join { vault_id } => {
                 let (pw, payload) = self.outgoing_join(parse_id(&vault_id)?)?;
-                self.look(emitter, session, pw, payload)?
+                self.look(emitter, session, pw, payload, None)?
             }
             NearbyScreen::PairThisDevice { .. } => {
-                let (pw, payload) = self.outgoing_pairing()?;
-                self.look(emitter, session, pw, payload)?
+                let (pw, payload, ask) = self.outgoing_pairing()?;
+                let poll = self.pairing_poll(ask);
+                self.look(emitter, session, pw, payload, Some(poll))?
             }
         };
         // Dropping a session joins its thread: on the blocking pool (RS-11).
@@ -348,17 +362,19 @@ impl AppState {
         session: u32,
         password: Password,
         payload: Vec<u8>,
+        poll: Option<Poll>,
     ) -> Result<Running> {
-        self.look_with(emitter, session, password, payload, nearby::browse)
+        self.look_with(emitter, session, password, payload, poll, nearby::browse)
     }
 
     /// `look`, with how it browses given (tests pass a fixed peer list).
-    fn look_with(
+    pub(crate) fn look_with(
         &self,
         emitter: Arc<dyn Emitter>,
         session: u32,
         password: Password,
         payload: Vec<u8>,
+        mut poll: Option<Poll>,
         mut browse: impl FnMut(Duration) -> hopkeel_core::Result<Vec<Peer>> + Send + 'static,
     ) -> Result<Running> {
         #[cfg(test)]
@@ -368,7 +384,15 @@ impl AppState {
         std::thread::Builder::new()
             .name("hopkeel-nearby-look".into())
             .spawn(move || {
-                let why = look_loop(&*emitter, session, &c, &password, &payload, &mut browse);
+                let why = look_loop(
+                    &*emitter,
+                    session,
+                    &c,
+                    &password,
+                    &payload,
+                    poll.as_mut(),
+                    &mut browse,
+                );
                 // Stopped by its screen: says nothing (the next session's events are its own).
                 if let Some((why, reason)) = why.filter(|_| !c.cancelled()) {
                     tell(&*emitter, session, NearbyChange::Ended { why, reason });
@@ -398,7 +422,7 @@ impl AppState {
         invite: EntityId,
     ) -> Handler {
         let me: Weak<AppState> = Arc::downgrade(self);
-        Box::new(move |p| {
+        let held = move |p: &[u8]| -> Option<Vec<u8>> {
             let s = me.upgrade()?;
             let (name, bytes) = nearby::read_request(p)?;
             if let Some(e) = s.receive_join(vault, invite, &name, bytes)? {
@@ -410,25 +434,59 @@ impl AppState {
                 emitter.join(&e);
             }
             Some(HELD.to_vec())
-        })
+        };
+        Box::new(move |p| held(p).map_or(Answer::Refuse, Answer::Done))
     }
 
-    /// Add device's listener: a request the typed code checks joins the found ones.
+    /// Pair this device: once its request is held, it asks with `ask`; the approval that comes is
+    /// checked and kept as one in a pairing file is (`receive_approval`).
+    pub(crate) fn pairing_poll(self: &Arc<Self>, ask: Vec<u8>) -> Poll {
+        let me: Weak<AppState> = Arc::downgrade(self);
+        Poll {
+            payload: ask,
+            take: Box::new(move |b| match me.upgrade() {
+                Some(s) => took(s.receive_approval(b)),
+                None => Some("Hopkeel is closing".into()),
+            }),
+        }
+    }
+
+    /// Add device's listener (SS-R5). A request its long code checks joins the found ones and
+    /// is answered "held", and the listener keeps going: the new device then asks for its
+    /// approval, and is answered "wait" until Approve made it (`make_ready`), then the approval
+    /// with the personal vault's first copy, which ends the session as delivered.
     pub(crate) fn pairing_handler(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         session: u32,
-        code: PairingCode,
-        key: Arc<hopkeel_core::pairing::PairingKey>,
     ) -> Handler {
         let me: Weak<AppState> = Arc::downgrade(self);
         Box::new(move |p| {
-            let s = me.upgrade()?;
-            let (name, bytes) = nearby::read_request(p)?;
-            if let Some(request) = s.receive_pairing(&code, &key, &name, bytes)? {
-                tell(&*emitter, session, NearbyChange::Pairing { request });
+            let Some(s) = me.upgrade() else {
+                return Answer::Refuse;
+            };
+            match pairing::read_nearby(p) {
+                Some(pairing::Nearby::Request { long, name, bytes }) => {
+                    match s.receive_pairing(&long, &name, bytes) {
+                        None => Answer::Refuse,
+                        Some(found) => {
+                            if let Some(request) = found {
+                                tell(&*emitter, session, NearbyChange::Pairing { request });
+                            }
+                            Answer::More(HELD.to_vec())
+                        }
+                    }
+                }
+                Some(pairing::Nearby::Poll { digest }) => {
+                    let now = s.pairings.now();
+                    let ready = guard(&s.pairings.ready);
+                    match ready.get(&digest).filter(|r| r.expires > now) {
+                        Some(r) => Answer::Done(r.file.clone()),
+                        None => Answer::More(WAIT.to_vec()),
+                    }
+                }
+                None => Answer::Refuse,
             }
-            Some(HELD.to_vec())
         })
     }
 
@@ -449,18 +507,40 @@ impl AppState {
 /// How the look ended, with why it failed (for `Failed`).
 type LookEnd = (NearbyEnd, Option<String>);
 
-/// `None`: stopped by its screen. Every emit and every dial checks `stop` first.
+/// What a refused approval says on the new device's screen.
+fn took(r: Result<super::pairing_file::PairingFileDto>) -> Option<String> {
+    use super::pairing_file::{PairingFileDto, PairingFileRefusal};
+    match r {
+        Ok(PairingFileDto::Opened { .. }) => None,
+        Ok(PairingFileDto::Refused {
+            why: PairingFileRefusal::Expired,
+            ..
+        }) => Some("The approval that came over your network has expired".into()),
+        Ok(PairingFileDto::Refused { .. }) => Some(
+            "The approval that came over your network didn't check. Nothing was trusted on this computer"
+                .into(),
+        ),
+        Err(e) => Some(e.message),
+    }
+}
+
+/// `None`: stopped by its screen. Every emit and every dial checks `stop` first. With `poll`,
+/// a request held is not the end: it asks with `poll.payload` from then on, a "wait" is tried
+/// again on the next look, and the approval that comes goes to `poll.take`.
 fn look_loop(
     emitter: &dyn Emitter,
     session: u32,
     stop: &Cancel,
     pw: &Password,
     payload: &[u8],
+    mut poll: Option<&mut Poll>,
     browse: &mut dyn FnMut(Duration) -> hopkeel_core::Result<Vec<Peer>>,
 ) -> Option<LookEnd> {
     let end = Instant::now() + nearby::LIFETIME;
     let mut other_code: HashSet<String> = HashSet::new();
     let mut seen = None;
+    let mut payload = payload.to_vec();
+    let mut asking = false;
     while !stop.cancelled() {
         if Instant::now() >= end {
             return Some((NearbyEnd::Expired, None));
@@ -492,8 +572,23 @@ fn look_loop(
             if other_code.contains(&p.id) {
                 continue;
             }
-            match nearby::exchange_with(p, pw, payload, stop) {
-                Ok(r) if r == HELD => return Some((NearbyEnd::Delivered, None)),
+            match nearby::exchange_with(p, pw, &payload, stop) {
+                Ok(r) if r == HELD => match poll.as_deref_mut() {
+                    None => return Some((NearbyEnd::Delivered, None)),
+                    Some(q) => {
+                        payload.clone_from(&q.payload);
+                        asking = true;
+                    }
+                },
+                Ok(r) if r == WAIT => {}
+                Ok(r) if asking => {
+                    if let Some(q) = poll.as_deref_mut() {
+                        return Some(match (q.take)(&r) {
+                            None => (NearbyEnd::Delivered, None),
+                            Some(why) => (NearbyEnd::Failed, Some(why)),
+                        });
+                    }
+                }
                 // Each try is a guess at someone's code (a listener that stalls after our
                 // confirmation counts too): a few, however many names they use.
                 Err(hopkeel_core::CoreError::Forbidden(_)) => {
@@ -582,7 +677,7 @@ mod tests {
         let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let peers = vec![Peer::new("x".into(), addr)];
         let run = a
-            .look_with(rec.clone(), 1, pw(), b"payload".to_vec(), move |_| {
+            .look_with(rec.clone(), 1, pw(), b"payload".to_vec(), None, move |_| {
                 Ok(peers.clone())
             })
             .unwrap();
@@ -613,14 +708,14 @@ mod tests {
         let (_d, a) = app().await;
         let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let join = a
-            .look_with(rec.clone(), 1, pw(), vec![], |_| {
+            .look_with(rec.clone(), 1, pw(), vec![], None, |_| {
                 std::thread::sleep(Duration::from_millis(300));
                 Err(hopkeel_core::CoreError::Unavailable("gone".into()))
             })
             .unwrap();
         drop(join);
         let _pair = a
-            .look_with(rec.clone(), 1, pw(), vec![], |_| {
+            .look_with(rec.clone(), 1, pw(), vec![], None, |_| {
                 std::thread::sleep(Duration::from_millis(50));
                 Ok(vec![])
             })
@@ -679,7 +774,7 @@ mod tests {
         let (_d, a) = app().await;
         let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let _run = a
-            .look_with(rec.clone(), 7, pw(), vec![], |_| {
+            .look_with(rec.clone(), 7, pw(), vec![], None, |_| {
                 std::thread::sleep(Duration::from_millis(20));
                 Ok(vec![])
             })
@@ -746,7 +841,7 @@ mod tests {
         let (_d, a) = app().await;
         let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let _run = a
-            .look_with(rec.clone(), 5, pw(), vec![], |_| {
+            .look_with(rec.clone(), 5, pw(), vec![], None, |_| {
                 Err(hopkeel_core::CoreError::Unavailable(
                     hopkeel_core::nearby::NO_NETWORK_SETTINGS.into(),
                 ))
@@ -773,7 +868,7 @@ mod tests {
         let (_d, a) = app().await;
         let rec = Arc::new(crate::state::test_support::RecordingEmitter::default());
         let _run = a
-            .look_with(rec.clone(), 6, pw(), vec![], |_| {
+            .look_with(rec.clone(), 6, pw(), vec![], None, |_| {
                 Err(hopkeel_core::CoreError::Unavailable(
                     "nearby discovery: this computer has no network that carries mDNS".into(),
                 ))

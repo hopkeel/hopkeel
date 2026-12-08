@@ -119,6 +119,53 @@
   flex-direction: column;
   gap: 4px;
 }
+/* Add device with no repository (SS-R5/SS-R9): the routes still open, and the pairing file's facts. Fills only. */
+.dv-routes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dv-routes li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 14px;
+  background: var(--hover);
+}
+.dv-routes li:first-child {
+  border-radius: 8px 8px 0 0;
+}
+.dv-routes li:last-child {
+  border-radius: 0 0 8px 8px;
+}
+.dv-save {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dv-save h3,
+.dv-save p {
+  margin: 0;
+}
+.dv-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--hover);
+  border-radius: 8px;
+}
+.dv-facts dt {
+  color: var(--text-dim);
+}
+.dv-facts dd {
+  margin: 0;
+}
 /* Pairing and invites (M3Nearby 1): the nearby switch, its state as text beside it. */
 .dv-nb {
   display: flex;

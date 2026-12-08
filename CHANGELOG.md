@@ -8,6 +8,16 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ### Added
 
+- **Pair a device with no repository.** Pair this device no longer needs your personal vault's
+  repository. On the same network, Add device on your other computer takes the short code, and
+  Approve sends the new computer its approval and a first copy of Personal over the network,
+  encrypted end to end and checked against the code. Personal then says "Not backed up" until you
+  back it up to a repository. Not on the same network? With a repository, copy the new computer's
+  long code and paste it in Add device (it's too long to type). With none, save a pairing file on
+  your other computer and open it on the new one. A pairing file opens only on the computer it was
+  made for, for 30 minutes. If it's for another computer, has expired or was changed, it says so
+  and nothing is trusted. When an approval can't reach the new computer, Add device says why and
+  offers the ways still open: try again nearby, back up to a repository, or save a pairing file.
 - **Save feedback.** While a save runs, its button says Saving… and can't be pressed twice. When it
   lands, a quiet toast at the bottom right says so: Saved web-1, Renamed web-1 to frontend-1, Moved
   web-2 to databases, Deleted web-2, from the editors and from rename, move and delete in the lists.

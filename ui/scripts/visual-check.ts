@@ -246,6 +246,14 @@ const SCENES: [string, number, number, string?][] = [
     "pair-check",
     "pair-done",
     "pair-expired",
+    // 0.2 T5 (boards PairNearby 1, 3; PairByFile 5, 6): no repository, a pairing file opened, refused three ways, and
+    // paired with Personal not backed up.
+    "pair-new-norepo",
+    "pair-file-open",
+    "pair-file-other",
+    "pair-file-expired",
+    "pair-file-changed",
+    "pair-done-norepo",
     "recover-ask",
     "recover-confirm",
     "recover-offline",
@@ -274,6 +282,9 @@ const SCENES: [string, number, number, string?][] = [
     "join-nearby",
     "pair-add-nearby-blocked",
     "pair-add-nearby-wrong",
+    // 0.2 T5 (PairByFile 7, 4): no repository, the approval never taken; Save pairing file.
+    "pair-add-nearby-unreached",
+    "pair-add-nearby-save",
   ].map((s): [string, number, number] => [s, 1400, 820]),
   // Task 16 (M3Review A–C): Vault › Changes for an admin and its first card's ⋯ menu, one change's diff, and the
   // same list for a viewer of prod/ (Endorse greyed with its reason); an endorse queued behind another waiting change,

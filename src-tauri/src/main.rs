@@ -13,8 +13,9 @@ mod storage_seam;
 
 use commands::{
     activity, backup, changes, conflicts, devices, edit, env_clip, ext, grab, guac, hosts, invites,
-    keys, links, local, members, nearby, outbox, prompt, refused, reset, rotation, run,
-    run_on_connect, session, sftp, signing, snippets, sync, totp, tunnels, two_step, vault, vaults,
+    keys, links, local, members, nearby, outbox, pairing_file, prompt, refused, reset, rotation,
+    run, run_on_connect, session, sftp, signing, snippets, sync, totp, tunnels, two_step, vault,
+    vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -203,6 +204,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             devices::cancel_pairing,
             devices::find_pairing,
             devices::approve_pairing,
+            pairing_file::open_pairing_file,
+            pairing_file::save_pairing_file,
             devices::listed_team_vaults,
             devices::add_my_device,
             nearby::get_nearby_setting,

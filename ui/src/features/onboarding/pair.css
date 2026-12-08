@@ -40,7 +40,7 @@
   display: grid;
   grid-template-columns: auto 1fr;
   margin: 0;
-  border: 1px solid var(--border);
+  background: var(--hover);
   border-radius: 8px;
 }
 .pair-who dt,
@@ -51,9 +51,51 @@
 .pair-who dt {
   color: var(--text-dim);
 }
-.pair-who dt:not(:first-of-type),
-.pair-who dt:not(:first-of-type) + dd {
-  border-top: 1px solid var(--border);
+/* Routes for a device that isn't on this network, a pairing file's checks, and notes: fills, no outlines. */
+.pair-routes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pair-routes h2 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.pair-route,
+.pair-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--hover);
+}
+.pair-route:first-of-type {
+  border-radius: 8px 8px 0 0;
+}
+.pair-route:last-of-type {
+  border-radius: 0 0 8px 8px;
+}
+.pair-route:only-of-type,
+.pair-note {
+  border-radius: 8px;
+}
+.pair-long {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pair-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 14px 12px 32px;
+  background: var(--hover);
+  border-radius: 8px;
+}
+.pair-words {
+  font-size: 15px;
 }
 .pair-link {
   align-self: center;

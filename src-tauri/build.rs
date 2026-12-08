@@ -182,6 +182,8 @@ const COMMANDS: &[&str] = &[
     "cancel_pairing",
     "find_pairing",
     "approve_pairing",
+    "open_pairing_file",
+    "save_pairing_file",
     "listed_team_vaults",
     "add_my_device",
     "get_nearby_setting",

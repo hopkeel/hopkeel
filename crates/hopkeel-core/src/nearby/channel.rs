@@ -19,7 +19,7 @@ use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Spake2};
 use zeroize::Zeroizing;
 
-use super::Password;
+use super::{Answer, Password};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -30,12 +30,16 @@ const SPAKE_LEN: usize = 33;
 const CONFIRM_LEN: usize = 32;
 /// The largest payload: a request ref's name and its bytes (`sync::MAX_REF_BYTES`), with room.
 pub const MAX_PAYLOAD: usize = (64 << 10) + 1024;
+/// The largest response: a pairing's approval with the personal vault's first copy (SS-R5),
+/// the size a pairing file may have. Read only after both confirmations passed.
+pub const MAX_RESPONSE: usize = crate::pairing_file::MAX_BYTES;
 /// AEAD tag.
 const TAG: usize = 16;
 
-/// How long one connection may take, start to end, once both confirmations passed.
+/// How long one connection may take, start to end, once both confirmations passed: room for
+/// `MAX_RESPONSE` on a slow network.
 #[cfg(not(test))]
-pub(super) const CONN_DEADLINE: Duration = Duration::from_secs(20);
+pub(super) const CONN_DEADLINE: Duration = Duration::from_secs(90);
 #[cfg(test)]
 pub(super) const CONN_DEADLINE: Duration = Duration::from_millis(1500);
 /// How long the key exchange and both confirmations may take: an unauthenticated peer holds the
@@ -255,17 +259,17 @@ pub(super) fn dial(
     }
     c.authenticated();
     c.write(&seal(&k.to_listener, payload)?)?;
-    let resp = c.read(MAX_PAYLOAD + TAG)?;
+    let resp = c.read(MAX_RESPONSE + TAG)?;
     open(&k.to_dialer, &resp)
 }
 
 /// The listener's side of one connection: `handle` sees the payload only once both
-/// confirmations passed; its `Some(response)` is sent back, `None` refuses it. `stop` ends it
-/// within a tick.
+/// confirmations passed; a `Done` or `More` response is sent back, `Refuse` sends nothing.
+/// `Ok(true)`: it was `Done`. `stop` ends it within a tick.
 pub(super) fn answer(
     s: TcpStream,
     pw: &Password,
-    handle: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>,
+    handle: &mut dyn FnMut(&[u8]) -> Answer,
     stop: &AtomicBool,
 ) -> Result<bool, Fail> {
     let mut c = Conn::new(s, stop);
@@ -286,13 +290,16 @@ pub(super) fn answer(
     c.authenticated();
     let sealed = c.read(MAX_PAYLOAD + TAG)?;
     let payload = Zeroizing::new(open(&k.to_listener, &sealed)?);
-    match handle(&payload) {
-        Some(resp) => {
-            c.write(&seal(&k.to_dialer, &resp)?)?;
-            Ok(true)
-        }
-        None => Ok(false),
+    let (resp, done) = match handle(&payload) {
+        Answer::Done(r) => (r, true),
+        Answer::More(r) => (r, false),
+        Answer::Refuse => return Ok(false),
+    };
+    if resp.len() > MAX_RESPONSE {
+        return Err(Fail::Broken("response too large".into()));
     }
+    c.write(&seal(&k.to_dialer, &resp)?)?;
+    Ok(done)
 }
 
 #[cfg(test)]
@@ -326,7 +333,7 @@ mod tests {
                 &pw(1),
                 &mut |p| {
                     got = p.to_vec();
-                    Some(b"held".to_vec())
+                    Answer::Done(b"held".to_vec())
                 },
                 &GO,
             )
@@ -355,7 +362,7 @@ mod tests {
                 &pw(1),
                 &mut |_| {
                     seen = true;
-                    Some(vec![])
+                    Answer::Done(vec![])
                 },
                 &GO,
             );
@@ -381,7 +388,7 @@ mod tests {
             answer(
                 s,
                 &Password::from_key(super::super::CodeKind::Invite, &k).unwrap(),
-                &mut |_| Some(vec![]),
+                &mut |_| Answer::Done(vec![]),
                 &GO,
             )
             .is_err()
@@ -399,7 +406,7 @@ mod tests {
         let (l, addr) = pair();
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
-            answer(s, &pw(1), &mut |_| Some(vec![]), &GO)
+            answer(s, &pw(1), &mut |_| Answer::Done(vec![]), &GO)
         });
         let mut s = TcpStream::connect(addr).unwrap();
         // Claims 4 GiB: refused on the length alone (nothing that large is allocated or read).
@@ -417,7 +424,7 @@ mod tests {
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
             let t = Instant::now();
-            let r = answer(s, &pw(1), &mut |_| Some(vec![]), &GO);
+            let r = answer(s, &pw(1), &mut |_| Answer::Done(vec![]), &GO);
             (r, t.elapsed())
         });
         // Connects, announces a 33-byte frame, then drips a byte now and then: never all of it.
@@ -465,7 +472,7 @@ mod tests {
                 &pw(1),
                 &mut |p| {
                     got = p.to_vec();
-                    Some(b"held".to_vec())
+                    Answer::Done(b"held".to_vec())
                 },
                 &GO,
             );
@@ -502,7 +509,7 @@ mod tests {
         let st = stop.clone();
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
-            answer(s, &pw(1), &mut |_| Some(vec![]), &st)
+            answer(s, &pw(1), &mut |_| Answer::Done(vec![]), &st)
         });
         let _s = TcpStream::connect(addr).unwrap();
         thread::sleep(TICK);
@@ -523,7 +530,7 @@ mod tests {
         let srv = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
             let t = Instant::now();
-            let r = answer(s, &pw(1), &mut |_| Some(vec![]), &GO);
+            let r = answer(s, &pw(1), &mut |_| Answer::Done(vec![]), &GO);
             (r, t.elapsed())
         });
         let _s = TcpStream::connect(addr).unwrap();

@@ -19,6 +19,12 @@ export const PRE_UNLOCK = [
   "pair-expired",
   "pair-new-nearby",
   "pair-check-nearby",
+  "pair-new-norepo",
+  "pair-file-open",
+  "pair-file-other",
+  "pair-file-expired",
+  "pair-file-changed",
+  "pair-done-norepo",
   "devices-undo",
 ].includes(SCENE)
   ? "Setup"
@@ -35,6 +41,12 @@ const FP = {
   marco: "SHA256:Pq6s Jd0w 3nLx Bv7r",
 };
 const at = (day: string) => Math.floor(Date.parse(`${day}T12:00:00`) / 1000);
+/** The new device's scenes with no repository (SS-R5): a pairing file opened, refused or paired. */
+const NO_REPO_NEW = SCENE === "pair-new-norepo" || SCENE === "pair-done-norepo" || SCENE.startsWith("pair-file-");
+/** Add device with no repository, approved: the new device never took it. */
+const NO_REPO_ADD = SCENE === "pair-add-nearby-unreached" || SCENE === "pair-add-nearby-save";
+/** A pairing file's window: 30 minutes from now. */
+const FILE_UNTIL = Math.floor(Date.now() / 1000) + 1800;
 const WORDS = ["lamp", "orbit", "cedar", "nine", "velvet", "harbor"];
 /** A stand-in QR code for the board's frame (finders in three corners, a fixed pattern between). */
 const QR_W = 25;
@@ -112,20 +124,37 @@ const RESULTS: Record<string, unknown> = {
     SCENE === "pair-add-wrong"
       ? []
       : [{ request_id: "r1", digest: "d1", words: WORDS, name: "studio-pc", os: "Linux", fingerprint: FP.studio }],
-  approve_pairing: { vaults: [ROW("v1", "Personal", 4), ROW("t1", "Platform team", 42)], approved: true },
+  // With no repository (PairByFile 7, 4) the approval waits for the new device, valid 30 minutes.
+  approve_pairing: NO_REPO_ADD
+    ? { vaults: [ROW("v1", "Personal", 4)], approved: false, file_until: FILE_UNTIL, file_error: null }
+    : {
+        vaults: [ROW("v1", "Personal", 4), ROW("t1", "Platform team", 42)],
+        approved: true,
+        file_until: null,
+        file_error: null,
+      },
   start_pairing: {
     code: "K7F 4QX",
     words: WORDS,
     expires: Math.floor(Date.now() / 1000) + 552,
     qr_width: QR_W,
     qr_dark: QR_DARK,
+    long_code: NO_REPO_NEW ? null : "R4KQ 7XWM 2HTD 9PFN C3JV 6ZBA E8LS",
   },
+  open_pairing_file:
+    SCENE.startsWith("pair-file-") && SCENE !== "pair-file-open"
+      ? {
+          state: "refused",
+          why: SCENE === "pair-file-other" ? "other_computer" : SCENE === "pair-file-expired" ? "expired" : "changed",
+          until: SCENE === "pair-file-expired" ? FILE_UNTIL - 1800 - 300 : null,
+        }
+      : { state: "opened", name: "work-laptop", fingerprint: FP.work, words: WORDS, until: FILE_UNTIL },
   pairing_status:
-    SCENE === "pair-new" || SCENE === "pair-new-nearby"
+    SCENE === "pair-new" || SCENE === "pair-new-nearby" || NO_REPO_NEW
       ? { state: "waiting" }
       : SCENE === "pair-expired"
         ? { state: "expired" }
-        : { state: "approved", name: "work-laptop", fingerprint: FP.work },
+        : { state: "approved", name: "work-laptop", fingerprint: FP.work, until: FILE_UNTIL },
   confirm_pairing: [],
   recovery_devices: [
     { id: "d-desk", name: "marco-desktop", fingerprint: FP.home, this: false, added: at("2026-08-09"), missing: [] },
@@ -151,7 +180,9 @@ const RESULTS: Record<string, unknown> = {
     recovery: "SHA256:Rc7v Hn2q 9pXe 4LmT",
     rotate: [],
   },
-  "plugin:dialog|open": "/home/you/Downloads/marco.hopkeel-keys",
+  "plugin:dialog|open": NO_REPO_NEW
+    ? "/home/you/Downloads/studio-pc-pairing.hopkeel"
+    : "/home/you/Downloads/marco.hopkeel-keys",
 };
 
 /** The team vault "Platform team" after this device was recovered (M3Recovery 3). */
