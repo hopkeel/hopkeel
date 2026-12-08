@@ -1037,7 +1037,7 @@ impl AppState {
     ) -> Result<Vec<PairingRequestDto>> {
         let code = PairingCode::parse(&code)?;
         let (pid, e) = blocking(self, |s| s.personal_remote()).await?;
-        let signin = self.signin_of(&e.auth).await?;
+        let signin = self.signin_of(&e).await?;
         let tell = emitter.clone();
         let ctx = self
             .transport(
@@ -1195,7 +1195,7 @@ impl AppState {
     /// `…/<id>/approved` on the personal vault's remote: this device's name and fingerprint.
     async fn write_approval(self: &Arc<Self>, emitter: Arc<dyn Emitter>, h: &Held) -> Result<()> {
         let (pid, e) = blocking(self, |s| s.personal_remote()).await?;
-        let signin = self.signin_of(&e.auth).await?;
+        let signin = self.signin_of(&e).await?;
         let ctx = self
             .transport(
                 emitter,
