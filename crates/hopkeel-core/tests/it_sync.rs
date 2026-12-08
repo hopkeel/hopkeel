@@ -549,10 +549,10 @@ async fn gitea_names_the_account_a_token_signs_in_as() {
     let got = blocking(|| {
         let ca = ca_pem();
         (
-            account_of(GITEA, Some(&ca), &token("priya")),
-            account_of(GITEA, Some(&ca), &token("marco")),
-            account_of(GITEA, Some(&ca), &SecretString::from("not-a-token")),
-            account_of(GITEA, None, &token("priya")),
+            account_of(GITEA, Some(&ca), &token("priya")).account(),
+            account_of(GITEA, Some(&ca), &token("marco")).account(),
+            account_of(GITEA, Some(&ca), &SecretString::from("not-a-token")).account(),
+            account_of(GITEA, None, &token("priya")).account(),
         )
     })
     .await;
@@ -570,7 +570,7 @@ async fn gitea_names_the_account_a_credential_helper_login_signs_in_as() {
         return;
     }
     let got = blocking(|| account_of_login(GITEA, Some(&ca_pem()), "priya", &token("priya"))).await;
-    assert_eq!(got.as_deref(), Some("priya"));
+    assert_eq!(got.account().as_deref(), Some("priya"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

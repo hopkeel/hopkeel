@@ -142,15 +142,43 @@ fn whoami_urls(url: &str) -> Option<Vec<String>> {
     })
 }
 
+/// What a who-am-I lookup learned (R02).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhoAmI {
+    /// The server named the account.
+    Named(String),
+    /// The server answered and named none: a 2xx without a usable name, or a definite
+    /// 401, 403 or 404 from every endpoint. Asking again with the same sign-in won't change it.
+    NotSaid,
+    /// The server wasn't reached, didn't answer in time or answered otherwise: ask again later.
+    Unanswered,
+}
+
+impl WhoAmI {
+    /// The account, when the server named one.
+    #[must_use]
+    pub fn account(self) -> Option<String> {
+        match self {
+            Self::Named(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Whether the server answered, so this sign-in needn't be asked again.
+    #[must_use]
+    pub fn answered(&self) -> bool {
+        !matches!(self, Self::Unanswered)
+    }
+}
+
 /// The account an access token signs in as on the forge behind https remote `url`, asked over the
 /// same strict TLS as the git transport (`ca_pem` pinned, no redirects, https only). The token
 /// travels only in the `Authorization` header, to `url`'s own host (github.com: api.github.com).
-/// Best effort: `None` when no endpoint answers 200 with an account name (an unknown server, a
-/// refused token, the network) within [`WHOAMI_DEADLINE`].
-pub fn account_of(url: &str, ca_pem: Option<&str>, token: &SecretString) -> Option<String> {
+/// Best effort, within [`WHOAMI_DEADLINE`]: see [`WhoAmI`].
+pub fn account_of(url: &str, ca_pem: Option<&str>, token: &SecretString) -> WhoAmI {
     let t = token.expose_secret();
     if t.contains(char::is_control) {
-        return None;
+        return WhoAmI::NotSaid;
     }
     let bearer = Zeroizing::new(format!("Bearer {t}"));
     whoami(url, ca_pem, &[bearer], WHOAMI_DEADLINE)
@@ -163,10 +191,10 @@ pub fn account_of_login(
     ca_pem: Option<&str>,
     user: &str,
     pass: &SecretString,
-) -> Option<String> {
+) -> WhoAmI {
     let p = pass.expose_secret();
     if p.contains(char::is_control) || user.contains(char::is_control) {
-        return None;
+        return WhoAmI::NotSaid;
     }
     let raw = Zeroizing::new(format!("{user}:{p}"));
     let auths = [
@@ -178,42 +206,58 @@ pub fn account_of_login(
 
 /// Asks each who-am-I endpoint with each `Authorization` value in turn until one names an account
 /// or `limit` has passed since the start.
-fn whoami(
-    url: &str,
-    ca_pem: Option<&str>,
-    auths: &[Zeroizing<String>],
-    limit: Duration,
-) -> Option<String> {
-    let urls = whoami_urls(url)?;
+fn whoami(url: &str, ca_pem: Option<&str>, auths: &[Zeroizing<String>], limit: Duration) -> WhoAmI {
+    let Some(urls) = whoami_urls(url) else {
+        return WhoAmI::NotSaid;
+    };
     let end = std::time::Instant::now() + limit;
-    let agent = agent(ca_pem, limit).ok()?;
-    urls.iter()
-        .flat_map(|u| auths.iter().map(move |a| (u, a)))
-        .find_map(|(u, auth)| {
-            let left = end.checked_duration_since(std::time::Instant::now())?;
-            if left.is_zero() {
-                return None;
+    // A CA that won't load is the vault's settings, not the server's answer: ask again later.
+    let Ok(agent) = agent(ca_pem, limit) else {
+        return WhoAmI::Unanswered;
+    };
+    // Answered: some 2xx, or every try a definite 401/403/404.
+    let (mut ok, mut definite) = (false, true);
+    for (u, auth) in urls.iter().flat_map(|u| auths.iter().map(move |a| (u, a))) {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            definite = false;
+            break;
+        }
+        let Ok(r) = agent
+            .get(u)
+            .header("Authorization", auth.as_str())
+            .header("Accept", "application/json")
+            .config()
+            .timeout_global(Some(left))
+            .build()
+            .call()
+        else {
+            definite = false;
+            continue;
+        };
+        match r.status().as_u16() {
+            200..=299 => {
+                ok = true;
+                let name = r
+                    .into_body()
+                    .with_config()
+                    .limit(WHOAMI_MAX)
+                    .read_to_string()
+                    .ok()
+                    .and_then(|b| account_in(&b));
+                if let Some(a) = name {
+                    return WhoAmI::Named(a);
+                }
             }
-            let r = agent
-                .get(u)
-                .header("Authorization", auth.as_str())
-                .header("Accept", "application/json")
-                .config()
-                .timeout_global(Some(left))
-                .build()
-                .call()
-                .ok()?;
-            if r.status().as_u16() != 200 {
-                return None;
-            }
-            let body = r
-                .into_body()
-                .with_config()
-                .limit(WHOAMI_MAX)
-                .read_to_string()
-                .ok()?;
-            account_in(&body)
-        })
+            401 | 403 | 404 => {}
+            _ => definite = false,
+        }
+    }
+    if ok || definite {
+        WhoAmI::NotSaid
+    } else {
+        WhoAmI::Unanswered
+    }
 }
 
 /// The account name in a who-am-I answer: `login` (Gitea, Forgejo, GitHub) or `username`
@@ -799,8 +843,52 @@ pub(crate) mod server_tests {
             &[Zeroizing::new("Bearer t".to_owned())],
             Duration::from_millis(800),
         );
-        assert_eq!(got, None);
+        assert_eq!(got, WhoAmI::Unanswered, "a timeout leaves it to ask again");
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    }
+
+    /// Only a server that answered is not asked again: every endpoint a definite 401/403/404, or a
+    /// 2xx. A refused connection or another status leaves it to ask again.
+    #[test]
+    fn only_a_definite_answer_counts_as_asked() {
+        let tok = SecretString::from("t");
+        let status = |line: &'static str| {
+            let (port, _rx) = serve(
+                move |req| {
+                    let code = if req.starts_with("GET /api/v4/user ") {
+                        line
+                    } else {
+                        "401 Unauthorized"
+                    };
+                    format!("HTTP/1.1 {code}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        .into_bytes()
+                },
+                false,
+            );
+            account_of(
+                &format!("https://localhost:{port}/v.git"),
+                Some(&ca_pem()),
+                &tok,
+            )
+        };
+        assert_eq!(status("404 Not Found"), WhoAmI::NotSaid);
+        assert_eq!(status("403 Forbidden"), WhoAmI::NotSaid);
+        assert_eq!(status("200 OK"), WhoAmI::NotSaid, "a 2xx without a name");
+        assert_eq!(status("503 Service Unavailable"), WhoAmI::Unanswered);
+        assert_eq!(status("302 Found"), WhoAmI::Unanswered);
+        assert!(WhoAmI::NotSaid.answered() && !WhoAmI::Unanswered.answered());
+        // Nothing listening: offline.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let got = account_of(
+            &format!("https://localhost:{port}/v.git"),
+            Some(&ca_pem()),
+            &tok,
+        );
+        assert_eq!(got, WhoAmI::Unanswered);
     }
 
     /// What git's credential helper gave: the password as a token, then as Basic auth.
@@ -813,14 +901,15 @@ pub(crate) mod server_tests {
                     format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len())
                         .into_bytes()
                 } else {
-                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_vec()
+                    b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                        .to_vec()
                 }
             },
             false,
         );
         let url = format!("https://localhost:{port}/v.git");
         let got = account_of_login(&url, Some(&ca_pem()), "priya", &SecretString::from("pw"));
-        assert_eq!(got.as_deref(), Some("priya"));
+        assert_eq!(got, WhoAmI::Named("priya".into()));
         let reqs: Vec<String> = rx.try_iter().collect();
         assert_eq!(reqs.len(), 2, "{reqs:?}");
         assert!(
@@ -842,7 +931,7 @@ pub(crate) mod server_tests {
                 let path = req.split_whitespace().nth(1).unwrap_or("").to_owned();
                 match path.as_str() {
                     "/api/v1/user" => {
-                        b"HTTP/1.1 302 Found\r\nLocation: https://example.com/\r\nContent-Length: 0\r\n\r\n".to_vec()
+                        b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: https://example.com/\r\nContent-Length: 0\r\n\r\n".to_vec()
                     }
                     "/api/v4/user" => {
                         let b = r#"{"id":7,"username":"priya-ops"}"#;
@@ -856,8 +945,8 @@ pub(crate) mod server_tests {
         let tok = SecretString::from("s3cret-tok");
         let url = format!("https://someone@localhost:{port}/team/vault.git");
         assert_eq!(
-            account_of(&url, Some(&ca_pem()), &tok).as_deref(),
-            Some("priya-ops")
+            account_of(&url, Some(&ca_pem()), &tok),
+            WhoAmI::Named("priya-ops".into())
         );
         let reqs: Vec<String> = rx.try_iter().collect();
         assert_eq!(reqs.len(), 2, "stops at the first answer: {reqs:?}");
@@ -872,8 +961,11 @@ pub(crate) mod server_tests {
             );
         }
         // Without the pinned CA the OS store doesn't know the fixture: nothing is sent.
-        assert_eq!(account_of(&url, None, &tok), None);
-        assert_eq!(account_of("ssh://git@localhost/v.git", None, &tok), None);
+        assert_eq!(account_of(&url, None, &tok), WhoAmI::Unanswered);
+        assert_eq!(
+            account_of("ssh://git@localhost/v.git", None, &tok),
+            WhoAmI::NotSaid
+        );
     }
 
     /// A stand-in for `git` that logs each `credential <op>` and its input, and answers `fill`

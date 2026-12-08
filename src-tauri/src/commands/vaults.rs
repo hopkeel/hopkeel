@@ -2298,7 +2298,7 @@ impl AppState {
     /// [`Self::learn_helper_account`] ask once for a sign-in never asked. Any other sign-in keeps
     /// none: the server decides. Best effort, nothing fails. Returns what it keeps.
     pub(crate) async fn learn_account(self: &Arc<Self>, id: EntityId) -> Option<String> {
-        use hopkeel_core::sync::transport::{account_of, account_of_login};
+        use hopkeel_core::sync::transport::{account_of, account_of_login, WhoAmI};
         let Ok(Some(e)) = blocking(self, move |s| {
             Ok(Registry::load(&s.paths.registry)?.get(id).cloned())
         })
@@ -2308,29 +2308,32 @@ impl AppState {
         };
         let https = matches!(RemoteUrl::parse(&e.url), Ok(RemoteUrl::Https { .. }));
         let (url, ca) = (e.url.clone(), e.ca_pem.clone());
+        // A try counts only when the server answered: offline or timed out, it is asked again.
+        let seen = |who: WhoAmI, key: String| {
+            let tried = who.answered().then_some(key);
+            (who.account(), tried)
+        };
         let (account, tried) = match &e.auth {
             Auth::Token { secret } if https => {
                 // Locked, or the token can't be opened: nothing asked, nothing remembered.
                 let Ok(Signin::Token(token)) = self.signin_of(&e).await else {
                     return None;
                 };
-                let a = blocking(self, move |_| Ok(account_of(&url, ca.as_deref(), &token)))
+                let who = blocking(self, move |_| Ok(account_of(&url, ca.as_deref(), &token)))
                     .await
-                    .ok()
-                    .flatten();
-                (a, Some(secret.to_string()))
+                    .unwrap_or(WhoAmI::Unanswered);
+                seen(who, secret.to_string())
             }
             Auth::CredentialHelper if https => {
                 let held = guard(&self.helper_slot(id)).clone();
                 match held {
                     Some((user, pass)) => {
-                        let a = blocking(self, move |_| {
+                        let who = blocking(self, move |_| {
                             Ok(account_of_login(&url, ca.as_deref(), &user, &pass))
                         })
                         .await
-                        .ok()
-                        .flatten();
-                        (a, Some(HELPER_TRIED.to_owned()))
+                        .unwrap_or(WhoAmI::Unanswered);
+                        seen(who, HELPER_TRIED.to_owned())
                     }
                     // Nothing from the helper yet: the first sync the person starts asks.
                     None => (None, None),
@@ -3993,16 +3996,21 @@ pub(crate) mod tests {
     }
 
     /// A local who-am-I server (the fixture CA's `localhost`): `login` for any request with an
-    /// `Authorization` header, else 401. Requests are counted.
+    /// `Authorization` header, else 401. Requests are counted. It closes each connection after its
+    /// reply, so it says so: a reused, closed connection would read as the network failing.
     fn whoami_server(login: Option<&'static str>) -> (String, std::sync::mpsc::Receiver<String>) {
         let (port, rx) = hopkeel_core::testing::serve(
             move |req| match login {
                 Some(l) if req.to_ascii_lowercase().contains("authorization:") => {
                     let b = format!(r#"{{"login":"{l}"}}"#);
-                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len())
-                        .into_bytes()
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{b}",
+                        b.len()
+                    )
+                    .into_bytes()
                 }
-                _ => b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                _ => b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    .to_vec(),
             },
             false,
         );
@@ -4133,10 +4141,22 @@ pub(crate) mod tests {
             },
         )
         .unwrap();
+        // Offline (nothing listening): not a try, so the next unlock asks again.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        repoint(&s, id, &format!("https://localhost:{port}/t/v.git"), None);
+        s.backfill_accounts().await;
+        let tried = |s: &AppState| VaultPrefs::load(&s.paths.registry).get(id).account_tried;
+        assert_eq!(tried(&s), None, "offline leaves it untried");
+        // A definite 401 from every endpoint is an answer: tried.
         let (silent, rx) = whoami_server(None);
         repoint(&s, id, &silent, None);
         s.backfill_accounts().await;
         assert!(rx.try_iter().count() >= 1, "asked once");
+        assert!(tried(&s).is_some(), "a definite 401 marks it tried");
         assert_eq!(s.vault_settings(team.id.clone()).unwrap().account, None);
         s.backfill_accounts().await;
         assert_eq!(rx.try_iter().count(), 0, "never asked again for this token");

@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use secrecy::SecretString;
 
-pub use https::{account_of, account_of_login};
+pub use https::{account_of, account_of_login, WhoAmI};
 pub use ssh::dial_strict;
 
 use crate::ssh::Connection;
