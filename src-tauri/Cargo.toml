@@ -25,6 +25,10 @@ tauri-plugin-single-instance = "=2.5.5"
 tauri-plugin-notification = "=2.3.3"
 # Copies a sealed env value from Rust (P100), marked secret so clipboard history skips it (P102);
 # no webview clipboard permission is granted. Wayland via data-control, as the Tauri plugin it replaces.
+# In-app updates (0.2 T9b): checks the release feed and installs a signed download, from Rust only
+# (`commands::update`); the webview gets no updater permission. Signatures are checked against
+# `plugins.updater.pubkey`, which in the repository is a placeholder: release builds get the real key.
+tauri-plugin-updater = "=2.14.1"
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
 # SHA-256 of a copied value, to clear the clipboard only if it still holds it; the version hopkeel-core uses.
 sha2 = "0.10.9"

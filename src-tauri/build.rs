@@ -9,6 +9,8 @@ const COMMANDS: &[&str] = &[
     "change_passphrase",
     "passphrase_age_days",
     "lock",
+    "check_update",
+    "install_update",
     "reset_computer",
     "list_backups",
     "back_up_now",

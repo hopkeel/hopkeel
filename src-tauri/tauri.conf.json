@@ -44,6 +44,11 @@
     ]
   },
   "plugins": {
+    "updater": {
+      "pubkey": "HOPKEEL_UPDATER_PUBKEY_PLACEHOLDER",
+      "endpoints": [],
+      "requireSignedVersion": true
+    },
     "deep-link": {
       "desktop": {
         "schemes": [

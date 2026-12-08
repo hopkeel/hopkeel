@@ -21,6 +21,13 @@ export const commands = {
 	/**  Whole days since the vault passphrase was set or last changed. */
 	passphraseAgeDays: (options?: InvokeOptions) => __TAURI_INVOKE<number>("passphrase_age_days", undefined, options),
 	lock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("lock", undefined, options),
+	/**  Asks the release feed for a newer version. */
+	checkUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheck>("check_update", undefined, options),
+	/**
+	 *  Downloads the update the last check found, checks its signature, installs it and restarts. Only
+	 *  ever called from Install and restart.
+	 */
+	installUpdate: (onEvent: Channel<InstallEvent>, options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", { onEvent }, options),
 	resetComputer: (webview: string, options?: InvokeOptions) => __TAURI_INVOKE<ResetDto>("reset_computer", { webview }, options),
 	lastReset: (options?: InvokeOptions) => __TAURI_INVOKE<ResetDto | null>("last_reset", undefined, options),
 	undoReset: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("undo_reset", undefined, options),
@@ -1324,6 +1331,13 @@ export type ImportReportDto = {
 	notes: ([string, string])[],
 };
 
+/**  Install progress, sent while Install and restart runs. */
+export type InstallEvent = 
+/**  Download progress, 0 to 100, when the server says how big the download is. */
+{ kind: "Downloading"; percent: number } | 
+/**  Downloaded, and its signature matches the key built in. */
+{ kind: "Verified" } | { kind: "Restarting" };
+
 /**  Shown once, at creation: the code and the invite text carrying it (both secret). */
 export type InviteCreatedDto = {
 	id: string,
@@ -2473,6 +2487,13 @@ export type TwoStepStatus = {
 	/**  Unix seconds; null when off or when the file cannot be read. */
 	set_up_at: number | null,
 };
+
+/**  What a check found. */
+export type UpdateCheck = 
+/**  This build has no update key or no feed, so it neither checks nor installs. */
+{ kind: "NotSetUp"; message: string } | { kind: "UpToDate" } | 
+/**  `notes` come from the feed, which isn't signed: the UI shows them as plain text. */
+{ kind: "Ready"; version: string; notes: string };
 
 export type ValueDto = {
 	/**  The file as the user knows it ("prod/api-1"). */

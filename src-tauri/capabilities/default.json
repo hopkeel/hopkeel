@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the main window: the app's own commands, events, the open-file and save-file dialogs, desktop notices (notify, and read or ask permission: Task 21), and the custom window frame. Full screen (set-fullscreen) is for a remote desktop tab's Full screen action (M3b G7). No deep-link or single-instance permission: hopkeel:// links are parsed and kept in Rust, and the webview only takes the parsed result (pending_deep_link). Remote desktop (M3b): the guac_* commands (guac_grab_keyboard grabs the keyboard for the main window while a remote display captures it); the sign-in window (label guac-signin-*) is deliberately in no capability, so it has no IPC at all",
+  "description": "Default capability for the main window: the app's own commands, events, the open-file and save-file dialogs, desktop notices (notify, and read or ask permission: Task 21), and the custom window frame. Full screen (set-fullscreen) is for a remote desktop tab's Full screen action (M3b G7). No deep-link or single-instance permission: hopkeel:// links are parsed and kept in Rust, and the webview only takes the parsed result (pending_deep_link). Remote desktop (M3b): the guac_* commands (guac_grab_keyboard grabs the keyboard for the main window while a remote display captures it); the sign-in window (label guac-signin-*) is deliberately in no capability, so it has no IPC at all. In-app updates (0.2 T9b): only the app's check_update and install_update; no updater plugin permission, since the plugin is used from Rust",
   "windows": [
     "main"
   ],
@@ -27,6 +27,8 @@
     "allow-change-passphrase",
     "allow-passphrase-age-days",
     "allow-lock",
+    "allow-check-update",
+    "allow-install-update",
     "allow-reset-computer",
     "allow-last-reset",
     "allow-undo-reset",
