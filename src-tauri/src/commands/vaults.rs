@@ -2153,6 +2153,29 @@ impl AppState {
         }
     }
 
+    /// Saves vault settings, then asks for the account of a new sign-in (R02): a new token or
+    /// another sign-in method. The same sign-in keeps the account it had, the credential
+    /// helper's too, though what the helper gave is gone after a lock.
+    pub(crate) async fn save_vault_settings(
+        self: &Arc<Self>,
+        vault_id: String,
+        form: VaultSettingsForm,
+    ) -> Result<()> {
+        let id = parse_id(&vault_id)?;
+        let was = blocking(self, move |s| {
+            Ok(Registry::load(&s.paths.registry)?
+                .get(id)
+                .map(|e| auth_dto(&e.auth)))
+        })
+        .await?;
+        let changed = form.token.is_some() || was.as_ref() != Some(&form.auth);
+        blocking(self, move |s| s.put_vault_settings(vault_id, form)).await?;
+        if changed {
+            self.learn_account(id).await;
+        }
+        Ok(())
+    }
+
     /// [`Self::backfill_accounts`] off the command, so unlocking never waits on a server. Still
     /// locked (a two-step code to come), it finds no token to open and asks nothing.
     pub(crate) fn spawn_backfill_accounts(self: &Arc<Self>) {
@@ -2898,15 +2921,7 @@ pub async fn put_vault_settings(
     vault_id: String,
     form: VaultSettingsForm,
 ) -> Result<()> {
-    // A new token, or a sign-in that isn't a token, is a new sign-in: ask again (R02). A kept
-    // token keeps the account it had.
-    let changed = form.token.is_some() || !matches!(form.auth, AuthDto::Token);
-    let id = parse_id(&vault_id)?;
-    blocking(state.inner(), move |s| s.put_vault_settings(vault_id, form)).await?;
-    if changed {
-        state.inner().learn_account(id).await;
-    }
-    Ok(())
+    state.inner().save_vault_settings(vault_id, form).await
 }
 
 #[cfg(test)]
@@ -3504,9 +3519,34 @@ pub(crate) mod tests {
         for o in dtos {
             assert!(!o.contains(SECRET));
         }
-        for (p, text) in all_files(d.path()) {
+        let files = all_files(d.path());
+        assert!(
+            files.iter().any(|(_, t)| t.contains("account = \"priya\"")),
+            "the scan reads vault-prefs"
+        );
+        for (p, text) in files {
             assert!(!text.contains(SECRET), "{}", p.display());
         }
+        // Locked again (the helper's secret gone), a settings save that keeps the sign-in keeps
+        // the account without asking; another sign-in asks again.
+        s.helper_slot(id).lock().unwrap().take();
+        let form = |auth: AuthDto, token: Option<&str>| VaultSettingsForm {
+            name: "T2".into(),
+            auth,
+            token: token.map(Into::into),
+            ca_pem: Some(hopkeel_core::testing::ca_pem()),
+            paused: false,
+        };
+        s.save_vault_settings(team.id.clone(), form(AuthDto::CredentialHelper, None))
+            .await
+            .unwrap();
+        let account = || s.vault_settings(team.id.clone()).unwrap().account;
+        assert_eq!(account().as_deref(), Some("priya"));
+        assert_eq!(rx.try_iter().count(), 0);
+        s.save_vault_settings(team.id.clone(), form(AuthDto::Token, Some("tok")))
+            .await
+            .unwrap();
+        assert!(rx.try_iter().count() >= 1, "a new sign-in is asked");
     }
 
     /// R02: on unlock, a token vault never asked about is asked once, whatever the server says;

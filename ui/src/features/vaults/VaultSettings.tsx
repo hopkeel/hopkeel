@@ -38,7 +38,7 @@ function Row({ k, children }: Readonly<{ k?: string; children: ReactNode }>) {
   );
 }
 
-/** "Signs in as" when the server didn't name the account (R02): only a token's is asked, so the server decides. */
+/** "Signs in as" when the server didn't name the account (R02): an SSH sign-in, or a server that didn't say. */
 const decides = (a: AuthDto) =>
   `The server decides which account ${
     a.type === "Token"
@@ -143,14 +143,17 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           </span>
         </Row>
         <Row k="Signs in as">
-          {s.account && (s.auth.type === "Token" || s.auth.type === "CredentialHelper") ? (
+          {s.account && s.auth.type === "Token" ? (
             <span>
               <b>{s.account}</b>
-              <span className="dim small v-sub">
-                {s.auth.type === "Token"
-                  ? "The account the repository sees for every change from this vault."
-                  : "The account git's credential helper on this computer signed in as last time. Your other computers may be signed in as someone else."}
-              </span>
+              <span className="dim small v-sub">The account the repository sees for every change from this vault.</span>
+            </span>
+          ) : s.account && s.auth.type === "CredentialHelper" ? (
+            // Board UsabilitySignIn: the helper's account can change, so it is only what it was last time.
+            <span>
+              Whatever account git on this computer is signed in as
+              <span className="dim"> (last time: {s.account})</span>
+              <span className="dim small v-sub">Your other computers may be signed in as someone else.</span>
             </span>
           ) : (
             <span className="dim">{decides(s.auth)}</span>
