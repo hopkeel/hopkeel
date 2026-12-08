@@ -1460,6 +1460,8 @@ export type ListedVaultDto = {
 	url: string,
 	auth_kind: string,
 	ca_pem: string | null,
+	/**  The personal vault names its access token for every device: adding it here types none. */
+	token_named: boolean,
 };
 
 export type LoadErrorDto = {
