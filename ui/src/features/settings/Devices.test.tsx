@@ -2,7 +2,9 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useToasts } from "../../app/toast";
+import { ToastHost } from "../../app/ToastHost";
 const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 
 import type { DeviceDto, DeviceVaultDto, RevokedDto } from "../../bindings";
 
@@ -108,7 +110,13 @@ it("rename_changes_the_label_in_every_vault", async () => {
 
 it("a refused rename keeps the dialog open with the name typed, inline, and toasts what failed", async () => {
   vi.mocked(commands.renameDevice).mockRejectedValueOnce({ kind: "Io", message: "vault is locked", details: null });
-  render(<Devices />);
+  useToasts.setState({ list: [] });
+  render(
+    <>
+      <Devices />
+      <ToastHost />
+    </>,
+  );
   const m = await menuOf("old-laptop");
   await userEvent.click(within(m).getByRole("menuitem", { name: "Rename…" }));
   const dlg = screen.getByRole("dialog", { name: "Rename old-laptop" });
@@ -118,7 +126,12 @@ it("a refused rename keeps the dialog open with the name typed, inline, and toas
   await userEvent.click(within(dlg).getByRole("button", { name: "Rename" }));
   expect(await within(dlg).findByRole("alert")).toHaveTextContent("vault is locked");
   expect(input).toHaveValue("spare-laptop");
-  expect(toastTexts()).toContain("Couldn't rename old-laptop: vault is locked");
+  expect(toastTexts()).toEqual(["Couldn't rename old-laptop: vault is locked"]);
+  // Dismissing the toast is not a press outside the dialog: the dialog and what was typed stay.
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss Couldn't rename old-laptop: vault is locked" }));
+  expect(toastTexts()).toEqual([]);
+  expect(screen.getByRole("dialog", { name: "Rename old-laptop" })).toBeInTheDocument();
+  expect(input).toHaveValue("spare-laptop");
 });
 
 it("revoke_confirms_then_lists_rows_and_what_to_rotate", async () => {
@@ -460,4 +473,18 @@ it("a device missing from a team vault offers Add, and this device says to use a
   await userEvent.click(screen.getByRole("button", { name: "Add old-laptop to Platform team" }));
   expect(commands.addMyDevice).toHaveBeenCalledWith("t1", "old");
   await waitFor(() => expect(t).not.toHaveTextContent("Not in Platform team"));
+});
+
+it("Rename says Saving… (disabled) until the rename settles", async () => {
+  let done: () => void = () => {};
+  vi.mocked(commands.renameDevice).mockImplementationOnce(() => new Promise((r) => (done = () => r([row({})]))));
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Rename…" }));
+  const dlg = screen.getByRole("dialog", { name: "Rename old-laptop" });
+  await userEvent.type(within(dlg).getByLabelText("Device name"), "-2");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Rename" }));
+  expect(within(dlg).getByRole("button", { name: "Saving…" })).toBeDisabled();
+  done();
+  await waitFor(() => expect(toastTexts()).toEqual(["Renamed old-laptop to old-laptop-2"]));
 });

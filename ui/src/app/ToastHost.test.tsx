@@ -118,3 +118,17 @@ it("Saving… is disabled while the save runs, and a second submit does nothing"
   await act(async () => done());
   expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
 });
+
+it("typing in the terminal is not an edit: the success stays", () => {
+  render(
+    <>
+      <div className="xterm">
+        <textarea aria-label="Terminal input" />
+      </div>
+      <ToastHost />
+    </>,
+  );
+  act(() => toast("Saved web-1"));
+  fireEvent.input(screen.getByRole("textbox", { name: "Terminal input" }), { target: { value: "l" } });
+  expect(screen.getByText("Saved web-1")).toBeInTheDocument();
+});

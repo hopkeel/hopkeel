@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useToasts } from "../../app/toast";
 const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 
 vi.mock("../../bindings", () => ({
   commands: {

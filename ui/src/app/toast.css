@@ -21,9 +21,6 @@
   align-items: flex-end;
   gap: 8px;
 }
-.save-toasts:empty {
-  display: none;
-}
 .save-toast {
   box-sizing: border-box;
   max-width: 480px;

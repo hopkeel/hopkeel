@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useToasts } from "../../../app/toast";
 const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 
 import type * as Common from "../../hosts/common";
 import type { EditBlock, MembersDto, MemberRowDto } from "../../../bindings";
@@ -527,4 +528,20 @@ it("a_rename_tells_names_apart_as_core_does", async () => {
   await user.type(input, "x".repeat(65));
   expect(within(box).getByRole("alert")).toHaveTextContent("A name can be at most 64 characters.");
   expect(within(box).getByRole("button", { name: "Rename" })).toBeDisabled();
+});
+
+it("a member rename says Saving… (disabled) until it settles", async () => {
+  const user = userEvent.setup();
+  let done: () => void = () => {};
+  vi.mocked(commands.renameMember).mockImplementationOnce(() => new Promise((r) => (done = () => r(null))));
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  render(<Members vault={vault} />);
+  await user.click(await screen.findByRole("button", { name: "More actions for Marco" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Rename…" }));
+  const box = await screen.findByRole("dialog", { name: "Rename Marco" });
+  await user.type(within(box).getByRole("textbox", { name: "Name" }), " R");
+  await user.click(within(box).getByRole("button", { name: "Rename" }));
+  expect(within(box).getByRole("button", { name: "Saving…" })).toBeDisabled();
+  done();
+  await waitFor(() => expect(toastTexts()).toEqual(["Renamed Marco to Marco R"]));
 });

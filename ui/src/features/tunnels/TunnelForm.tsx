@@ -4,7 +4,7 @@ import { Icon } from "../../app/icons";
 import { SavedIn } from "../hosts/common";
 import { errText, useCreateTarget, useHosts } from "../../state/hosts";
 import { toast, toastFailed } from "../../app/toast";
-import { SaveButton, useSave } from "../../app/useSave";
+import { BUSY, SaveButton, useSave } from "../../app/useSave";
 import { parseHostPort, type HostPort } from "./hostPort";
 import { KIND_LABEL, isLoopback, startTunnel, useTunnels } from "./store";
 import { rovingTo } from "../../app/Segmented";
@@ -69,20 +69,23 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
     const name = `${KIND_LABEL[kind]} ${listen.port}`;
     let saved = false;
     try {
-      const id = await commands.saveTunnel({
-        id: null,
-        // The vault the user is in (the Hosts nav's section), never a silent default.
-        vault_id: vaultId,
-        label: name,
-        kind,
-        bind_addr: listen.host,
-        bind_port: listen.port,
-        target_host: forward.ok && !dynamic ? forward.host : null,
-        target_port: forward.ok && !dynamic ? forward.port : null,
-        auto_start: auto,
-        host_id: host?.hostId ?? null,
-        folder: "folder" in p ? p.folder : null,
-      });
+      const id = await run(() =>
+        commands.saveTunnel({
+          id: null,
+          // The vault the user is in (the Hosts nav's section), never a silent default.
+          vault_id: vaultId,
+          label: name,
+          kind,
+          bind_addr: listen.host,
+          bind_port: listen.port,
+          target_host: forward.ok && !dynamic ? forward.host : null,
+          target_port: forward.ok && !dynamic ? forward.port : null,
+          auto_start: auto,
+          host_id: host?.hostId ?? null,
+          folder: "folder" in p ? p.folder : null,
+        }),
+      );
+      if (id === BUSY) return;
       saved = true;
       toast(`Saved ${name}`);
       await useTunnels.getState().refresh();
@@ -171,7 +174,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
           className="btn btn-sm"
           disabled={!!block}
           title={block ?? undefined}
-          onClick={() => void run(save)}
+          onClick={() => void save()}
         >
           {host ? "Save and start" : "Save"}
         </SaveButton>

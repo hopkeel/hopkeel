@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { outcome } from "../../app/toast";
-import { SaveButton, useSave } from "../../app/useSave";
+import { BUSY, SaveButton, useSave } from "../../app/useSave";
 import {
   attempt,
   errText,
@@ -161,34 +161,39 @@ export function IdentityEditor({
       if (answer === "cancel") return;
       if (answer === "personal") into = personalVaultId();
     }
-    const r = await attempt(async () => {
-      if (auth === "key" && keyMode !== "saved") {
-        if (!into) throw new Error("Choose a vault");
-        const k =
-          keyMode === "generate"
-            ? await commands.generateKey(label, keyType, passphrase || null, into)
-            : await commands.importKey(label, pem.trim() || null, pem.trim() ? null : path, passphrase || null, into);
-        key_id = k.id;
-        // Keep the new key even if saving the identity fails, so a retry does not make another.
-        setKeyId(k.id);
-        setKeyMode("saved");
-      }
-      await commands.saveIdentity(
-        {
-          id: identityId,
-          vault_id: into,
-          label,
-          username,
-          auth_type: auth,
-          password: auth === "password" ? password || null : null,
-          key_id: auth === "key" ? key_id : null,
-        },
-        loadedKey,
-      );
-    });
+    // A missing vault is the form's own stop: inline, no toast.
+    if (auth === "key" && keyMode !== "saved" && !into) return setErr("Choose a vault");
+    const r = await run(() =>
+      attempt(async () => {
+        if (auth === "key" && keyMode !== "saved") {
+          if (!into) throw new Error("Choose a vault");
+          const k =
+            keyMode === "generate"
+              ? await commands.generateKey(label, keyType, passphrase || null, into)
+              : await commands.importKey(label, pem.trim() || null, pem.trim() ? null : path, passphrase || null, into);
+          key_id = k.id;
+          // Keep the new key even if saving the identity fails, so a retry does not make another.
+          setKeyId(k.id);
+          setKeyMode("saved");
+        }
+        await commands.saveIdentity(
+          {
+            id: identityId,
+            vault_id: into,
+            label,
+            username,
+            auth_type: auth,
+            password: auth === "password" ? password || null : null,
+            key_id: auth === "key" ? key_id : null,
+          },
+          loadedKey,
+        );
+      }),
+    );
     setPassword("");
     setPassphrase("");
     setPem("");
+    if (r === BUSY) return;
     const e = outcome(r, `Saved ${label}`, `Couldn't save ${label}`);
     if (e) return setErr(e);
     if (keyVault) first.confirmed(keyVault);
@@ -216,7 +221,7 @@ export function IdentityEditor({
         aria-label={identityId ? `Edit identity ${label}` : "New identity"}
         onSubmit={(e) => {
           e.preventDefault();
-          void run(save);
+          void save();
         }}
       >
         <SavedIn id={identityId ? (ownVault ?? null) : cv.id} />

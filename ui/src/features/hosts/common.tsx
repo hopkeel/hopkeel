@@ -30,7 +30,14 @@ export function Modal({
   children: ReactNode;
 }) {
   return (
-    <Dialog.Root open modal={DIALOG_MODAL} onOpenChange={(o) => !o && onClose()}>
+    <Dialog.Root
+      open
+      modal={DIALOG_MODAL}
+      onOpenChange={(o, d) => {
+        // A press on a toast (its ×) is not a press outside: a failed save's dialog stays open with what was typed.
+        if (!o && !(d?.event?.target instanceof Element && d.event.target.closest(".toasts"))) onClose();
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Backdrop className="dlg-overlay" />
         <Dialog.Popup className={wide ? "dlg dlg-wide" : "dlg"} finalFocus={finalFocus}>
