@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 // Each test is a fresh app run: the once-per-run decision lives in the module.
 async function run() {
   vi.resetModules();
-  const wn = await import("./whatsNew");
+  const wn = await import("./whatsNewState");
   const { WhatsNew } = await import("./WhatsNew");
   return { ...wn, WhatsNew };
 }

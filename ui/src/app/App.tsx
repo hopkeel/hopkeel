@@ -77,7 +77,7 @@ import { ToastHost } from "./ToastHost";
 import { UpdateCard } from "../features/updates/UpdateCard";
 import { WhatsNew } from "../features/updates/WhatsNew";
 import { watchUpdates } from "../features/updates/updates";
-import { noteFirstStatus, showOnLaunch } from "../features/updates/whatsNew";
+import { noteFirstStatus, showOnLaunch } from "../features/updates/whatsNewState";
 import { watchVaultColours } from "../features/vaults/colours";
 import { setSetting, useSettings } from "../state/tabs";
 import { runCommand } from "../features/palette/commands";

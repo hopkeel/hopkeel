@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import CHANGELOG from "../../../../CHANGELOG.md";
 import { compareVersions, longDate, parseChangelog, since, upTo } from "./changelog";
-import { launchView } from "./whatsNew";
+import { launchView } from "./whatsNewState";
 
 const MD = `# Changelog
 
