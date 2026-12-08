@@ -1145,6 +1145,7 @@ impl AppState {
                 ));
             }
             let old_list = u.vaults.personal().team_list()?;
+            let old_token = u.vaults.personal().token_of(&id)?;
             // A line another device of this person wrote (M3-R13) is replaced by this one.
             let mut list = old_list.clone();
             list.retain(|l| l.id != id);
@@ -1163,9 +1164,12 @@ impl AppState {
                         Signin::Agent => Auth::Agent,
                         Signin::Identity(id) => Auth::Identity { id: *id },
                         Signin::CredentialHelper => Auth::CredentialHelper,
-                        Signin::Token(t) => Auth::Token {
-                            secret: v.put_secret(t.clone(), &recipients)?.0,
-                        },
+                        Signin::Token(t) => {
+                            let secret = v.put_secret(t.clone(), &recipients)?.0;
+                            // Every device of this person signs in with it (owner ruling S(c)).
+                            v.set_token_of(&id, Some(&secret))?;
+                            Auth::Token { secret }
+                        }
                     };
                     if let Some(l) = list.last_mut() {
                         l.auth_kind = auth.kind().to_owned();
@@ -1184,6 +1188,7 @@ impl AppState {
                     |v| {
                         if let Auth::Token { secret } = auth {
                             v.delete_secret(*secret)?;
+                            v.set_token_of(&id, old_token.as_ref())?;
                         }
                         v.put_team_list(&old_list)?;
                         Ok(())
@@ -1558,6 +1563,13 @@ impl AppState {
                     if let Some(Auth::Token { secret }) = entry.as_ref().map(|e| &e.auth) {
                         v.delete_secret(*secret)?;
                     }
+                    // The listing goes for every device, so the token they share goes with it.
+                    if let Some(shared) = v.token_of(&id)? {
+                        if !matches!(entry.as_ref().map(|e| &e.auth), Some(Auth::Token { secret }) if *secret == shared) {
+                            v.delete_secret(shared)?;
+                        }
+                        v.set_token_of(&id, None)?;
+                    }
                     v.put_team_list(&list)?;
                     Ok(())
                 },
@@ -1753,6 +1765,20 @@ impl AppState {
                             v.delete_secret(*secret)?;
                         }
                     }
+                    // The token every device of this person uses follows the change; the one it
+                    // replaces goes (owner ruling S(c)).
+                    let now = match &auth {
+                        Auth::Token { secret } => Some(*secret),
+                        _ => None,
+                    };
+                    if let Some(shared) = v.token_of(&id)? {
+                        let gone = Some(shared) != now
+                            && !matches!(&old.auth, Auth::Token { secret } if *secret == shared);
+                        if gone {
+                            v.delete_secret(shared)?;
+                        }
+                    }
+                    v.set_token_of(&id, now.as_ref())?;
                     for l in list.iter_mut().filter(|l| l.id == id) {
                         l.name = name.clone();
                         l.auth_kind = auth.kind().to_owned();
@@ -1971,16 +1997,26 @@ impl AppState {
     /// `Op::Background` never prompts; `Op::PushMine` first force-pushes the admin's trusted head
     /// (M3-R11). One round per vault at a time is the caller's (`sync_service::round`).
     /// How a registry remote signs in; a sealed token is opened from the personal vault.
-    pub(crate) async fn signin_of(self: &Arc<Self>, auth: &Auth) -> Result<Signin> {
-        Ok(match auth {
+    /// Entry `e`'s sign-in. A token is the one the personal vault names for every device of this
+    /// person (owner ruling S(c)); this computer's own copy only while none is named or it can't be
+    /// opened here yet.
+    pub(crate) async fn signin_of(self: &Arc<Self>, e: &Entry) -> Result<Signin> {
+        Ok(match &e.auth {
             Auth::Agent => Signin::Agent,
             Auth::Identity { id } => Signin::Identity(*id),
             Auth::CredentialHelper => Signin::CredentialHelper,
             Auth::Token { secret } => {
-                let secret = *secret;
+                let (own, vault) = (*secret, e.id);
                 Signin::Token(
                     blocking(self, move |s| {
-                        s.with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys)?))
+                        s.with(|u| {
+                            let p = u.vaults.personal();
+                            let shared = p.token_of(&vault).ok().flatten().filter(|t| *t != own);
+                            if let Some(t) = shared.and_then(|t| p.get_secret(t, &u.keys).ok()) {
+                                return Ok(t);
+                            }
+                            Ok(p.get_secret(own, &u.keys)?)
+                        })
                     })
                     .await?,
                 )
@@ -2008,7 +2044,7 @@ impl AppState {
         if e.paused {
             return Ok(Round::of(SyncStateDto::Paused));
         }
-        let signin = self.signin_of(&e.auth).await?;
+        let signin = self.signin_of(&e).await?;
         let prompt = op != Op::Background;
         let helper = self.helper_slot(id);
         let ctx = match self
@@ -2896,6 +2932,65 @@ pub(crate) mod tests {
         let list = s.with(|u| Ok(u.vaults.personal().team_list()?)).unwrap();
         assert_eq!(list[0].auth_kind, "token");
         assert!(!serde_json::to_string(&v).unwrap().contains("tok-at-create"));
+        let vid = reg.vaults[0].id;
+        let named = s.with(|u| Ok(u.vaults.personal().token_of(&vid)?)).unwrap();
+        assert_eq!(named, Some(secret), "every device of the person finds it");
+    }
+
+    /// Owner ruling S(c): the token the personal vault names for a team vault is the one every
+    /// device signs in with, ahead of this computer's own copy; a new token moves the name, and
+    /// removing the vault takes both away.
+    #[tokio::test]
+    async fn the_named_token_is_the_one_every_device_signs_in_with() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let mut f = form(&url);
+        f.auth = AuthDto::Token;
+        f.token = Some("this-device".into());
+        let v = s.create_team_vault(emitter(), "T".into(), f).await.unwrap();
+        let vid = parse_id(&v.id).unwrap();
+        async fn token(s: &Arc<AppState>, vid: EntityId) -> String {
+            let e = Registry::load(&s.paths.registry)
+                .unwrap()
+                .get(vid)
+                .cloned()
+                .unwrap();
+            match s.signin_of(&e).await.unwrap() {
+                Signin::Token(t) => secrecy::ExposeSecret::expose_secret(&t).to_owned(),
+                _ => panic!("token sign-in"),
+            }
+        }
+        // Another device of this person named its own token.
+        let other = s
+            .with(|u| {
+                let recipients = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+                let p = u.vaults.personal_mut();
+                let (t, _) = p.put_secret("other-device".to_string().into(), &recipients)?;
+                p.set_token_of(&vid, Some(&t))?;
+                Ok(t)
+            })
+            .unwrap();
+        assert_eq!(token(&s, vid).await, "other-device");
+        // A new token here moves the name, and the one it replaces goes.
+        s.put_vault_settings(
+            v.id.clone(),
+            VaultSettingsForm {
+                name: "T".into(),
+                auth: AuthDto::Token,
+                token: Some("replaced".into()),
+                ca_pem: None,
+                paused: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(token(&s, vid).await, "replaced");
+        let gone = s
+            .with(|u| Ok(u.vaults.personal().get_secret(other, &u.keys).is_err()))
+            .unwrap();
+        assert!(gone, "the replaced shared token is deleted");
+        s.remove_vault(v.id.clone()).unwrap();
+        let named = s.with(|u| Ok(u.vaults.personal().token_of(&vid)?)).unwrap();
+        assert_eq!(named, None);
     }
 
     /// A trusted remote whose tree names a vault already on this computer (or another vault than

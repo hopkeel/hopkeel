@@ -81,6 +81,26 @@ pub struct TeamListing {
     pub ca_pem: Option<String>,
 }
 
+/// Where the personal vault says which of its sealed secrets is each team vault's access token, so
+/// every device of the person (and the recovery key) signs in with the same one (owner ruling S(c),
+/// 2026-12-07). Apart from [`TEAM_LIST_FILE`]: that one denies unknown fields, so older builds would
+/// fail on a new one; they never read this file. It holds ids only, never a value.
+pub const TOKEN_LIST_FILE: &str = ".hopkeel/tokens.toml";
+
+/// One team vault's access token: the sealed secret in the personal vault that holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRef {
+    pub vault: EntityId,
+    pub secret: EntityId,
+}
+
+/// Unknown fields are kept out of [`TokenRef`] on purpose: a later build may add some.
+#[derive(Default, Serialize, Deserialize)]
+struct TokenList {
+    #[serde(default, rename = "token")]
+    tokens: Vec<TokenRef>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TeamList {
@@ -903,6 +923,58 @@ impl Vault {
             "update",
             vec![rel],
             Some("team vault list".into()),
+        )
+    }
+
+    /// The team vaults' token secrets listed in [`TOKEN_LIST_FILE`]; empty when there is none.
+    pub fn token_list(&self) -> Result<Vec<TokenRef>> {
+        let rel = Path::new(TOKEN_LIST_FILE);
+        if !self.guard.occupied(rel) {
+            return Ok(vec![]);
+        }
+        let text = String::from_utf8(self.guard.read(rel)?)
+            .map_err(|_| CoreError::Parse(format!("{TOKEN_LIST_FILE} is not UTF-8")))?;
+        Ok(toml::from_str::<TokenList>(&text)?.tokens)
+    }
+
+    /// The secret holding team vault `vault`'s access token, if the list names one.
+    pub fn token_of(&self, vault: &EntityId) -> Result<Option<EntityId>> {
+        Ok(self
+            .token_list()?
+            .into_iter()
+            .find(|t| &t.vault == vault)
+            .map(|t| t.secret))
+    }
+
+    /// Point team vault `vault` at sealed secret `secret` (None: no token) and commit it (joins an
+    /// open batch). Nothing is written when it already says so.
+    pub fn set_token_of(
+        &mut self,
+        vault: &EntityId,
+        secret: Option<&EntityId>,
+    ) -> Result<Vec<PathBuf>> {
+        let mut list = self.token_list()?;
+        let before = list.clone();
+        list.retain(|t| &t.vault != vault);
+        if let Some(s) = secret {
+            list.push(TokenRef {
+                vault: *vault,
+                secret: *s,
+            });
+        }
+        if list == before {
+            return Ok(vec![]);
+        }
+        self.guard.writable()?;
+        let rel = PathBuf::from(TOKEN_LIST_FILE);
+        let body = toml::to_string(&TokenList { tokens: list })
+            .map_err(|e| CoreError::Parse(e.to_string()))?;
+        self.guard.write(&rel, body)?;
+        self.commit(
+            "vaults",
+            "update",
+            vec![rel],
+            Some("team vault tokens".into()),
         )
     }
 
