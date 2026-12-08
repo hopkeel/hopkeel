@@ -34,6 +34,8 @@ const SCENES: [string, number, number, string?][] = [
   ["flyover-tunnels", 1400, 820],
   ["flyover-gone", 1400, 820],
   ["flyover-discard", 1400, 820],
+  ["flyover-saving", 1400, 820],
+  ["save-toasts", 1400, 820],
   ["connect-lost", 1400, 820],
   ["connect-retry", 1400, 820],
   ["connect-gaveup", 1400, 820],
