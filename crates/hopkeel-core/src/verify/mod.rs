@@ -104,7 +104,7 @@ pub(crate) fn sha256_hex(b: &[u8]) -> String {
 }
 
 /// Under the vault's own metadata directory (members, access, vault settings).
-pub(crate) fn is_policy_path(p: &str) -> bool {
+pub fn is_policy_path(p: &str) -> bool {
     p.starts_with(".hopkeel/")
 }
 

@@ -986,13 +986,28 @@ impl Vault {
             .map(|a| a.name)
     }
 
-    /// The trusted heads the devices recorded vault `vault`'s admins at, by device id. None when
-    /// a device file can't be read or names no head: a caller that relies on them can't.
+    /// The trusted heads the devices recorded vault `vault`'s admins at, by device id. A device
+    /// file that names no head (an earlier build) says nothing about the history and is left
+    /// out. None when a device file can't be read: a caller that relies on them can't.
     pub fn team_admins_heads(&self, vault: EntityId) -> Option<Vec<String>> {
         self.added_on(vault)
             .into_iter()
-            .map(|a| a.and_then(|a| a.head))
+            .filter_map(|a| match a {
+                None => Some(None),
+                Some(a) => a.head.map(Some),
+            })
             .collect()
+    }
+
+    /// The trusted head device `device` recorded vault `vault`'s admins at; None when its file
+    /// is missing, unreadable or names none.
+    pub fn team_admins_head(&self, vault: EntityId, device: EntityId) -> Option<String> {
+        let rel = team_admins_dir(vault)
+            .join("added-on")
+            .join(format!("{device}.toml"));
+        let b = self.guard.read(&rel).ok()?;
+        let a: AddedOn = toml::from_str(std::str::from_utf8(&b).ok()?).ok()?;
+        a.head
     }
 
     /// Record vault `vault`'s anchor and admins (sorted here), and, with `device` (id, name,
