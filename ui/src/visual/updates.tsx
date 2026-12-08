@@ -6,6 +6,7 @@ import { useUpdates } from "../features/updates/updates";
 import { LAST_KEY } from "../features/updates/whatsNewState";
 import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
+import { useEdits } from "../features/files/useEdits";
 import { useUi } from "../state/ui";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
@@ -65,12 +66,16 @@ export function updateScene(scene: string): Scene | null {
     useSettings.setState({ restoreTabs: scene === "update-ready" });
     return { focus: null, after: (ready) => when(".upd-card", () => settled(ready)) };
   }
-  // A session is up (the card says it will close) and a host editor has unsaved changes (Install and restart waits).
-  if (scene === "update-ready-busy") {
+  // -sessions: a session is up, so the card says it will close. -busy: also a file from it is open in a local app
+  // (Files › Edit), so Install and restart waits for it.
+  if (scene === "update-ready-sessions" || scene === "update-ready-busy") {
     const s = useSessions.getState();
-    const id = s.open({ quick: "root@web-01" }, "web-01");
+    const id = s.open({ hostId: "h-prod-db" }, "prod-db");
     s.markUp(id, "b-upd");
-    useUi.setState({ editorDirty: "web-01" });
+    if (scene === "update-ready-busy")
+      useEdits.setState({
+        rows: { e1: { tabId: id, name: "nginx.conf", editId: "ed-1", note: "editing nginx.conf", stopping: false } },
+      });
     return { focus: id, after: (ready) => when(".upd-card", () => settled(ready)) };
   }
   if (scene === "update-installing")

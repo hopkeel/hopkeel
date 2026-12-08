@@ -1,12 +1,9 @@
 import type { ReactNode } from "react";
 import { Icon } from "../../app/icons";
-import { remoteText } from "../../app/remoteText";
 import { useSessions } from "../../state/sessions";
 import { useSettings } from "../../state/tabs";
-import { useUi } from "../../state/ui";
-import { useEdits } from "../files/useEdits";
 import { Notes } from "./Notes";
-import { install, later, useUpdates, type InstallStep } from "./updates";
+import { install, later, unsavedText, useUnsaved, useUpdates, type InstallStep } from "./updates";
 import "./updates.css";
 
 /**
@@ -20,10 +17,7 @@ export function UpdateCard() {
   const error = useUpdates((s) => s.installError);
   // Tabs come back after the restart only when Restore open tabs is on; otherwise the card says nothing about them.
   const restoreTabs = useSettings((s) => s.restoreTabs);
-  // The restart would lose unsaved work: an editor with changes, or a file being edited in a local app.
-  const dirty = useUi((s) => s.editorDirty);
-  const edit = useEdits((s) => Object.values(s.rows)[0]?.name ?? null);
-  const unsaved = dirty ?? (edit === null ? null : remoteText(edit));
+  const unsaved = useUnsaved();
   const live = useSessions((s) => Object.values(s.sessions).some((x) => x.state === "up" || x.state === "connecting"));
   if (found?.kind !== "Ready" || (hidden === found.version && !installing)) return null;
   const v = found.version;
@@ -50,7 +44,7 @@ export function UpdateCard() {
             {live && " Open sessions will close."}
             {restoreTabs && " Open tabs reconnect after the restart."}
           </p>
-          {unsaved !== null && <p className="upd-err">Save or close {unsaved} first.</p>}
+          {unsaved !== null && <p className="upd-err">{unsavedText(unsaved)}</p>}
           {error && (
             <p role="alert" className="upd-err">
               {error}

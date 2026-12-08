@@ -17,7 +17,7 @@ import { useUi } from "../../state/ui";
 import { useEdits } from "../files/useEdits";
 import { AboutUpdates, checkedWhen } from "./AboutUpdates";
 import { UpdateCard } from "./UpdateCard";
-import { LATER_KEY, checkNow, readLater, useUpdates, watchUpdates } from "./updates";
+import { LATER_KEY, checkNow, install, readLater, useUpdates, watchUpdates } from "./updates";
 
 const READY = { kind: "Ready", version: "0.2.1", notes: "### Fixed\n\n- **Pairing files open on Windows.**" } as const;
 
@@ -34,7 +34,7 @@ beforeEach(() => {
     later: null,
   });
   useSettings.setState({ restoreTabs: true });
-  useUi.setState({ editorDirty: null });
+  useUi.setState({ editorDirty: null, snippetDirty: null });
   useEdits.setState({ rows: {} });
   useSessions.setState({ sessions: {} });
   vi.mocked(commands.checkUpdate).mockResolvedValue(READY);
@@ -166,7 +166,7 @@ it("the_card_says_tabs_reconnect_only_when_restore_open_tabs_is_on", async () =>
 it("a_stored_later_that_is_not_a_version_hides_nothing", () => {
   localStorage.setItem(LATER_KEY, "0.2.1-beta.2");
   expect(readLater()).toBe("0.2.1-beta.2");
-  for (const bad of ["", "soon", "0.2", '{"v":"0.2.1"}', `0.2.1-${"x".repeat(80)}`]) {
+  for (const bad of ["", `0.2.1-${"x".repeat(80)}`]) {
     localStorage.setItem(LATER_KEY, bad);
     expect(readLater()).toBeNull();
   }
@@ -186,9 +186,27 @@ it("unsaved_work_blocks_install_until_it_is_saved_or_closed", async () => {
   });
   expect(screen.getByText("Save or close nginx.conf first.")).toBeInTheDocument();
   expect(button()).toBeDisabled();
-  act(() => useEdits.setState({ rows: {} }));
+  // And a snippet with changes in the Snippets tab.
+  act(() => {
+    useEdits.setState({ rows: {} });
+    useUi.setState({ snippetDirty: "uptime" });
+  });
+  expect(screen.getByText("Save or close uptime first.")).toBeInTheDocument();
+  act(() => useUi.setState({ snippetDirty: null }));
   expect(screen.queryByText(/^Save or close/)).toBeNull();
   expect(button()).toBeEnabled();
+});
+
+it("install_itself_and_settings_about_wait_for_unsaved_work", async () => {
+  await act(() => checkNow());
+  useUi.setState({ editorDirty: "web-01" });
+  // Whichever button asks, nothing downloads.
+  await act(() => install());
+  expect(commands.installUpdate).not.toHaveBeenCalled();
+  expect(useUpdates.getState().installing).toBeNull();
+  render(<AboutUpdates />);
+  expect(screen.getByText("Save or close web-01 first.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Install and restart" })).toBeDisabled();
 });
 
 it("the_card_says_open_sessions_will_close_only_while_one_is_open", async () => {

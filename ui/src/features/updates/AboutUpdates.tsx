@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { IS_MAC, IS_WINDOWS } from "../../app/platform";
-import { checkNow, install, useUpdates } from "./updates";
+import { checkNow, install, unsavedText, useUnsaved, useUpdates } from "./updates";
 import { openWhatsNew } from "./whatsNewState";
 
 const OS = IS_MAC ? "macOS" : IS_WINDOWS ? "Windows" : "Linux";
@@ -23,6 +23,7 @@ export function AboutUpdates() {
   const checkError = useUpdates((s) => s.checkError);
   const installing = useUpdates((s) => s.installing);
   const installError = useUpdates((s) => s.installError);
+  const unsaved = useUnsaved();
   const notSetUp = found?.kind === "NotSetUp";
   // "Checked just now" turns into "Last checked today at …" while the page stays open.
   const [now, setNow] = useState(Date.now);
@@ -49,8 +50,13 @@ export function AboutUpdates() {
                 {installError}
               </span>
             )}
+            {unsaved !== null && !installing && <span className="set-note upd-err">{unsavedText(unsaved)}</span>}
           </div>
-          <button className="btn btn-primary" disabled={!!installing} onClick={() => void install()}>
+          <button
+            className="btn btn-primary"
+            disabled={!!installing || unsaved !== null}
+            onClick={() => void install()}
+          >
             {installing ? "Installing…" : "Install and restart"}
           </button>
         </div>

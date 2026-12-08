@@ -30,6 +30,8 @@ type Store = {
   editorSeq: number;
   /** The open editor's name while it has unsaved changes (for the discard prompt); null when clean. */
   editorDirty: string | null;
+  /** The Snippets tab's editor's name while it has unsaved changes; null when clean (Install and restart waits). */
+  snippetDirty: string | null;
   /** The discard prompt is up; `next` is what opens after Discard (null: just close). */
   discardAsk: { next: EditorTarget | null } | null;
   /** Why the open editor's entity changed under it (deleted, its folder moved, its key rotated) while it had unsaved
@@ -97,6 +99,7 @@ export const useUi = create<Store>(() => ({
   editor: null,
   editorSeq: 0,
   editorDirty: null,
+  snippetDirty: null,
   discardAsk: null,
   editorGone: null,
   editorReloading: null,

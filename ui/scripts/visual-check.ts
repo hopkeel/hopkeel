@@ -39,6 +39,7 @@ const SCENES: [string, number, number, string?][] = [
   // 0.2 T9b: the update card and its install steps, Settings › About, What's new at launch and from About.
   ["update-ready", 1400, 820],
   ["update-ready-no-restore", 1400, 820],
+  ["update-ready-sessions", 1400, 820],
   ["update-ready-busy", 1400, 820],
   ["update-installing", 1400, 820],
   ["update-about", 1400, 820],

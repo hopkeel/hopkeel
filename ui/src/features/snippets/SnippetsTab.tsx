@@ -8,6 +8,8 @@ import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { Confirm } from "../hosts/common";
 import { MENU_ICON } from "../../app/menuIcons";
 
+const setDirty = (name: string | null) => useUi.setState({ snippetDirty: name });
+
 /** Snippets tool tab: list on the left, editor on the right (same layout as the Keychain). */
 export function SnippetsTab() {
   const snippets = useSnippets((s) => s.snippets);
@@ -16,8 +18,9 @@ export function SnippetsTab() {
   const [asking, setAsking] = useState(false);
   useEffect(() => void refresh(), [refresh]);
   const sel = snippets.find((s) => s.id === selId) ?? null;
-  // The open editor's unsaved name ("uptime", "the new snippet"), or null while it has no changes.
-  const [dirty, setDirty] = useState<string | null>(null);
+  // The open editor's unsaved name ("uptime", "the new snippet"), or null while it has no changes. In the ui store so
+  // Install and restart can wait for it too.
+  const dirty = useUi((s) => s.snippetDirty);
   // Every switch away from the open snippet (a row, New snippet, a row's Edit… or Delete…, "Edit snippet…" from
   // elsewhere) goes through `go`: unsaved changes ask first, with the host editor's own words (review I1). `pending`
   // is the switch waiting on that answer: which snippet (null: a new one), and whether to ask to delete it.

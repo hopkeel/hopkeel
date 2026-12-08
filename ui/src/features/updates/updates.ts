@@ -2,6 +2,17 @@ import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { commands, type InstallEvent, type UpdateCheck } from "../../bindings";
 import { toAppError } from "../../app/guards";
+import { remoteText } from "../../app/remoteText";
+import { useUi } from "../../state/ui";
+import { useEdits, type EditRow } from "../files/useEdits";
+
+// What the restart would lose: a host, identity, folder or snippet editor with changes, or a file open in a local app
+// (the edits closing a tab asks about). Named for "Save or close <name> first."; null when there is nothing.
+const dirtyEditor = (s: { editorDirty: string | null; snippetDirty: string | null }) => s.editorDirty ?? s.snippetDirty;
+const firstEdit = (s: { rows: Record<string, EditRow> }) => Object.values(s.rows)[0]?.name ?? null;
+const named = (dirty: string | null, edit: string | null) => dirty ?? (edit === null ? null : remoteText(edit));
+export const useUnsaved = () => named(useUi(dirtyEditor), useEdits(firstEdit));
+export const unsavedText = (name: string) => `Save or close ${name} first.`;
 
 /** How often a running Hopkeel asks again. */
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -28,9 +39,8 @@ type UpdateState = {
   readonly later: string | null;
 };
 
-/** A version as the feed writes one ("0.2.0", "0.2.0-beta.1"). */
-const isVersion = (x: unknown): x is string =>
-  typeof x === "string" && x.length <= 64 && /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(x);
+/** A version string of a sane length; only ever compared with the feed's version, never parsed or shown. */
+const isVersion = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 64;
 
 /** The version Later hid, as stored (TS-10): anything else in the key counts as nothing hidden. */
 export function readLater(): string | null {
@@ -85,6 +95,8 @@ export function later(version: string) {
 export async function install() {
   const s = useUpdates.getState();
   if (s.installing || s.found?.kind !== "Ready") return;
+  // Every Install and restart waits for unsaved work, whichever button asked (each shows why it is disabled).
+  if (named(dirtyEditor(useUi.getState()), firstEdit(useEdits.getState())) !== null) return;
   useUpdates.setState({ installing: { step: "downloading", percent: null }, installError: null });
   const onEvent = new Channel<InstallEvent>();
   onEvent.onmessage = (e) =>
