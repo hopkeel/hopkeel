@@ -34,6 +34,7 @@ import { remoteScene } from "./remote";
 import { editScene } from "./edit";
 import { taskScene } from "./tasks";
 import { PRE_UNLOCK } from "./devicesIpc";
+import { updateScene } from "./updates";
 
 // A stand-in extension card so the card menu shows its provider line and "Extension settings…" (M2 content).
 registerRailCard({
@@ -63,6 +64,7 @@ const s = useSessions.getState();
 let focus: string | null = null;
 // Task V: the M2 screens (visual/m2.tsx) go first, so their names never fall into an older prefix branch.
 const m2 =
+  updateScene(scenario) ??
   taskScene(scenario) ??
   sessionScene(scenario) ??
   remoteScene(scenario) ??
