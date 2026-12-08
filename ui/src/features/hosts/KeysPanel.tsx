@@ -5,6 +5,7 @@ import { useUi } from "../../state/ui";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
 import {
   createVaultId,
+  attempt,
   errText,
   mutate,
   personalVaultId,
@@ -14,6 +15,7 @@ import {
   useInView,
 } from "../../state/hosts";
 import { useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
+import { outcome } from "../../app/toast";
 import { Confirm, Modal, SavedIn, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
@@ -226,7 +228,11 @@ export function KeysPanel() {
           typed={dlgKey.label}
           onClose={closeDlg}
           onConfirm={async () => {
-            const e = await mutate(() => commands.deleteKey(dlgKey.id));
+            const e = outcome(
+              await attempt(() => commands.deleteKey(dlgKey.id)),
+              `Deleted ${dlgKey.label}`,
+              `Couldn't delete ${dlgKey.label}`,
+            );
             if (!e && selId === dlgKey.id) setSelId(null);
             return e;
           }}
@@ -275,7 +281,17 @@ function KeyDetail({ k, usedBy, onDialog }: { k: KeySummary; usedBy: string[]; o
     <section className="detail" aria-label={`Key ${k.label}`}>
       <div className="key-head">
         <h3>
-          <InlineRename name={k.label} kind="key" onSave={(next) => mutate(() => commands.renameKey(k.id, next))} />
+          <InlineRename
+            name={k.label}
+            kind="key"
+            onSave={async (next) =>
+              outcome(
+                await attempt(() => commands.renameKey(k.id, next)),
+                `Renamed ${k.label} to ${next}`,
+                `Couldn't rename ${k.label}`,
+              )
+            }
+          />
         </h3>
         {/* The detail header's ⋯ (A-08 More actions): the same list as the key row's context menu. */}
         <ItemMenu m={menu} items={keyItems(k, usedBy, onDialog)} label={`More actions for key ${k.label}`} />

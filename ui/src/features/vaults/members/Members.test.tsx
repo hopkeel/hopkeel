@@ -1,6 +1,9 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+
 import type * as Common from "../../hosts/common";
 import type { EditBlock, MembersDto, MemberRowDto } from "../../../bindings";
 
@@ -494,6 +497,7 @@ it("an_admin_renames_a_member_and_a_taken_name_is_refused", async () => {
   await user.click(within(box).getByRole("button", { name: "Rename" }));
   expect(commands.renameMember).toHaveBeenCalledWith("t1", "m", "Marco Rossi");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(toastTexts()).toContain("Renamed Marco to Marco Rossi");
 });
 
 /** Review 2026-12-07: names are told apart as core tells them: accents in either case, composed or not; and a name

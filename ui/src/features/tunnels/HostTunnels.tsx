@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { commands, type TunnelDto } from "../../bindings";
-import { errText } from "../../state/hosts";
+import { toast, toastFailed } from "../../app/toast";
 import { remoteText } from "../../app/remoteText";
 import { Confirm } from "../hosts/common";
 import "./tunnels.css";
@@ -41,8 +41,9 @@ export function HostTunnels(owner: Owner) {
     try {
       await commands.deleteTunnel(r.id);
       setErr(null);
+      toast(`Deleted ${r.label}`);
     } catch (e) {
-      why = errText(e);
+      why = toastFailed(`Couldn't delete ${r.label}`, e);
     }
     await useTunnels.getState().refresh();
     return why;

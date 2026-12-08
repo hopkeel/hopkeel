@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
 
 vi.mock("../../bindings", () => ({
   commands: {
@@ -549,6 +551,7 @@ it("Rename (menu or F2) renames the folder in place; Esc cancels", async () => {
   await userEvent.clear(screen.getByRole("textbox", { name: "Folder name" }));
   await userEvent.keyboard("stage{Enter}");
   await waitFor(() => expect(commands.renameFolder).toHaveBeenCalledWith("v1", ["staging"], "stage"));
+  await waitFor(() => expect(toastTexts()).toContain("Renamed staging to stage"));
 });
 
 it.each([
@@ -596,6 +599,7 @@ it("Delete… (menu or Del) asks first, then deletes the folder", async () => {
   await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
   await userEvent.click(await screen.findByRole("button", { name: "Delete folder" }));
   await waitFor(() => expect(commands.deleteFolder).toHaveBeenCalledWith("v1", ["staging"]));
+  await waitFor(() => expect(toastTexts()).toContain("Deleted staging"));
 });
 
 it("Folder settings… opens the folder's editor", async () => {

@@ -4,6 +4,8 @@ import { errText } from "../../state/hosts";
 import { Modal, TypedField, useTyped } from "../hosts/common";
 import { VaultRows } from "./VaultRows";
 import { Callout } from "../../app/Callout";
+import { toast, toastFailed } from "../../app/toast";
+import { SaveButton } from "../../app/useSave";
 
 /** Rotation rows shown before "and N more." (as Remove from vault…). */
 const SHOWN = 4;
@@ -31,9 +33,12 @@ export function RenameDevice({
       const rows = await commands.renameDevice(device.id, name.trim());
       onDone();
       if (rows.some((r) => r.error)) setFailed(rows);
-      else onClose();
+      else {
+        toast(`Renamed ${device.name} to ${name.trim()}`);
+        onClose();
+      }
     } catch (x) {
-      setErr(errText(x));
+      setErr(toastFailed(`Couldn't rename ${device.name}`, x));
     } finally {
       setBusy(false);
     }
@@ -67,9 +72,9 @@ export function RenameDevice({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={busy || !name.trim()}>
+          <SaveButton saving={busy} disabled={!name.trim()}>
             Rename
-          </button>
+          </SaveButton>
         </div>
       </form>
     </Modal>

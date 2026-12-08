@@ -1,5 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
 
 vi.mock("../../bindings", () => ({
   commands: {
@@ -72,6 +74,16 @@ it("drag folder onto folder calls moveFolder", async () => {
   fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer });
   await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith("v", ["prod"], ["staging"]));
   expect(commands.moveHost).not.toHaveBeenCalled();
+  await waitFor(() => expect(toastTexts()).toContain("Moved prod to staging"));
+});
+
+it("a folder move the vault refuses toasts what failed", async () => {
+  vi.mocked(commands.moveFolder).mockRejectedValueOnce({ kind: "Io", message: "vault is read-only", details: null });
+  render(<FolderTree {...props} sel={{ kind: "folder", path: [] }} />);
+  const dataTransfer = fakeTransfer();
+  fireEvent.dragStart(screen.getByRole("treeitem", { name: /^prod/ }), { dataTransfer });
+  fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer });
+  await waitFor(() => expect(toastTexts()).toContain("Couldn't move prod: vault is read-only"));
 });
 
 const dragged = (path: string[]) => {
@@ -88,6 +100,7 @@ it("a folder dragged to the top level moves there", async () => {
   fireEvent.dragStart(screen.getByRole("treeitem", { name: /^db/ }), { dataTransfer });
   fireEvent.drop(screen.getByRole("treeitem", { name: /^All hosts/ }), { dataTransfer });
   await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith("v", ["prod", "db"], []));
+  await waitFor(() => expect(toastTexts()).toContain("Moved db to the top level"));
 });
 
 it("a folder cannot be dropped on itself or a descendant, and dropping on its parent does nothing", () => {

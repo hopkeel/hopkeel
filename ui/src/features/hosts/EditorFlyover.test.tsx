@@ -1,6 +1,8 @@
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
 
 const { fixed } = vi.hoisted(() => {
   const empty = {
@@ -324,6 +326,8 @@ it("a clean host editor left open while its host is dragged to another folder sa
   useHosts.setState({ dragging: ["h1"] });
   await act(() => dropOn(["staging"]));
   expect(commands.moveHost).toHaveBeenCalledWith("h1", ["staging"]);
+  // The fixture host has no label: the toast names it by id.
+  expect(toastTexts()).toContain("Moved h1 to staging");
   await waitFor(() => expect(screen.getByLabelText("Folder")).toHaveValue("staging"));
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>

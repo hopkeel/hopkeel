@@ -1,6 +1,8 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
+import { useToasts } from "../../app/toast";
+const toastTexts = () => useToasts.getState().list.map((t) => t.text);
 
 vi.mock("../../bindings", () => ({
   commands: {
@@ -62,4 +64,5 @@ it("IdentityEditor saves the none type with no secret fields", async () => {
       null,
     ),
   );
+  await waitFor(() => expect(toastTexts()).toContain("Saved Lab"));
 });

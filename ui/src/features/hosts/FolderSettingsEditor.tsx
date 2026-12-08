@@ -1,7 +1,9 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type FolderSettingsForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, inVault, mutate, teamIds, useHosts } from "../../state/hosts";
+import { attempt, errText, inVault, teamIds, useHosts } from "../../state/hosts";
+import { outcome } from "../../app/toast";
+import { SaveButton, useSave } from "../../app/useSave";
 import { hasNewSecrets, useFirstSecret } from "../vaults/FirstSecret";
 import {
   AgentForwardRow,
@@ -59,6 +61,7 @@ export function FolderSettingsEditor({
   const resetEnv = env.reset;
   const [overriding, setOverriding] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const { saving, run } = useSave();
   const [initial, setInitial] = useState<unknown>(null);
   const personal = useHosts((s) => s.vault?.id ?? "");
   const vaultId = vaultProp ?? personal;
@@ -142,7 +145,11 @@ export function FolderSettingsEditor({
         return setErr(errText(x));
       }
     }
-    const e = await mutate(() => commands.saveFolderSettings(vaultId, folder, form));
+    const e = outcome(
+      await attempt(() => commands.saveFolderSettings(vaultId, folder, form)),
+      `Saved ${name}`,
+      `Couldn't save ${name}`,
+    );
     if (e) return setErr(e);
     first.confirmed(vaultId);
     onSaved();
@@ -157,9 +164,7 @@ export function FolderSettingsEditor({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form={formId} className="btn btn-primary">
-            Save
-          </button>
+          <SaveButton saving={saving} form={formId} />
         </>
       }
     >
@@ -181,7 +186,7 @@ export function FolderSettingsEditor({
           className="editor"
           onSubmit={(e) => {
             e.preventDefault();
-            save();
+            void run(save);
           }}
         >
           <SecCard title="Login">

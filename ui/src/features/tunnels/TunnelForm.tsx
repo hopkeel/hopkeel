@@ -3,6 +3,8 @@ import { commands, type TunnelKindDto } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { SavedIn } from "../hosts/common";
 import { errText, useCreateTarget, useHosts } from "../../state/hosts";
+import { toast, toastFailed } from "../../app/toast";
+import { SaveButton, useSave } from "../../app/useSave";
 import { parseHostPort, type HostPort } from "./hostPort";
 import { KIND_LABEL, isLoopback, startTunnel, useTunnels } from "./store";
 import { rovingTo } from "../../app/Segmented";
@@ -38,6 +40,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   const [tried, setTried] = useState(false);
   const [auto, setAuto] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const { saving, run } = useSave();
   // Taken when the form opened: a vault switch meanwhile never moves the save (owner R1 review F1).
   const create = useCreateTarget();
   // A host's tunnel lives in the host's own vault, so it never references a host across vaults.
@@ -63,12 +66,14 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
     if (!listen.ok || (!dynamic && !forward.ok)) return;
     const vaultId = hostVault ?? create.id;
     if (!vaultId) return setErr("Choose a vault");
+    const name = `${KIND_LABEL[kind]} ${listen.port}`;
+    let saved = false;
     try {
       const id = await commands.saveTunnel({
         id: null,
         // The vault the user is in (the Hosts nav's section), never a silent default.
         vault_id: vaultId,
-        label: `${KIND_LABEL[kind]} ${listen.port}`,
+        label: name,
         kind,
         bind_addr: listen.host,
         bind_port: listen.port,
@@ -78,13 +83,16 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
         host_id: host?.hostId ?? null,
         folder: "folder" in p ? p.folder : null,
       });
+      saved = true;
+      toast(`Saved ${name}`);
       await useTunnels.getState().refresh();
       const r = host && useTunnels.getState().rows.find((x) => x.id === id && x.host_id === host.hostId);
       // A listener off loopback asks first (PublicBindConfirm).
       if (r) await startTunnel(r);
       p.onDone();
     } catch (e) {
-      setErr(errText(e));
+      // Saved but not started: the start's own refusal, inline only.
+      setErr(saved ? errText(e) : toastFailed(`Couldn't save ${name}`, e));
     }
   }
 
@@ -157,15 +165,16 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
         </button>
         <SavedIn id={createIn} />
         {/* Always inside an editor flyover: the editor's own Save is the one primary. */}
-        <button
+        <SaveButton
+          saving={saving}
           type="button"
           className="btn btn-sm"
           disabled={!!block}
           title={block ?? undefined}
-          onClick={() => void save()}
+          onClick={() => void run(save)}
         >
           {host ? "Save and start" : "Save"}
-        </button>
+        </SaveButton>
       </div>
       {err && (
         <p role="alert" className="err">
