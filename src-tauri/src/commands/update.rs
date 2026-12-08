@@ -5,6 +5,7 @@
 //! Every download is checked against `plugins.updater.pubkey` before it is installed. The repository
 //! holds a placeholder there, never a key; the release workflow puts the owner's public key and the
 //! release feed in. A build with the placeholder or no feed checks nothing and installs nothing.
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -22,12 +23,35 @@ const NOT_SET_UP: &str =
     "This build of Hopkeel can't install updates: it has no update signing key. \
 Get new versions from the releases page.";
 const NO_UPDATE: &str = "There's no update to install. Check for updates first.";
+const INSTALLING: &str = "The update is already installing.";
 const BAD_SIGNATURE: &str =
     "The download's signature doesn't match the key built into Hopkeel, so it wasn't installed.";
 
-/// The update the last check found, kept for Install and restart.
+/// The update the last check found, kept for Install and restart, and whether an install is running.
 #[derive(Default)]
-pub struct Pending(Mutex<Option<Update>>);
+pub struct Pending {
+    found: Mutex<Option<Update>>,
+    installing: AtomicBool,
+}
+
+/// Held while one install runs; dropping it (done or failed) lets the next one start.
+struct Installing<'a>(&'a AtomicBool);
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl Pending {
+    /// One install at a time: a second Install and restart while one runs is refused.
+    fn begin(&self) -> Result<Installing<'_>> {
+        self.installing
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| AppError::new("Busy", INSTALLING))?;
+        Ok(Installing(&self.installing))
+    }
+}
 
 /// What a check found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -127,7 +151,7 @@ pub async fn check_update(
         },
         None => UpdateCheck::UpToDate,
     };
-    *guard(&pending.0) = found;
+    *guard(&pending.found) = found;
     Ok(out)
 }
 
@@ -141,7 +165,8 @@ pub async fn install_update(
     on_event: Channel<InstallEvent>,
 ) -> Result<()> {
     app_set_up(&app)?;
-    let update = guard(&pending.0)
+    let _installing = pending.begin()?;
+    let update = guard(&pending.found)
         .clone()
         .ok_or_else(|| AppError::new("NoUpdate", NO_UPDATE))?;
     let mut got: u64 = 0;
@@ -191,6 +216,17 @@ mod tests {
         let e = set_up(Some(&u)).unwrap_err();
         assert_eq!(e.kind, "NotSetUp");
         assert!(e.message.contains("can't install updates"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_second_install_is_refused_while_one_runs() {
+        let p = Pending::default();
+        let first = p.begin().unwrap();
+        let e = p.begin().map(|_| ()).unwrap_err();
+        assert_eq!(e.kind, "Busy");
+        // Done or failed, the next Install and restart can start.
+        drop(first);
+        assert!(p.begin().is_ok());
     }
 
     #[test]
