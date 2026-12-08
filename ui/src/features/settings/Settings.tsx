@@ -18,6 +18,7 @@ import { Highlighting } from "./Highlighting";
 import { TermThemePicker } from "./TermThemePicker";
 import { TabsSetting } from "./TabsSetting";
 import { Segmented } from "../../app/Segmented";
+import { AboutUpdates } from "../updates/AboutUpdates";
 
 const SECTIONS = [
   "General",
@@ -243,10 +244,9 @@ function Radio(p: { checked: boolean; onChange: () => void; label: string; note:
 function About() {
   return (
     <section aria-label="About Hopkeel" className="set-page">
-      <h2>About</h2>
+      <h2>About Hopkeel</h2>
+      <AboutUpdates />
       <dl className="set-about">
-        <dt>Version</dt>
-        <dd>{APP_VERSION}</dd>
         <dt>Licence</dt>
         <dd>Apache-2.0</dd>
       </dl>

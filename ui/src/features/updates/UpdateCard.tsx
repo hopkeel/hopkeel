@@ -1,0 +1,83 @@
+import type { ReactNode } from "react";
+import { Icon } from "../../app/icons";
+import { Notes } from "./Notes";
+import { install, later, useUpdates, type InstallStep } from "./updates";
+import "./updates.css";
+
+/**
+ * "Hopkeel X is ready" (board UpdateReady), bottom right in the toast host until the person chooses: Later hides it
+ * for that version, Install and restart is the only way anything installs. While it installs, it shows the steps.
+ */
+export function UpdateCard() {
+  const found = useUpdates((s) => s.found);
+  const hidden = useUpdates((s) => s.later);
+  const installing = useUpdates((s) => s.installing);
+  const error = useUpdates((s) => s.installError);
+  if (found?.kind !== "Ready" || (hidden === found.version && !installing)) return null;
+  const v = found.version;
+  return (
+    <section className="upd-card" aria-labelledby="upd-title">
+      {installing ? (
+        <>
+          <h2 id="upd-title">Installing Hopkeel {v}</h2>
+          <Steps at={installing} />
+        </>
+      ) : (
+        <>
+          <h2 id="upd-title">Hopkeel {v} is ready</h2>
+          {found.notes.trim() && (
+            <>
+              <p>You have {APP_VERSION}. Here's what changes:</p>
+              <div className="upd-notes notes">
+                <Notes md={found.notes} />
+              </div>
+            </>
+          )}
+          <p className="upd-small">
+            Nothing installs until you choose Install and restart. Open tabs reconnect after the restart.
+          </p>
+          {error && (
+            <p role="alert" className="upd-err">
+              {error}
+            </p>
+          )}
+          <div className="dlg-actions">
+            <button className="btn" onClick={() => later(v)}>
+              Later
+            </button>
+            <button className="btn btn-primary" onClick={() => void install()}>
+              Install and restart
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Steps({ at }: { readonly at: InstallStep }) {
+  const got = at.step !== "downloading";
+  return (
+    <ol className="upd-steps">
+      <Step done={got} label={got ? "Downloaded" : "Downloading"}>
+        {at.step === "downloading" && at.percent !== null && (
+          <progress className="upd-bar" max={100} value={at.percent} aria-label="Download" />
+        )}
+      </Step>
+      <Step done={got} label={got ? "Checked the signature" : "Checking the signature"} />
+      <Step done={false} label="Restarting" />
+    </ol>
+  );
+}
+
+function Step({ done, label, children }: { done: boolean; label: string; children?: ReactNode }) {
+  return (
+    <li>
+      {done ? <Icon name="check" className="upd-ok" /> : <span className="upd-pend" aria-hidden="true" />}
+      <div>
+        <span>{label}</span>
+        {children}
+      </div>
+    </li>
+  );
+}
