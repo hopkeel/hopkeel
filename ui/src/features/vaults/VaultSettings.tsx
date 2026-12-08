@@ -143,10 +143,14 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           </span>
         </Row>
         <Row k="Signs in as">
-          {s.account ? (
+          {s.account && (s.auth.type === "Token" || s.auth.type === "CredentialHelper") ? (
             <span>
               <b>{s.account}</b>
-              <span className="dim small v-sub">The account the repository sees for every change from this vault.</span>
+              <span className="dim small v-sub">
+                {s.auth.type === "Token"
+                  ? "The account the repository sees for every change from this vault."
+                  : "The account git's credential helper on this computer signed in as last time. Your other computers may be signed in as someone else."}
+              </span>
             </span>
           ) : (
             <span className="dim">{decides(s.auth)}</span>

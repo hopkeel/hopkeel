@@ -560,22 +560,48 @@ it("a_refusal_names_the_account_only_when_the_server_did", async () => {
   );
   expect(problem).toHaveTextContent("to let priya-ops push to main");
   r.unmount();
+  // git's credential helper: the account it signed in as, as the server named it.
+  const rh = show([personal, refused({ sign_in: { type: "CredentialHelper" }, account: "priya" })], "t1");
+  await screen.findByText("You moved 2 hosts to ARIA / Staging");
+  problem = screen.getByRole("region", { name: "Sync problem" });
+  expect(problem).toHaveTextContent(
+    "and priya isn't one of them. Hopkeel signed in as priya through git's credential helper on this computer.",
+  );
+  rh.unmount();
+  // A Keychain identity names its SSH key and the key's short fingerprint.
+  onTestFinished(() => useHosts.setState({ keys: [] }));
+  useHosts.setState({
+    keys: [
+      {
+        id: "k9",
+        label: "work-ed25519",
+        key_type: "ed25519",
+        fingerprint: "SHA256:Rc7vQ2xW9pLm0aZ4LmT",
+        has_passphrase: false,
+        vault_id: "v1",
+        used_by: ["i9"],
+        hosts: 0,
+        created: "2026-11-01",
+      },
+    ],
+  });
   const lines: [Partial<VaultSummaryDto>, string][] = [
     [{ sign_in: { type: "Token" } }, "with an access token; the server decides which account that token belongs to."],
-    [{ sign_in: { type: "Identity", value: "i9" } }, "the server decides which account that key belongs to."],
+    [
+      { sign_in: { type: "Identity", value: "i9" } },
+      "with the SSH key work-ed25519 (SHA256:Rc7v…4LmT); the server decides which account that key belongs to.",
+    ],
     [{ sign_in: { type: "Agent" } }, "the keys your SSH agent offers; the server decides which account"],
     [{ sign_in: { type: "CredentialHelper" } }, "through git's credential helper on this computer; the server decides"],
   ];
   for (const [over, line] of lines) {
-    const rr = show(
-      [personal, refused({ account: over.sign_in?.type === "Token" ? null : "stale", ...over }, "Other")],
-      "t1",
-    );
+    const named = over.sign_in?.type === "Identity" || over.sign_in?.type === "Agent";
+    const rr = show([personal, refused({ account: named ? "stale" : null, ...over }, "Other")], "t1");
     await screen.findByText("You moved 2 hosts to ARIA / Staging");
     problem = screen.getByRole("region", { name: "Sync problem" });
     expect(problem).toHaveTextContent(line);
     expect(problem).toHaveTextContent("The server said:");
-    if (over.sign_in?.type !== "Token") expect(problem).not.toHaveTextContent(/stale/);
+    expect(problem).not.toHaveTextContent(/stale/);
     rr.unmount();
   }
 });

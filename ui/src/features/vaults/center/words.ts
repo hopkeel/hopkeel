@@ -65,23 +65,37 @@ const REFUSED: Partial<
   },
 };
 
-/** Who Hopkeel signed in as, by method (board UsabilityRefused, "Who signed in, by method"). Only a token's account is
- * known, from the server's who-am-I when the sign-in was set (R02); for any other sign-in the server decides. `keyName`:
- * the Keychain identity's label. Null without a remote. */
-export function signedInAs(v: VaultSummaryDto, keyName?: string): string | null {
+/** The SSH key a Keychain identity signs in with: its name and `SHA256:` fingerprint. */
+export type SignInKey = { name: string; fingerprint?: string };
+
+/** A fingerprint shortened as the board writes it: "SHA256:Rc7v…4LmT". */
+export const shortFingerprint = (fp: string) => fp.replace(/^(SHA256:)(.{4}).{2,}(.{4})$/, "$1$2…$3");
+
+/** The account the server named for this sign-in (R02): a token's, or what git's credential helper signed in as. */
+export const accountOf = (v: VaultSummaryDto) =>
+  v.sign_in?.type === "Token" || v.sign_in?.type === "CredentialHelper" ? (v.account ?? null) : null;
+
+/** Who Hopkeel signed in as, by method (board UsabilityRefused, "Who signed in, by method"). A token's or the credential
+ * helper's account is the server's who-am-I answer (R02); otherwise the server decides. Null without a remote. */
+export function signedInAs(v: VaultSummaryDto, key?: SignInKey): string | null {
   const a = v.sign_in;
   if (!a) return null;
+  const who = accountOf(v);
   switch (a.type) {
     case "Token":
-      return v.account
-        ? `Hopkeel signed in as ${v.account} with an access token.`
+      return who
+        ? `Hopkeel signed in as ${who} with an access token.`
         : "Hopkeel signed in with an access token; the server decides which account that token belongs to.";
-    case "Identity":
-      return `Hopkeel signed in with the SSH key ${keyName ?? "from the Keychain"}; the server decides which account that key belongs to.`;
+    case "Identity": {
+      const fp = key?.fingerprint ? ` (${shortFingerprint(key.fingerprint)})` : "";
+      return `Hopkeel signed in with the SSH key ${key ? `${key.name}${fp}` : "from the Keychain"}; the server decides which account that key belongs to.`;
+    }
     case "Agent":
       return "Hopkeel signed in with the keys your SSH agent offers; the server decides which account they belong to.";
     case "CredentialHelper":
-      return "Hopkeel signed in through git's credential helper on this computer; the server decides which account that is.";
+      return who
+        ? `Hopkeel signed in as ${who} through git's credential helper on this computer.`
+        : "Hopkeel signed in through git's credential helper on this computer; the server decides which account that is.";
   }
 }
 
@@ -129,7 +143,7 @@ const sentence = (s: string) => {
   return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
 };
 
-export function problemOf(v: VaultSummaryDto, keyName?: string): Problem | null {
+export function problemOf(v: VaultSummaryDto, key?: SignInKey): Problem | null {
   const server = serverName(v.remote);
   const n = v.ready_to_send;
   const kept = (until: string) =>
@@ -161,10 +175,10 @@ export function problemOf(v: VaultSummaryDto, keyName?: string): Problem | null 
       const r = REFUSED[s.kind];
       const took = `The repository didn't take your ${n > 0 ? changes(n) : "changes"}.`;
       const said = s.said ?? undefined;
-      const who = signedInAs(v, keyName);
+      const who = signedInAs(v, key);
       if (r) {
         const limit = /(\d+(?:\.\d+)?)\s*(MiB|MB)/.exec(said ?? "");
-        const a = v.sign_in?.type === "Token" ? (v.account ?? null) : null;
+        const a = accountOf(v);
         const why = r.why(a).replace("{limit}", limit ? ` (the server said ${limit[1]} ${limit[2]})` : "");
         return {
           title: took,

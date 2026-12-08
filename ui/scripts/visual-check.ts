@@ -357,6 +357,7 @@ const SCENES: [string, number, number, string?][] = [
     "owner-r2-settings-member",
     // R02 (board UsabilitySignIn): Signs in as, named by the server for a token.
     "owner-r2-signs-in-as",
+    "owner-r2-signs-in-as-helper",
     "owner-r2-helper",
     "owner-r2-palette",
   ].map((s): [string, number, number] => [s, 1400, 820]),
@@ -371,7 +372,8 @@ const SCENES: [string, number, number, string?][] = [
     "owner-sc-many",
     "owner-sc-problem",
     ...["Protected", "NoWrite", "ForcePush", "PushRule", "TooLarge", "Other"].map((k) => `owner-sc-refused-${k}`),
-    // R02: the account line when the server can't name the account (a token it didn't name, a key, git's helper).
+    // R02: the account line for a token the server didn't name, an SSH key with its fingerprint, the SSH agent, and
+    // git's credential helper the server named.
     ...["unknown", "ssh", "agent", "helper"].map((h) => `owner-sc-refused-Protected-${h}`),
     "owner-sc-header",
     "owner-sc-edit",
