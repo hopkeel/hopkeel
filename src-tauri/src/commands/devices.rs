@@ -1807,7 +1807,13 @@ pub async fn confirm_pairing(
     confirm: bool,
 ) -> Result<Vec<ListedVaultDto>> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
-    state.confirm_pairing(emitter, fingerprint, confirm).await
+    let s = state.inner();
+    let listed = s.confirm_pairing(emitter, fingerprint, confirm).await?;
+    // The personal vault came with its sign-in: ask once which account it is (R02).
+    if let Ok(id) = blocking(s, |s| s.with(|u| Ok(u.vaults.personal().id()))).await {
+        s.learn_account(id).await;
+    }
+    Ok(listed)
 }
 
 #[tauri::command]
