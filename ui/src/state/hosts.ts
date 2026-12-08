@@ -178,11 +178,17 @@ export function useBlockFor(id: string | null | undefined): string | null {
 
 /** Runs a mutation, refreshes the store, and returns an error message or null. */
 export async function mutate(f: () => Promise<unknown>): Promise<string | null> {
+  const r = await attempt(f);
+  return r && errText(r.error);
+}
+
+/** As `mutate`, but keeps what was thrown, so a save's toast can tell a refused value from a failure. */
+export async function attempt(f: () => Promise<unknown>): Promise<{ error: unknown } | null> {
   try {
     await tracked(f);
     return null;
-  } catch (e) {
-    return errText(e);
+  } catch (error) {
+    return { error };
   } finally {
     await useHosts.getState().refresh();
   }

@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const empty = {
   identity: null,
@@ -57,6 +57,9 @@ vi.mock("../../bindings", () => ({
 import { commands, type IdentitySummary, type ProxyForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { HostEditor } from "./HostEditor";
+import { ToastHost } from "../../app/ToastHost";
+import { useToasts } from "../../app/toast";
+import { useNotices } from "../notify/store";
 
 const open = async (hosts: never[] = []) => {
   const ids: IdentitySummary[] = [
@@ -307,4 +310,64 @@ it("a sealed value saved into a team vault asks the first-secret confirm, naming
   await userEvent.click(within(ask).getByRole("button", { name: "Save" }));
   await vi.waitFor(() => expect(commands.saveHost).toHaveBeenCalled());
   expect(commands.firstSecretDone).toHaveBeenCalledWith("t1");
+});
+
+describe("save feedback (board UsabilitySaveFeedback)", () => {
+  beforeEach(() => {
+    useToasts.setState({ list: [] });
+    useNotices.setState({ items: [] });
+  });
+  const mount = async (onSaved = vi.fn()) => {
+    useHosts.setState({ identities: [], hosts: [], vault: { id: "v", name: "personal" } });
+    render(
+      <>
+        <HostEditor hostId="h1" folder={[]} onClose={() => {}} onSaved={onSaved} />
+        <ToastHost />
+      </>,
+    );
+    await screen.findByDisplayValue("db-5");
+    return onSaved;
+  };
+
+  it("says Saving… (disabled) while the save runs, then closes with a Saved toast and no notice", async () => {
+    let done: (id: string) => void = () => {};
+    vi.mocked(commands.saveHost).mockImplementationOnce(() => new Promise<string>((r) => (done = r)));
+    const onSaved = await mount();
+    await save();
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    await act(async () => done("h1"));
+    expect(onSaved).toHaveBeenCalled();
+    expect(screen.getByText("Saved db-5").closest("[aria-live=polite]")).not.toBeNull();
+    expect(useNotices.getState().items).toEqual([]);
+  });
+
+  it("a failure keeps the form open with what was typed, inline, and toasts what failed", async () => {
+    vi.mocked(commands.saveHost).mockRejectedValueOnce({
+      kind: "Io",
+      message: "this device is not a member of the vault",
+      details: null,
+    });
+    const onSaved = await mount();
+    const name = screen.getByDisplayValue("db-5");
+    await userEvent.clear(name);
+    await userEvent.type(name, "db-6");
+    await save();
+    expect(await screen.findByText("this device is not a member of the vault")).toHaveAttribute("role", "alert");
+    expect(screen.getByText("Couldn't save db-6: this device is not a member of the vault")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("db-6")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("a refused field value stays inline with no toast", async () => {
+    vi.mocked(commands.saveHost).mockRejectedValueOnce({
+      kind: "InvalidInput",
+      message: "name is empty",
+      details: null,
+    });
+    await mount();
+    await save();
+    expect(await screen.findByText("name is empty")).toHaveAttribute("role", "alert");
+    expect(useToasts.getState().list).toEqual([]);
+  });
 });

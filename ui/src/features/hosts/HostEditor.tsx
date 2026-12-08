@@ -2,7 +2,9 @@ import { copyText } from "../../app/clipboard";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, personalVaultId, useHosts } from "../../state/hosts";
+import { attempt, errText, personalVaultId, useHosts } from "../../state/hosts";
+import { outcome } from "../../app/toast";
+import { SaveButton, useSave } from "../../app/useSave";
 import { readOnlyWhy } from "../vaults/readOnly";
 import { hasNewSecrets, useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { reloadFailed, reloadLanded } from "../../state/ui";
@@ -92,6 +94,7 @@ export function HostEditor({
   const resetEnv = env.reset;
   const [folderText, setFolderText] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const { saving: busy, run } = useSave();
   // The form as loaded; unsaved changes are any difference from it (chip and reset buttons included).
   const [initial, setInitial] = useState<unknown>(null);
   const identities = useHosts((s) => s.identities);
@@ -183,7 +186,11 @@ export function HostEditor({
       if (answer === "cancel") return;
     }
     const saving = answer === "personal" ? { ...form, vault_id: personalVaultId() } : form;
-    const e = await mutate(() => commands.saveHost(saving));
+    const e = outcome(
+      await attempt(() => commands.saveHost(saving)),
+      `Saved ${saving.label}`,
+      `Couldn't save ${saving.label}`,
+    );
     if (e) return setErr(e);
     if (into) first.confirmed(into);
     onSaved();
@@ -209,9 +216,7 @@ export function HostEditor({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form={formId} className="btn btn-primary" disabled={!!block} title={block ?? undefined}>
-            Save
-          </button>
+          <SaveButton saving={busy} form={formId} disabled={!!block} title={block ?? undefined} />
         </>
       }
     >
@@ -223,7 +228,7 @@ export function HostEditor({
         className="editor"
         onSubmit={(e) => {
           e.preventDefault();
-          save();
+          void run(save);
         }}
       >
         <SecCard title="General">

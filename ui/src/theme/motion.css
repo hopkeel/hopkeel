@@ -83,7 +83,8 @@ textarea,
     animation: slide-in-right var(--motion-base) var(--ease-out);
   }
   /* Toasts and notifications slide up (base), once (data-entered: useEntered). */
-  .toast:not(:empty, [data-entered]) {
+  .toast:not(:empty, [data-entered]),
+  .save-toast {
     animation: rise-in var(--motion-base) var(--ease-out);
   }
   /* The side pane eases open from nothing to its width (base), once (data-entered: useEntered). A drag then
