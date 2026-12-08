@@ -36,11 +36,15 @@ export function oneLine(text: string): string {
   return line.length > SHORT ? `${line.slice(0, SHORT - 1)}…` : line;
 }
 
-/** A failed save: toasts "<fail>: <reason>" unless the core refused a field's value (InvalidInput stays inline only).
- * Returns the whole error text for the inline error. */
+/** The core refused a field's value (a name, a key's text, a jump route): inline only, never a toast. Conflict is not
+ * here: it is also "the vault changed meanwhile", a failure. */
+const FIELD_KINDS: ReadonlySet<string> = new Set(["InvalidInput", "InvalidKey", "JumpCycle"]);
+
+/** A failed save: toasts "<fail>: <reason>" unless the core refused a field's value. Returns the whole error text for
+ * the inline error. */
 export function toastFailed(fail: string, e: unknown): string {
   const text = errText(e);
-  if (!(isAppError(e) && e.kind === "InvalidInput")) toast(`${fail}: ${oneLine(text)}`, true);
+  if (!(isAppError(e) && FIELD_KINDS.has(e.kind))) toast(`${fail}: ${oneLine(text)}`, true);
   return text;
 }
 

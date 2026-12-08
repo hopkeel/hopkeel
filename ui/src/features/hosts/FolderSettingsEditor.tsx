@@ -3,7 +3,7 @@ import { commands, type FolderSettingsForm, type TotpTarget } from "../../bindin
 import { TotpField } from "../totp/TotpField";
 import { attempt, errText, inVault, teamIds, useHosts } from "../../state/hosts";
 import { outcome } from "../../app/toast";
-import { SaveButton, useSave } from "../../app/useSave";
+import { BUSY, SaveButton, useSave } from "../../app/useSave";
 import { hasNewSecrets, useFirstSecret } from "../vaults/FirstSecret";
 import {
   AgentForwardRow,
@@ -145,11 +145,9 @@ export function FolderSettingsEditor({
         return setErr(errText(x));
       }
     }
-    const e = outcome(
-      await attempt(() => commands.saveFolderSettings(vaultId, folder, form)),
-      `Saved ${name}`,
-      `Couldn't save ${name}`,
-    );
+    const r = await run(() => attempt(() => commands.saveFolderSettings(vaultId, folder, form)));
+    if (r === BUSY) return;
+    const e = outcome(r, `Saved ${name}`, `Couldn't save ${name}`);
     if (e) return setErr(e);
     first.confirmed(vaultId);
     onSaved();
@@ -186,7 +184,7 @@ export function FolderSettingsEditor({
           className="editor"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(save);
+            void save();
           }}
         >
           <SecCard title="Login">

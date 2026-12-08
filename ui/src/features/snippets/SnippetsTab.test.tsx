@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
 const { saveSnippet, deleteSnippet, fake } = vi.hoisted(() => {
   const d: { store: { id: string; label: string; body: string }[] } = { store: [] };
@@ -28,6 +28,7 @@ import { useToasts } from "../../app/toast";
 import { useNotices } from "../notify/store";
 
 const toasts = () => useToasts.getState().list.map((t) => [t.text, t.failed]);
+beforeEach(() => useToasts.setState({ list: [] }));
 
 it("teaches the feature when empty, saves a snippet, and shows a refused delete", async () => {
   useHosts.setState({ vault: { id: "v", name: "personal" } });

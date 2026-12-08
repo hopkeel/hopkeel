@@ -4,7 +4,7 @@ import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { attempt, errText, personalVaultId, useHosts } from "../../state/hosts";
 import { outcome } from "../../app/toast";
-import { SaveButton, useSave } from "../../app/useSave";
+import { BUSY, SaveButton, useSave } from "../../app/useSave";
 import { readOnlyWhy } from "../vaults/readOnly";
 import { hasNewSecrets, useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { reloadFailed, reloadLanded } from "../../state/ui";
@@ -186,11 +186,9 @@ export function HostEditor({
       if (answer === "cancel") return;
     }
     const saving = answer === "personal" ? { ...form, vault_id: personalVaultId() } : form;
-    const e = outcome(
-      await attempt(() => commands.saveHost(saving)),
-      `Saved ${saving.label}`,
-      `Couldn't save ${saving.label}`,
-    );
+    const r = await run(() => attempt(() => commands.saveHost(saving)));
+    if (r === BUSY) return;
+    const e = outcome(r, `Saved ${saving.label}`, `Couldn't save ${saving.label}`);
     if (e) return setErr(e);
     if (into) first.confirmed(into);
     onSaved();
@@ -228,7 +226,7 @@ export function HostEditor({
         className="editor"
         onSubmit={(e) => {
           e.preventDefault();
-          void run(save);
+          void save();
         }}
       >
         <SecCard title="General">

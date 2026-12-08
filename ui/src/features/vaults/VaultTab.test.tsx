@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useToasts } from "../../app/toast";
 const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 
 import type { VaultOverviewDto, VaultSettingsDto, VaultSummaryDto } from "../../bindings";
 

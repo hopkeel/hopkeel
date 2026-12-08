@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { useToasts } from "../../app/toast";
 const toastTexts = () => useToasts.getState().list.map((t) => t.text);
+beforeEach(() => useToasts.setState({ list: [] }));
 
 import { row } from "./testRows";
 
@@ -212,4 +213,16 @@ it("the_tunnel_type_radios_take_the_arrow_keys_home_and_end", async () => {
   expect(local).toBeChecked();
   await userEvent.keyboard("{Home}");
   expect(local).toHaveFocus();
+});
+
+it("Save and start says Saving… (disabled) while the tunnel saves", async () => {
+  let done: () => void = () => {};
+  commands.saveTunnel.mockImplementationOnce(() => new Promise((r) => (done = () => r("new1"))));
+  useHosts.setState({ vault: { id: "v", name: "personal" } });
+  await addTunnel();
+  await userEvent.type(field("Forward to · as seen from db-1"), "127.0.0.1:6379");
+  await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  done();
+  await vi.waitFor(() => expect(toastTexts()).toEqual(["Saved Local 16379"]));
 });
