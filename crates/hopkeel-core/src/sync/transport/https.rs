@@ -121,6 +121,58 @@ pub(crate) fn agent(
         .into())
 }
 
+/// The forges' who-am-I calls, tried in order on the repository's own host: Gitea and Forgejo,
+/// GitLab, GitHub (owner decision, R02). shortcut: a forge under a sub-path or GitHub's separate
+/// API host is not found, so the server decides; add those only on the owner's word.
+const WHOAMI: [&str; 3] = ["/api/v1/user", "/api/v4/user", "/user"];
+/// A who-am-I answer is a small JSON object; anything larger is not one.
+const WHOAMI_MAX: u64 = 64 << 10;
+
+/// The account an access token signs in as on the forge behind https remote `url`, asked over the
+/// same strict TLS as the git transport (`ca_pem` pinned, no redirects, https only). The token
+/// travels only in the `Authorization` header, to `url`'s own host. Best effort: `None` when no
+/// endpoint answers 200 with an account name (an unknown server, a refused token, the network).
+pub fn account_of(url: &str, ca_pem: Option<&str>, token: &SecretString) -> Option<String> {
+    let (base, _) = origin(url)?;
+    if token.expose_secret().contains(char::is_control) {
+        return None;
+    }
+    let agent = agent(ca_pem, Duration::from_secs(10)).ok()?;
+    let auth = Zeroizing::new(format!("Bearer {}", token.expose_secret()));
+    WHOAMI.iter().find_map(|path| {
+        let r = agent
+            .get(&format!("{base}{path}"))
+            .header("Authorization", auth.as_str())
+            .header("Accept", "application/json")
+            .config()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .call()
+            .ok()?;
+        if r.status().as_u16() != 200 {
+            return None;
+        }
+        let body = r
+            .into_body()
+            .with_config()
+            .limit(WHOAMI_MAX)
+            .read_to_string()
+            .ok()?;
+        account_in(&body)
+    })
+}
+
+/// The account name in a who-am-I answer: `login` (Gitea, Forgejo, GitHub) or `username`
+/// (GitLab). Shown to people, so a name with control characters or over 100 characters is none.
+fn account_in(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    ["login", "username"].iter().find_map(|k| {
+        let name = v.get(k)?.as_str()?.trim();
+        (!name.is_empty() && name.chars().count() <= 100 && !name.contains(char::is_control))
+            .then(|| name.to_owned())
+    })
+}
+
 /// The request URL without userinfo, and the user name it carried.
 fn split_user(url: &str) -> (String, Option<String>) {
     match url.split_once("://").and_then(|(_, rest)| {
@@ -681,6 +733,75 @@ pub(crate) mod server_tests {
         let e = body.read_to_end(&mut buf).unwrap_err();
         assert!(timed_out(&e), "{e}");
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn account_in_reads_login_or_username() {
+        assert_eq!(
+            account_in(r#"{"id":3,"login":"priya-ops"}"#).as_deref(),
+            Some("priya-ops")
+        );
+        assert_eq!(
+            account_in(r#"{"id":3,"username":"priya","name":"Priya"}"#).as_deref(),
+            Some("priya")
+        );
+        for none in [
+            "<html>sign in</html>",
+            r#"{"login":""}"#,
+            r#"{"login":3}"#,
+            r#"{"name":"Priya"}"#,
+            r#"["login"]"#,
+            "{\"login\":\"a\\u0007b\"}",
+        ] {
+            assert_eq!(account_in(none), None, "{none}");
+        }
+        assert_eq!(
+            account_in(&format!(r#"{{"login":"{}"}}"#, "a".repeat(101))),
+            None
+        );
+    }
+
+    /// Endpoints in order on the remote's own host, the token in the header only, a redirect
+    /// not followed, an HTML 200 not taken: the first JSON answer with a name wins.
+    #[test]
+    fn account_of_asks_the_same_host_with_the_token_in_a_header() {
+        let (port, rx) = serve(
+            |req| {
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_owned();
+                match path.as_str() {
+                    "/api/v1/user" => {
+                        b"HTTP/1.1 302 Found\r\nLocation: https://example.com/\r\nContent-Length: 0\r\n\r\n".to_vec()
+                    }
+                    "/api/v4/user" => {
+                        let b = r#"{"id":7,"username":"priya-ops"}"#;
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes()
+                    }
+                    _ => b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n<html>".to_vec(),
+                }
+            },
+            false,
+        );
+        let tok = SecretString::from("s3cret-tok");
+        let url = format!("https://someone@localhost:{port}/team/vault.git");
+        assert_eq!(
+            account_of(&url, Some(&ca_pem()), &tok).as_deref(),
+            Some("priya-ops")
+        );
+        let reqs: Vec<String> = rx.try_iter().collect();
+        assert_eq!(reqs.len(), 2, "stops at the first answer: {reqs:?}");
+        assert!(reqs[0].starts_with("GET /api/v1/user HTTP/1.1"));
+        assert!(reqs[1].starts_with("GET /api/v4/user HTTP/1.1"));
+        for r in &reqs {
+            assert!(r.contains("Bearer s3cret-tok"), "{r}");
+            assert_eq!(
+                r.matches("s3cret-tok").count(),
+                1,
+                "only in the header: {r}"
+            );
+        }
+        // Without the pinned CA the OS store doesn't know the fixture: nothing is sent.
+        assert_eq!(account_of(&url, None, &tok), None);
+        assert_eq!(account_of("ssh://git@localhost/v.git", None, &tok), None);
     }
 
     /// A stand-in for `git` that logs each `credential <op>` and its input, and answers `fill`

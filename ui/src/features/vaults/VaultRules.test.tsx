@@ -36,6 +36,7 @@ const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
   format: "1",
   ask_before_sending: false,
   prefs_error: null,
+  account: null,
   ...over,
 });
 const vault = (over: Partial<VaultSummaryDto> = {}) =>

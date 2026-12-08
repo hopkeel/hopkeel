@@ -228,6 +228,15 @@ pub struct VaultSummaryDto {
     /// Syncs over https through the system git credential helper, which background rounds can't
     /// use: "Sign in to sync" until a token is added.
     pub helper_sign_in: bool,
+    /// How this device signs in to the remote; left out without a remote.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub sign_in: Option<AuthDto>,
+    /// The account the sealed token signs in as, as the server named it when the sign-in was set
+    /// (R02); left out when unknown (the server decides).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub account: Option<String>,
 }
 
 /// Why a vault is read-only here, in words for the user.
@@ -360,6 +369,8 @@ pub struct VaultSettingsDto {
     pub ask_before_sending: bool,
     /// This device's vault choices can't be read: the text says so (they fail safe meanwhile).
     pub prefs_error: Option<String>,
+    /// The account the sealed token signs in as (R02); none when the server decides.
+    pub account: Option<String>,
 }
 
 /// `token` replaces the sealed token (required when switching to `Token`). No `Debug`.
@@ -655,6 +666,9 @@ fn summary(
         ready_to_send: 0,
         refused: None,
         helper_sign_in: entry.is_some_and(|e| e.auth == Auth::CredentialHelper),
+        sign_in: entry.map(|e| auth_dto(&e.auth)),
+        // Filled in by `list_vaults` from this device's prefs.
+        account: None,
         replace_remote: personal && replace_pending(v),
         read_only_reason,
         id: v.id().to_string(),
@@ -820,8 +834,9 @@ impl AppState {
                         d.refused = super::refused::shown(&self.paths.trust, o.vault.id());
                     }
                     // Read afresh: unreadable prefs fail safe (ask on), as the engine does.
-                    d.ask_before_sending =
-                        o.vault.is_team() && prefs.get(o.vault.id()).ask_before_sending;
+                    let p = prefs.get(o.vault.id());
+                    d.ask_before_sending = o.vault.is_team() && p.ask_before_sending;
+                    d.account = p.account;
                     // Credentials a Sync now got from the helper let background rounds in.
                     d.helper_sign_in &= guard(&self.helper_slot(o.vault.id())).is_none();
                     d
@@ -1716,6 +1731,7 @@ impl AppState {
         let prefs = VaultPrefs::load(&self.paths.registry);
         self.with(|u| {
             let v = u.vaults.vault(id)?;
+            let p = prefs.get(id);
             Ok(VaultSettingsDto {
                 id: id.to_string(),
                 name: v.name().to_owned(),
@@ -1725,8 +1741,9 @@ impl AppState {
                 paused: e.paused,
                 can_rename: !v.read_only() && is_admin(u, v),
                 format: v.format_version().to_owned(),
-                ask_before_sending: prefs.get(id).ask_before_sending,
+                ask_before_sending: p.ask_before_sending,
                 prefs_error: prefs.error(),
+                account: p.account,
             })
         })
     }
@@ -2019,6 +2036,46 @@ impl AppState {
                 )
             }
         })
+    }
+
+    /// Asks the server which account vault `id`'s sign-in is and keeps it on this device (R02).
+    /// Called when a vault is added or its sign-in changes, never on a sync. Only a sealed token
+    /// over https is asked; any other sign-in keeps none, since the server decides. Best effort:
+    /// a server that doesn't say keeps none, and nothing fails. Returns what it keeps.
+    pub(crate) async fn learn_account(self: &Arc<Self>, id: EntityId) -> Option<String> {
+        let Ok(Some(e)) = blocking(self, move |s| {
+            Ok(Registry::load(&s.paths.registry)?.get(id).cloned())
+        })
+        .await
+        else {
+            return None;
+        };
+        let https = matches!(RemoteUrl::parse(&e.url), Ok(RemoteUrl::Https { .. }));
+        let account = match &e.auth {
+            Auth::Token { .. } if https => match self.signin_of(&e.auth).await {
+                Ok(Signin::Token(token)) => blocking(self, move |_| {
+                    Ok(hopkeel_core::sync::transport::account_of(
+                        &e.url,
+                        e.ca_pem.as_deref(),
+                        &token,
+                    ))
+                })
+                .await
+                .ok()
+                .flatten(),
+                _ => None,
+            },
+            _ => None,
+        };
+        let kept = account.clone();
+        let _ = blocking(self, move |s| {
+            if VaultPrefs::load(&s.paths.registry).get(id).account == account {
+                return Ok(());
+            }
+            VaultPrefs::update(&s.paths.registry, id, |p| p.account = account)
+        })
+        .await;
+        kept
     }
 
     pub(crate) async fn sync_vault(
@@ -2641,7 +2698,11 @@ pub async fn create_team_vault(
     form: AddVaultForm,
 ) -> Result<VaultSummaryDto> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
-    state.inner().create_team_vault(emitter, name, form).await
+    let mut d = state.inner().create_team_vault(emitter, name, form).await?;
+    if let Ok(id) = parse_id(&d.id) {
+        d.account = state.inner().learn_account(id).await;
+    }
+    Ok(d)
 }
 
 /// Gives the personal vault a remote: refuses a non-empty repository, pushes the whole history
@@ -2654,7 +2715,12 @@ pub async fn set_personal_remote(
     form: AddVaultForm,
 ) -> Result<()> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
-    state.inner().set_personal_remote(emitter, form).await
+    let s = state.inner();
+    s.set_personal_remote(emitter, form).await?;
+    if let Ok(id) = s.with(|u| Ok(u.vaults.personal().id())) {
+        s.learn_account(id).await;
+    }
+    Ok(())
 }
 
 /// Stops syncing the personal vault; the vault and the repository are kept.
@@ -2676,7 +2742,11 @@ pub async fn trust_first_use(
     state: State<'_, Arc<AppState>>,
     vault_id: String,
 ) -> Result<VaultSummaryDto> {
-    blocking(state.inner(), move |s| s.trust_first_use(vault_id)).await
+    let mut d = blocking(state.inner(), move |s| s.trust_first_use(vault_id)).await?;
+    if let Ok(id) = parse_id(&d.id) {
+        d.account = state.inner().learn_account(id).await;
+    }
+    Ok(d)
 }
 
 #[tauri::command]
@@ -2716,7 +2786,15 @@ pub async fn put_vault_settings(
     vault_id: String,
     form: VaultSettingsForm,
 ) -> Result<()> {
-    blocking(state.inner(), move |s| s.put_vault_settings(vault_id, form)).await
+    // A new token, or a sign-in that isn't a token, is a new sign-in: ask again (R02). A kept
+    // token keeps the account it had.
+    let changed = form.token.is_some() || !matches!(form.auth, AuthDto::Token);
+    let id = parse_id(&vault_id)?;
+    blocking(state.inner(), move |s| s.put_vault_settings(vault_id, form)).await?;
+    if changed {
+        state.inner().learn_account(id).await;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3191,6 +3269,41 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_account_is_kept_per_device_and_dropped_when_the_server_cant_say() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let team = s
+            .create_team_vault(emitter(), "T".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&team.id).unwrap();
+        VaultPrefs::update(&s.paths.registry, id, |p| {
+            p.account = Some("priya-ops".into())
+        })
+        .unwrap();
+        let listed = s.list_vaults().unwrap();
+        let t = listed.iter().find(|v| v.id == team.id).unwrap();
+        assert_eq!(t.account.as_deref(), Some("priya-ops"));
+        assert_eq!(t.sign_in, Some(AuthDto::Agent));
+        assert_eq!(
+            s.vault_settings(team.id.clone())
+                .unwrap()
+                .account
+                .as_deref(),
+            Some("priya-ops")
+        );
+        let before = std::fs::read_to_string(&s.paths.registry).unwrap();
+        // Not a token over https: nothing is asked, and the server decides.
+        s.learn_account(id).await;
+        assert_eq!(s.vault_settings(team.id.clone()).unwrap().account, None);
+        assert_eq!(
+            std::fs::read_to_string(&s.paths.registry).unwrap(),
+            before,
+            "vaults.toml stays what older builds read"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn token_never_crosses_back() {
         let (_r, url) = bare();
         let (_d, s) = app().await;
