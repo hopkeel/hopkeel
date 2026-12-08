@@ -2492,7 +2492,7 @@ export type TwoStepStatus = {
 export type UpdateCheck = 
 /**  This build has no update key or no feed, so it neither checks nor installs. */
 { kind: "NotSetUp"; message: string } | { kind: "UpToDate" } | 
-/**  `notes` come from the feed, which isn't signed: the UI shows them as plain text. */
+/**  `notes` come from the feed, which isn't signed: the UI draws only headings, bullets and bold, never HTML. */
 { kind: "Ready"; version: string; notes: string };
 
 export type ValueDto = {
