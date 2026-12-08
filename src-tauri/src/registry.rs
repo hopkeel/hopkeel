@@ -102,7 +102,7 @@ impl Registry {
 }
 
 /// One vault's device-local choices (owner R2).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prefs {
     /// "Ask before sending changes": every change waits in the Sync center.
     #[serde(default)]
@@ -110,6 +110,10 @@ pub struct Prefs {
     /// The first-secret confirm was answered with Save on this device: not asked again.
     #[serde(default)]
     pub first_secret_ok: bool,
+    /// The account the sealed token signs in as, from the server's who-am-I when the sign-in was
+    /// set (R02); none for any other sign-in, or when the server didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// `<data>/vault-prefs.toml`: [`Prefs`] by vault id, kept apart from `vaults.toml` so a build
@@ -161,11 +165,12 @@ impl VaultPrefs {
             return Prefs {
                 ask_before_sending: true,
                 first_secret_ok: false,
+                account: None,
             };
         }
         self.vaults
             .get(&id.to_string())
-            .copied()
+            .cloned()
             .unwrap_or_default()
     }
 

@@ -13,7 +13,9 @@ use hopkeel_core::model::{EntityId, KnownHostEntry};
 use hopkeel_core::ssh::known_hosts::KnownHosts;
 use hopkeel_core::ssh::{Connection, Hop, ResolvedAuth};
 use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
-use hopkeel_core::sync::transport::{dial_strict, Credential, HttpsCtx, RemoteUrl, TransportCtx};
+use hopkeel_core::sync::transport::{
+    account_of, dial_strict, Credential, HttpsCtx, RemoteUrl, TransportCtx,
+};
 use hopkeel_core::sync::{GitRemote, PushOutcome, SyncProvider, INCOMING};
 use hopkeel_core::CoreError;
 use secrecy::{ExposeSecret, SecretString};
@@ -536,6 +538,28 @@ async fn https_clone_push_fetch_via_gitea_with_fixture_ca() {
     let priya = https(GITEA, "priya", token("priya"), Some(ca_pem()));
     let marco = https(GITEA, "marco", token("marco"), Some(ca_pem()));
     blocking(move || exercise(&priya, &marco, Some(1 << 20))).await;
+}
+
+/// Gitea's who-am-I names the token's account, over the fixture CA; a wrong token or no pin names none.
+#[tokio::test(flavor = "multi_thread")]
+async fn gitea_names_the_account_a_token_signs_in_as() {
+    if !enabled() {
+        return;
+    }
+    let got = blocking(|| {
+        let ca = ca_pem();
+        (
+            account_of(GITEA, Some(&ca), &token("priya")),
+            account_of(GITEA, Some(&ca), &token("marco")),
+            account_of(GITEA, Some(&ca), &SecretString::from("not-a-token")),
+            account_of(GITEA, None, &token("priya")),
+        )
+    })
+    .await;
+    assert_eq!(
+        got,
+        (Some("priya".into()), Some("marco".into()), None, None)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

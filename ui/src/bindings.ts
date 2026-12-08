@@ -2506,6 +2506,8 @@ export type VaultSettingsDto = {
 	ask_before_sending: boolean,
 	/**  This device's vault choices can't be read: the text says so (they fail safe meanwhile). */
 	prefs_error: string | null,
+	/**  The account the sealed token signs in as (R02); none when the server decides. */
+	account: string | null,
 };
 
 /**  `token` replaces the sealed token (required when switching to `Token`). No `Debug`. */
@@ -2560,6 +2562,13 @@ export type VaultSummaryDto = {
 	 *  Left out when none.
 	 */
 	token_readable_by?: string[],
+	/**  How this device signs in to the remote; left out without a remote. */
+	sign_in?: AuthDto | null,
+	/**
+	 *  The account the sealed token signs in as, as the server named it when the sign-in was set
+	 *  (R02); left out when unknown (the server decides).
+	 */
+	account?: string | null,
 };
 
 export type ViewForm = {
