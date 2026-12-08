@@ -49,6 +49,11 @@ impl<'a> Readers<'a> {
         })
     }
 
+    /// Whether a host, key, identity or folder names `secret` (a team vault's access token is named by none).
+    pub(crate) fn in_use(&self, secret: EntityId) -> bool {
+        self.idx.label_of(secret).is_some()
+    }
+
     /// The people who read a secret: every member.
     pub(crate) fn people(&self) -> BTreeSet<EntityId> {
         self.p.members.iter().map(|m| m.id).collect()
