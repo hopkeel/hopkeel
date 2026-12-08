@@ -683,7 +683,7 @@ const FIRST_USE = {
     },
     { label: "Trust the vault's admins", detail: null, state: "Current" },
     {
-      label: "Check 212 changes against the trusted list",
+      label: "Check the commits against the trusted list",
       detail: "Unverified ones wait for review; they never change what you use",
       state: "Pending",
     },
@@ -718,6 +718,7 @@ const FIRST_USE = {
   commits: 212,
   hosts: 14,
   secrets: 42,
+  recorded: { type: "Unrecorded" },
 };
 const CONFLICT_PATH = "hosts/prod/databases/db-1.toml";
 const CONFLICT_HOSTS = [
@@ -1107,8 +1108,43 @@ mockIPC(
       };
     }
     if (VS) {
-      if (cmd === "add_team_vault")
-        return SCENE === "vault-add-https" ? appError("Auth", "sign-in refused") : FIRST_USE;
+      if (cmd === "add_team_vault") {
+        if (SCENE === "vault-add-https") return appError("Auth", "sign-in refused");
+        // UsabilityAutoAdd 1: the admins match the record, so the vault is added and the steps all tick.
+        if (SCENE === "vault-add-auto")
+          return {
+            type: "Added",
+            data: {
+              vault: TEAM,
+              steps: {
+                ...FIRST_USE,
+                recorded: { type: "Same", added_on: "work-laptop" },
+                steps: FIRST_USE.steps.map((s) => ({
+                  ...s,
+                  state: "Done",
+                  detail:
+                    s.state === "Current"
+                      ? "Added because its admins are the same as when it was added on work-laptop."
+                      : s.detail,
+                })),
+              },
+            },
+          };
+        // UsabilityAutoAdd 2: Sam is an admin the record doesn't hold.
+        if (SCENE === "vault-add-changed")
+          return {
+            type: "Trust",
+            data: {
+              ...FIRST_USE,
+              admins: [
+                ...FIRST_USE.admins,
+                { name: "Sam", device: "sam-laptop", fingerprint: "SHA256:Vb2r Kx8p Nw5t 3JdY", signed_anchor: false },
+              ],
+              recorded: { type: "Changed", added_on: "work-laptop", new_admins: ["SHA256:Vb2r Kx8p Nw5t 3JdY"] },
+            },
+          };
+        return { type: "Trust", data: FIRST_USE };
+      }
       if (cmd === "create_team_vault")
         return appError("NotEmpty", "that address isn't empty: choose an empty one, or clone it instead");
       if (cmd === "set_personal_remote") return appError("NotEmpty", "That address must be empty");

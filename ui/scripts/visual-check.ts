@@ -149,6 +149,9 @@ const SCENES: [string, number, number, string?][] = [
   ["vault-add-clone", 1400, 820],
   ["vault-add-stepper", 1400, 820],
   ["vault-add-https", 1400, 820],
+  // UsabilityAutoAdd: added without asking (the steps ticked, no button), and the admins changed (Sam is new).
+  ["vault-add-auto", 1400, 820],
+  ["vault-add-changed", 1400, 820],
   ["vault-create", 1400, 820],
   ["vault-create-fail", 1400, 820],
   ["vault-overview", 1400, 820],

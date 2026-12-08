@@ -574,6 +574,7 @@ mod tests {
             admins: vec![("priya".into(), "laptop".into(), FP.into())],
             me: None,
             anchor_signer: signer.map(str::to_owned),
+            anchor: crate::store::ChangeId("0".repeat(40)),
         };
         let t = pin_trust(v, &fu(Some(FP)), FP).unwrap();
         assert_eq!(t.admins, vec![FP.to_string()]);
