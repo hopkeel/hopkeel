@@ -38,6 +38,16 @@ function Row({ k, children }: Readonly<{ k?: string; children: ReactNode }>) {
   );
 }
 
+/** "Signs in as" when the server didn't name the account (R02): only a token's is asked, so the server decides. */
+const decides = (a: AuthDto) =>
+  `The server decides which account ${
+    a.type === "Token"
+      ? "the token belongs to"
+      : a.type === "CredentialHelper"
+        ? "git's credential helper signs in as"
+        : "the SSH key belongs to"
+  }.`;
+
 /** Vault settings (admin and member variants): the remote, certificate authority, pause, name and the danger zone. */
 export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const [s, setS] = useState<VaultSettingsDto | null>(null);
@@ -131,6 +141,16 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
             <span className="v-fp mono">{s.url}</span>
             <span className="dim small v-sub">To use another address, remove this vault and add it again.</span>
           </span>
+        </Row>
+        <Row k="Signs in as">
+          {s.account ? (
+            <span>
+              <b>{s.account}</b>
+              <span className="dim small v-sub">The account the repository sees for every change from this vault.</span>
+            </span>
+          ) : (
+            <span className="dim">{decides(s.auth)}</span>
+          )}
         </Row>
         <Row k="Sign in">
           <span>{signinText(s.auth)}</span>

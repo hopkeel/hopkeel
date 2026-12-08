@@ -870,14 +870,20 @@ const V_RESULTS: Record<string, unknown> = {
   vault_settings: {
     id: "7f3a9c1e-52b4-4d0a-9e61-b8c2d4a07e15",
     name: "Platform team",
-    url: TEAM.remote,
-    auth: SCENE === "owner-r2-helper" ? { type: "CredentialHelper" } : { type: "Identity", value: "i-git" },
+    url: SCENE === "owner-r2-signs-in-as" ? "https://git.example.com/platform/hopkeel-vault.git" : TEAM.remote,
+    auth:
+      SCENE === "owner-r2-helper"
+        ? { type: "CredentialHelper" }
+        : SCENE === "owner-r2-signs-in-as"
+          ? { type: "Token" }
+          : { type: "Identity", value: "i-git" },
     ca_pem: MEMBER ? "-----BEGIN CERTIFICATE-----" : null,
     paused: MEMBER,
     can_rename: !MEMBER,
     format: "version 1",
     ask_before_sending: SCENE === "owner-r2-settings",
     prefs_error: null,
+    account: SCENE === "owner-r2-signs-in-as" ? "priya-ops" : null,
   },
 };
 // Task 14b: Members & access (M3Members), the invite and join (M3Invite), Share my keys, the hopkeel:// confirms.

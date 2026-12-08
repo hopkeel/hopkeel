@@ -1,6 +1,7 @@
 import { useState, type Ref } from "react";
 import { copyText } from "../../../app/clipboard";
 import type { VaultSummaryDto } from "../../../bindings";
+import { useHosts } from "../../../state/hosts";
 import { useSettings } from "../../../state/tabs";
 import { Confirm } from "../../hosts/common";
 import { PERSONAL_COLOUR, vaultInk } from "../colours";
@@ -18,7 +19,8 @@ import { needs, problemOf, serverLine, stateLine, type FixId } from "./words";
 function ProblemBlock({ v, onDiscard }: Readonly<{ v: VaultSummaryDto; onDiscard: () => void }>) {
   // Which words were copied, so a note for another refusal's words never shows.
   const [copied, setCopied] = useState<{ said: string; ok: boolean } | null>(null);
-  const p = problemOf(v);
+  const key = useHosts((s) => s.identities.find((i) => v.sign_in?.type === "Identity" && i.id === v.sign_in.value));
+  const p = problemOf(v, key?.label);
   if (!p) return null;
   const copy = (said: string) =>
     copyText(said).then(

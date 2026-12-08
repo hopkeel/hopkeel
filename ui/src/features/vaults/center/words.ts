@@ -30,38 +30,66 @@ const AUTH = /sign[- ]?in|auth|denied|token|credential|permission|\b40[13]\b/i;
 const pushAuth = (v: VaultSummaryDto) =>
   v.state.type === "PushFailed" && v.state.kind === "Other" && AUTH.test(v.state.reason);
 
-/** What a recognised refusal means and what to do (board UsabilityRefused); null for one the server words alone.
- * A full Record, so a new kind fails the type check until it is worded here. */
-const REFUSED: Record<FailKindDto, { why: string; todo: string; fix: FixId } | null> = {
+/** What a recognised refusal means and what to do (board UsabilityRefused), with the account Hopkeel signs in as when
+ * the server named it (`a`), else in words that don't guess; null for one the server words alone. A full Record, so a
+ * new kind fails the type check until it is worded here. */
+const REFUSED: Record<
+  FailKindDto,
+  { why: (a: string | null) => string; todo: (a: string | null) => string; fix: FixId } | null
+> = {
   // Clears on its own: Hopkeel gets the new changes and sends again.
   Ahead: null,
   Protected: {
-    why: "The server only lets some accounts change main in this vault, and the one Hopkeel signs in with isn't one of them.",
-    todo: "Ask a maintainer of {repo} to let that account push to main, or sign in with an account that can.",
+    why: (a) =>
+      `The server only lets some accounts change main in this vault, and ${a ?? "the one Hopkeel signs in with"} isn't one of them.`,
+    todo: (a) =>
+      `Ask a maintainer of {repo} to let ${a ?? "that account"} push to main, or sign in with an account that can.`,
     fix: "settings",
   },
   NoWrite: {
-    why: "The account Hopkeel signs in with can read this repository but not change it.",
-    todo: "Ask a maintainer to give it write access, or sign in with an account that can.",
+    why: (a) => `${a ?? "The account Hopkeel signs in with"} can read this repository but not change it.`,
+    todo: () => "Ask a maintainer to give it write access, or sign in with an account that can.",
     fix: "settings",
   },
   ForcePush: {
-    why: "The server doesn't let anyone replace the history of main.",
-    todo: "Ask a maintainer to allow it for this account just for this, or restore on a computer whose account may.",
+    why: () => "The server doesn't let anyone replace the history of main.",
+    todo: (a) =>
+      `Ask a maintainer to allow it for ${a ?? "this account"} just for this, or restore on a computer whose account may.`,
     fix: "sync",
   },
   PushRule: {
-    why: "The server only takes changes made under certain emails, and Hopkeel's changes don't match.",
-    todo: "Ask a maintainer to relax the rule for this repository.",
+    why: () => "The server only takes changes made under certain emails, and Hopkeel's changes don't match.",
+    todo: () => "Ask a maintainer to relax the rule for this repository.",
     fix: "sync",
   },
   TooLarge: {
-    why: "One file in these changes is larger than the server allows{limit}.",
-    todo: "Remove the large file from the vault, or ask a maintainer to raise the limit.",
+    why: () => "One file in these changes is larger than the server allows{limit}.",
+    todo: () => "Remove the large file from the vault, or ask a maintainer to raise the limit.",
     fix: "sync",
   },
   Other: null,
 };
+
+/** Who Hopkeel signed in as, by method (board UsabilityRefused, "Who signed in, by method"). Only a token's account is
+ * known, from the server's who-am-I when the sign-in was set (R02); for any other sign-in the server decides. `keyName`:
+ * the Keychain identity's label. Null without a remote. */
+export function signedInAs(v: VaultSummaryDto, keyName?: string): string | null {
+  const a = v.sign_in;
+  if (!a) return null;
+  switch (a.type) {
+    case "Token":
+      return v.account
+        ? `Hopkeel signed in as ${v.account} with an access token.`
+        : "Hopkeel signed in with an access token; the server decides which account that token belongs to.";
+    case "Identity":
+      return `Hopkeel signed in with the SSH key ${keyName ?? "from the Keychain"}; the server decides which account that key belongs to.`;
+    case "Agent":
+      return "Hopkeel signed in with the keys your SSH agent offers; the server decides which account they belong to.";
+    case "CredentialHelper":
+      return "Hopkeel signed in through git's credential helper on this computer; the server decides which account that is.";
+  }
+}
+
 export function actionOf(v: VaultSummaryDto): VaultAct | null {
   const s = v.state.type;
   if (s === "Conflicts") return { to: "resolve", label: "Resolve…" };
@@ -106,7 +134,7 @@ const sentence = (s: string) => {
   return `${t.charAt(0).toUpperCase()}${t.slice(1)}${/[.!?]$/.test(t) ? "" : "."}`;
 };
 
-export function problemOf(v: VaultSummaryDto): Problem | null {
+export function problemOf(v: VaultSummaryDto, keyName?: string): Problem | null {
   const server = serverName(v.remote);
   const n = v.ready_to_send;
   const kept = (until: string) =>
@@ -138,19 +166,26 @@ export function problemOf(v: VaultSummaryDto): Problem | null {
       const r = REFUSED[s.kind];
       const took = `The repository didn't take your ${n > 0 ? changes(n) : "changes"}.`;
       const said = s.said ?? undefined;
+      const who = signedInAs(v, keyName);
       if (r) {
         const limit = /(\d+(?:\.\d+)?)\s*(MiB|MB)/.exec(said ?? "");
-        const why = r.why.replace("{limit}", limit ? ` (the server said ${limit[1]} ${limit[2]})` : "");
+        const a = v.sign_in?.type === "Token" ? (v.account ?? null) : null;
+        const why = r.why(a).replace("{limit}", limit ? ` (the server said ${limit[1]} ${limit[2]})` : "");
         return {
           title: took,
-          safe: `${why} ${r.todo.replace("{repo}", repoLabel(v.remote))} ${n > 0 ? "Your changes are kept here and go out at the next sync after that." : "Nothing is lost."}`,
+          safe: `${why} ${who ? `${who} ` : ""}${r.todo(a).replace("{repo}", repoLabel(v.remote))} ${n > 0 ? "Your changes are kept here and go out at the next sync after that." : "Nothing is lost."}`,
           fix: r.fix === "settings" ? { id: "settings", label: "Change sign-in…" } : { id: "sync", label: "Sync now" },
           ...(said ? { said } : { details: s.reason }),
         };
       }
       // Not recognised, but the server said why: its words, in full.
       if (said && !pushAuth(v))
-        return { title: took, safe: kept("once the server takes them"), fix: { id: "sync", label: "Sync now" }, said };
+        return {
+          title: took,
+          safe: `${who ? `${who} ` : ""}${kept("once the server takes them")}`,
+          fix: { id: "sync", label: "Sync now" },
+          said,
+        };
       return pushAuth(v)
         ? {
             title: sentence(s.reason),
