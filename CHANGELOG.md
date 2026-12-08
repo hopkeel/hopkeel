@@ -58,6 +58,9 @@ All notable changes to Hopkeel are recorded here. The format follows
 
 ### Fixed
 
+- **Removing a team vault from one computer leaves it on your others.** Its line in your list and
+  the access token your other devices sign in with now stay; only this computer's copy goes.
+
 - **The picked option is clear in the light theme.** In choices such as "Git credential helper"
   and "Sealed token", the selected one was hard to tell apart on a light background. It now has a
   tint and a line under it.

@@ -1616,25 +1616,16 @@ impl AppState {
             }
             let mut reg = Registry::load(&self.paths.registry)?;
             let entry = reg.get(id).cloned();
-            let mut list = u.vaults.personal().team_list()?;
-            list.retain(|l| l.id != id);
-            u.vaults.personal_mut().batch(
-                |_| "vaults: remove team vault".to_string(),
-                |v| {
-                    if let Some(Auth::Token { secret }) = entry.as_ref().map(|e| &e.auth) {
-                        v.delete_secret(*secret)?;
-                    }
-                    // The listing goes for every device, so the token they share goes with it.
-                    if let Some(shared) = v.token_of(&id)? {
-                        if !matches!(entry.as_ref().map(|e| &e.auth), Some(Auth::Token { secret }) if *secret == shared) {
-                            v.delete_secret(shared)?;
-                        }
-                        v.set_token_of(&id, None)?;
-                    }
-                    v.put_team_list(&list)?;
-                    Ok(())
-                },
-            )?;
+            // "Remove from this computer": the person's other devices keep the vault, so its line in
+            // the personal vault's team list stays, and so does every token they may sign in with.
+            // This computer's own copy goes only when no device names it.
+            if let Some(Auth::Token { secret }) = entry.as_ref().map(|e| &e.auth) {
+                let secret = *secret;
+                let named = u.vaults.personal().tokens_of(&id)?;
+                if !named.contains(&secret) {
+                    u.vaults.personal_mut().delete_secret(secret)?;
+                }
+            }
             reg.vaults.retain(|e| e.id != id);
             reg.save(&self.paths.registry)?;
             VaultPrefs::forget(&self.paths.registry, id);
@@ -3357,9 +3348,23 @@ pub(crate) mod tests {
             e.message, "enter the access token",
             "an unlisted vault still asks"
         );
+        // Removing it from this computer leaves it on the person's other devices: the team-list line
+        // and the named token stay.
         s.remove_vault(v.id.clone()).unwrap();
-        let named = s.with(|u| Ok(u.vaults.personal().token_of(&vid)?)).unwrap();
-        assert_eq!(named, None);
+        let (named, listed) = s
+            .with(|u| {
+                let p = u.vaults.personal();
+                Ok((
+                    p.token_of(&vid)?,
+                    p.team_list()?.iter().any(|l| l.id == vid),
+                ))
+            })
+            .unwrap();
+        assert!(
+            named.is_some(),
+            "the token other devices sign in with stays"
+        );
+        assert!(listed, "the vault stays listed for the other devices");
     }
 
     /// A trusted remote whose tree names a vault already on this computer (or another vault than
@@ -3698,19 +3703,23 @@ pub(crate) mod tests {
             .with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys).is_err()))
             .unwrap());
         let secret = second;
-        // Removing the vault deletes its sealed token and its local files, never the remote.
+        // Removing the vault deletes its local files, never the remote; the token stays for the
+        // person's other devices, which still list it.
         s.remove_vault(team.id.clone()).unwrap();
         assert!(s
-            .with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys).is_err()))
+            .with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys).is_ok()))
             .unwrap());
         assert_eq!(s.list_vaults().unwrap().len(), 1);
         assert!(Registry::load(&s.paths.registry).unwrap().vaults.is_empty());
         assert!(!s.paths.teams.join(&team.id).exists());
         assert!(!s.paths.trust.join(format!("{}.toml", team.id)).exists());
-        assert!(s
-            .with(|u| Ok(u.vaults.personal().team_list()?))
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            s.with(|u| Ok(u.vaults.personal().team_list()?))
+                .unwrap()
+                .len(),
+            1,
+            "still listed for the person's other devices"
+        );
         assert!(std::path::Path::new(&url).join("HEAD").exists());
         let pid = pv(&s);
         assert_eq!(s.remove_vault(pid).unwrap_err().kind, "InvalidInput");
