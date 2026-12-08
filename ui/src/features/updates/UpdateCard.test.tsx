@@ -11,7 +11,10 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { commands } from "../../bindings";
+import { useSessions, type Session } from "../../state/sessions";
 import { useSettings } from "../../state/tabs";
+import { useUi } from "../../state/ui";
+import { useEdits } from "../files/useEdits";
 import { AboutUpdates, checkedWhen } from "./AboutUpdates";
 import { UpdateCard } from "./UpdateCard";
 import { LATER_KEY, checkNow, useUpdates, watchUpdates } from "./updates";
@@ -31,6 +34,9 @@ beforeEach(() => {
     later: null,
   });
   useSettings.setState({ restoreTabs: true });
+  useUi.setState({ editorDirty: null });
+  useEdits.setState({ rows: {} });
+  useSessions.setState({ sessions: {} });
   vi.mocked(commands.checkUpdate).mockResolvedValue(READY);
 });
 
@@ -154,5 +160,38 @@ it("the_card_says_tabs_reconnect_only_when_restore_open_tabs_is_on", async () =>
     "Nothing installs until you choose Install and restart. Open tabs reconnect after the restart.",
   );
   act(() => useSettings.setState({ restoreTabs: false }));
+  expect(note().textContent).toBe("Nothing installs until you choose Install and restart.");
+});
+
+it("unsaved_work_blocks_install_until_it_is_saved_or_closed", async () => {
+  await act(() => checkNow());
+  useUi.setState({ editorDirty: "web-01" });
+  render(<UpdateCard />);
+  const button = () => screen.getByRole("button", { name: "Install and restart" });
+  expect(screen.getByText("Save or close web-01 first.")).toBeInTheDocument();
+  expect(button()).toBeDisabled();
+  // A file being edited in a local app counts too.
+  act(() => {
+    useUi.setState({ editorDirty: null });
+    useEdits.setState({ rows: { k: { tabId: "t", name: "nginx.conf", editId: "e", note: "", stopping: false } } });
+  });
+  expect(screen.getByText("Save or close nginx.conf first.")).toBeInTheDocument();
+  expect(button()).toBeDisabled();
+  act(() => useEdits.setState({ rows: {} }));
+  expect(screen.queryByText(/^Save or close/)).toBeNull();
+  expect(button()).toBeEnabled();
+});
+
+it("the_card_says_open_sessions_will_close_only_while_one_is_open", async () => {
+  await act(() => checkNow());
+  useSettings.setState({ restoreTabs: false });
+  render(<UpdateCard />);
+  const note = () => screen.getByText(/^Nothing installs until you choose Install and restart\./);
+  expect(note().textContent).toBe("Nothing installs until you choose Install and restart.");
+  // why: only the state matters to the card; the rest of a Session is irrelevant here.
+  const up = { state: "up" } as Session;
+  act(() => useSessions.setState({ sessions: { a: up } }));
+  expect(note().textContent).toBe("Nothing installs until you choose Install and restart. Open sessions will close.");
+  act(() => useSessions.setState({ sessions: { a: { ...up, state: "closed" } } }));
   expect(note().textContent).toBe("Nothing installs until you choose Install and restart.");
 });

@@ -4,6 +4,7 @@
 import type { UpdateCheck } from "../bindings";
 import { useUpdates } from "../features/updates/updates";
 import { LAST_KEY } from "../features/updates/whatsNewState";
+import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
 import { useUi } from "../state/ui";
 
@@ -63,6 +64,14 @@ export function updateScene(scene: string): Scene | null {
   if (scene === "update-ready" || scene === "update-ready-no-restore") {
     useSettings.setState({ restoreTabs: scene === "update-ready" });
     return { focus: null, after: (ready) => when(".upd-card", () => settled(ready)) };
+  }
+  // A session is up (the card says it will close) and a host editor has unsaved changes (Install and restart waits).
+  if (scene === "update-ready-busy") {
+    const s = useSessions.getState();
+    const id = s.open({ quick: "root@web-01" }, "web-01");
+    s.markUp(id, "b-upd");
+    useUi.setState({ editorDirty: "web-01" });
+    return { focus: id, after: (ready) => when(".upd-card", () => settled(ready)) };
   }
   if (scene === "update-installing")
     return {
