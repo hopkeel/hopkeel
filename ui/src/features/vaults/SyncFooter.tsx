@@ -5,6 +5,7 @@ import { Icon } from "../../app/icons";
 import { useHosts } from "../../state/hosts";
 import { requestEditor } from "../../state/ui";
 import { Confirm } from "../hosts/common";
+import { andList } from "../settings/DeviceDialogs";
 import { dropConflicts, loadConflicts, openResolve, useConflicts } from "./conflicts/store";
 import { Dot } from "./Dot";
 import { openSyncCenter } from "./center/store";
@@ -25,9 +26,9 @@ function FooterNotes({ v }: Readonly<{ v: VaultSummaryDto }>) {
   return (
     <>
       {/* Board UsabilityTokenFollows 3: synced from the personal vault, on every device until the token is replaced. */}
-      {v.token_readable_by && (
+      {v.token_readable_by && v.token_readable_by.length > 0 && (
         <p className="v-fnote" role="status">
-          <span>Replace the access token: {v.token_readable_by} could open it.</span>
+          <span>Replace the access token: {andList(v.token_readable_by)} could open it.</span>
         </p>
       )}
       {v.ready_to_send > 0 && (

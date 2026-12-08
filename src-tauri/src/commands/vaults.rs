@@ -193,11 +193,12 @@ pub struct VaultSummaryDto {
     /// Syncs over https through the system git credential helper, which background rounds can't
     /// use: "Sign in to sync" until a token is added.
     pub helper_sign_in: bool,
-    /// A revoked device of this person could open this team vault's access token: its name, until
-    /// the token is replaced on any of their devices (board UsabilityTokenFollows 3).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Revoked devices of this person that could open a token still named for this team vault, by
+    /// name, until that token is replaced on any of their devices (board UsabilityTokenFollows 3).
+    /// Left out when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
-    pub token_readable_by: Option<String>,
+    pub token_readable_by: Vec<String>,
 }
 
 /// Why a vault is read-only here, in words for the user.
@@ -653,9 +654,11 @@ fn summary(
         refused: None,
         helper_sign_in: entry.is_some_and(|e| e.auth == Auth::CredentialHelper),
         replace_remote: personal && replace_pending(v),
-        token_readable_by: (!personal)
-            .then(|| u.vaults.personal().token_note(&v.id()).ok().flatten())
-            .flatten(),
+        token_readable_by: if personal {
+            vec![]
+        } else {
+            u.vaults.personal().token_notes(&v.id()).unwrap_or_default()
+        },
         read_only_reason,
         id: v.id().to_string(),
         name: v.name().to_owned(),
@@ -1840,10 +1843,9 @@ impl AppState {
                     names.retain(|t| Some(*t) != was);
                     names.extend(now.filter(|n| !names.contains(n)));
                     v.set_tokens_of(&id, &names)?;
-                    // A new token ends the note that a revoked device could open the old one.
-                    if matches!(signin, Signin::Token(_)) || v.token_note(&id)?.is_none() {
-                        v.clear_token_note(&id)?;
-                    }
+                    // A note ends only with its own token: one still named (pending elsewhere, or
+                    // never this computer's) keeps its note.
+                    v.tidy_token_notes(&id)?;
                     for l in list.iter_mut().filter(|l| l.id == id) {
                         l.name = name.clone();
                         l.auth_kind = auth.kind().to_owned();
@@ -1992,9 +1994,7 @@ impl AppState {
                 |_| "vaults: choose a team vault's token".to_string(),
                 |v| {
                     v.set_token_of(&id, Some(&pick))?;
-                    if v.token_note(&id)?.is_none() {
-                        v.clear_token_note(&id)?;
-                    }
+                    v.tidy_token_notes(&id)?;
                     let others: std::collections::BTreeSet<EntityId> = named
                         .iter()
                         .chain(own.as_ref())
@@ -3277,6 +3277,84 @@ pub(crate) mod tests {
         assert!(s
             .choose_token(v.id.clone(), EntityId::new().to_string())
             .is_err());
+    }
+
+    /// Review 2026-12-07: a note that a revoked device could open a token ends only with that token.
+    /// X and Y both pending, the note on X: replacing on the computer that signs in with Y keeps X's
+    /// note (X is still named and may yet be chosen); replacing on a computer that signs in without
+    /// a token keeps it too; it ends once X itself is replaced.
+    #[tokio::test]
+    async fn a_replace_ends_only_the_note_on_the_token_it_replaced() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let mut f = form(&url);
+        f.auth = AuthDto::Token;
+        f.token = Some("y-value".into());
+        let v = s.create_team_vault(emitter(), "T".into(), f).await.unwrap();
+        let vid = parse_id(&v.id).unwrap();
+        let notes = |s: &AppState| {
+            s.list_vaults()
+                .unwrap()
+                .into_iter()
+                .find(|d| d.id == v.id)
+                .unwrap()
+                .token_readable_by
+        };
+        let settings = |auth: AuthDto, token: Option<&str>| VaultSettingsForm {
+            name: "T".into(),
+            auth,
+            token: token.map(str::to_owned),
+            ca_pem: None,
+            paused: false,
+        };
+        // Another device's X is pending beside this computer's Y; old-laptop could open X.
+        let x = s
+            .with(|u| {
+                let r = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+                let p = u.vaults.personal_mut();
+                let (x, _) = p.put_secret("x-value".to_string().into(), &r)?;
+                p.add_token_of(&vid, &x)?;
+                p.put_token_note(&vid, &x, &EntityId::new(), "old-laptop")?;
+                Ok(x)
+            })
+            .unwrap();
+        assert_eq!(notes(&s), ["old-laptop"]);
+        s.put_vault_settings(v.id.clone(), settings(AuthDto::Token, Some("y-new")))
+            .unwrap();
+        assert_eq!(notes(&s), ["old-laptop"], "X is still named");
+        // This computer signs in without a token now; a new one typed here still leaves X named.
+        s.put_vault_settings(v.id.clone(), settings(AuthDto::Agent, None))
+            .unwrap();
+        s.put_vault_settings(v.id.clone(), settings(AuthDto::Token, Some("z-new")))
+            .unwrap();
+        assert_eq!(notes(&s), ["old-laptop"], "a non-token computer's replace");
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().tokens_of(&vid)?.contains(&x)))
+            .unwrap());
+        // X itself is replaced (here, the person keeps another): the note ends, its file too.
+        let keep = s
+            .with(|u| Ok(u.vaults.personal().tokens_of(&vid)?))
+            .unwrap()
+            .into_iter()
+            .find(|t| *t != x)
+            .unwrap();
+        s.choose_token(v.id.clone(), keep.to_string()).unwrap();
+        assert!(notes(&s).is_empty());
+        let dir = s.paths.vault.join(hopkeel_core::vault::TOKEN_NOTE_DIR);
+        assert!(walk(&dir).is_empty(), "no note file left: {:?}", walk(&dir));
+    }
+
+    /// Files under `dir`, recursively (empty when it is missing).
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                out.extend(walk(&e.path()));
+            } else {
+                out.push(e.path());
+            }
+        }
+        out
     }
 
     /// Owner ruling S(c): the token the personal vault names for a team vault is the one every

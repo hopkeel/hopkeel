@@ -84,8 +84,11 @@ it("ready_to_send_line_opens_the_sync_center_and_changes_came_in_opens_activity"
 });
 
 it("a_token_a_revoked_device_could_open_is_noted_in_the_footer_until_replaced", () => {
-  show({ type: "UpToDate" }, { token_readable_by: "old-laptop" });
+  show({ type: "UpToDate" }, { token_readable_by: ["old-laptop"] });
   expect(screen.getByText("Replace the access token: old-laptop could open it.")).toBeInTheDocument();
+  cleanup();
+  show({ type: "UpToDate" }, { token_readable_by: ["old-laptop", "spare-pc"] });
+  expect(screen.getByText("Replace the access token: old-laptop and spare-pc could open it.")).toBeInTheDocument();
   cleanup();
   show({ type: "UpToDate" });
   expect(screen.queryByText(/Replace the access token/)).toBeNull();

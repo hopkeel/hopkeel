@@ -90,15 +90,36 @@ pub struct TeamListing {
 pub const TOKEN_DIR: &str = ".hopkeel/tokens";
 
 /// Where the personal vault says a team vault's access token was readable by a device since revoked
-/// (board UsabilityTokenFollows 3): `<vault>.toml`, the device's name and the token's id, never a
-/// value. Synced, so every device of the person shows it; apart from [`TEAM_LIST_FILE`] for the same
-/// reason as [`TOKEN_DIR`].
+/// (board UsabilityTokenFollows 3): `<vault>/<secret>/<device>.toml` holding the device's name, never
+/// a value. Synced, so every device of the person shows it. One file per token and revoked device, so
+/// two revokes before a sync, or a revoke racing a replace, add or remove different files and never
+/// conflict; apart from [`TEAM_LIST_FILE`] for the same reason as [`TOKEN_DIR`].
 pub const TOKEN_NOTE_DIR: &str = ".hopkeel/token-notes";
 
 #[derive(Serialize, Deserialize)]
 struct TokenNote {
     device: String,
-    secret: EntityId,
+}
+
+/// The ids named by the entries of `dir` (`<id>` or `<id>.toml`); none when it is missing.
+fn ids_in(dir: &Path, suffix: &str) -> Result<Vec<EntityId>> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = vec![];
+    for e in rd {
+        let name = e?.file_name().to_string_lossy().into_owned();
+        if let Some(id) = name
+            .strip_suffix(suffix)
+            .and_then(|n| n.parse::<EntityId>().ok())
+        {
+            out.push(id);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -1039,41 +1060,59 @@ impl Vault {
         Ok(paths)
     }
 
-    fn token_note_path(vault: &EntityId) -> PathBuf {
-        Path::new(TOKEN_NOTE_DIR).join(format!("{vault}.toml"))
-    }
-
-    /// The device named by `vault`'s token note, while the token it names is still `vault`'s:
-    /// replacing the token, on any device, ends it.
-    pub fn token_note(&self, vault: &EntityId) -> Result<Option<String>> {
-        let rel = Self::token_note_path(vault);
-        if !self.guard.occupied(&rel) {
-            return Ok(None);
+    /// Every token note of `vault`: (token, revoked device, the device's name).
+    fn token_note_files(&self, vault: &EntityId) -> Result<Vec<(EntityId, EntityId, String)>> {
+        let dir = Path::new(TOKEN_NOTE_DIR).join(vault.to_string());
+        let mut out = vec![];
+        for secret in ids_in(&self.guard.root.join(&dir), "")? {
+            let sdir = dir.join(secret.to_string());
+            for device in ids_in(&self.guard.root.join(&sdir), ".toml")? {
+                let rel = sdir.join(format!("{device}.toml"));
+                let name = String::from_utf8(self.guard.read(&rel)?)
+                    .ok()
+                    .and_then(|t| toml::from_str::<TokenNote>(&t).ok())
+                    .map(|n| n.device)
+                    .unwrap_or_default();
+                out.push((secret, device, name));
+            }
         }
-        let Some(note) = String::from_utf8(self.guard.read(&rel)?)
-            .ok()
-            .and_then(|t| toml::from_str::<TokenNote>(&t).ok())
-        else {
-            return Ok(None);
-        };
-        Ok(self
-            .tokens_of(vault)?
-            .contains(&note.secret)
-            .then_some(note.device))
+        Ok(out)
     }
 
-    /// Note that `device`, now revoked, could open `secret`, `vault`'s token, and commit it (joins
-    /// an open batch). Nothing is written when the note already says so.
+    /// The revoked devices that could open a token still named as `vault`'s, by name, sorted and
+    /// once each. A note lapses when its own token is no longer named (replaced on any device).
+    pub fn token_notes(&self, vault: &EntityId) -> Result<Vec<String>> {
+        let notes = self.token_note_files(vault)?;
+        // No notes (the usual case): the token names, which index the whole vault, are not read.
+        if notes.is_empty() {
+            return Ok(vec![]);
+        }
+        let named = self.tokens_of(vault)?;
+        let mut out: Vec<String> = notes
+            .into_iter()
+            .filter(|(s, _, n)| named.contains(s) && !n.is_empty())
+            .map(|(_, _, n)| n)
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    /// Note that `device` (`name`), now revoked, could open `secret`, a token of `vault`, and commit
+    /// it (joins an open batch). Nothing is written when the note is already there.
     pub fn put_token_note(
         &mut self,
         vault: &EntityId,
         secret: &EntityId,
-        device: &str,
+        device: &EntityId,
+        name: &str,
     ) -> Result<Vec<PathBuf>> {
-        let rel = Self::token_note_path(vault);
+        let rel = Path::new(TOKEN_NOTE_DIR)
+            .join(vault.to_string())
+            .join(secret.to_string())
+            .join(format!("{device}.toml"));
         let body = toml::to_string(&TokenNote {
-            device: device.to_owned(),
-            secret: *secret,
+            device: name.to_owned(),
         })
         .map_err(|e| CoreError::Parse(e.to_string()))?;
         if self.guard.occupied(&rel) && self.guard.read(&rel)? == body.as_bytes() {
@@ -1089,21 +1128,28 @@ impl Vault {
         )
     }
 
-    /// Drop `vault`'s token note (its token was replaced), and commit it (joins an open batch).
-    /// Nothing is written when there is none.
-    pub fn clear_token_note(&mut self, vault: &EntityId) -> Result<Vec<PathBuf>> {
-        let rel = Self::token_note_path(vault);
-        if !self.guard.occupied(&rel) {
+    /// Drop `vault`'s token notes whose token is no longer named (it was replaced), and commit it
+    /// (joins an open batch). A note on a token still named stays, whoever replaced another.
+    pub fn tidy_token_notes(&mut self, vault: &EntityId) -> Result<Vec<PathBuf>> {
+        let notes = self.token_note_files(vault)?;
+        if notes.is_empty() {
             return Ok(vec![]);
         }
-        self.guard.writable()?;
-        self.guard.remove(&rel)?;
-        self.commit(
-            "vaults",
-            "update",
-            vec![rel],
-            Some("team vault token".into()),
-        )
+        let named = self.tokens_of(vault)?;
+        let dir = Path::new(TOKEN_NOTE_DIR).join(vault.to_string());
+        let mut paths = vec![];
+        for (secret, device, _) in notes.into_iter().filter(|n| !named.contains(&n.0)) {
+            self.guard.writable()?;
+            let rel = dir.join(secret.to_string()).join(format!("{device}.toml"));
+            self.guard.remove(&rel)?;
+            paths.extend(self.commit(
+                "vaults",
+                "update",
+                vec![rel],
+                Some("team vault token".into()),
+            )?);
+        }
+        Ok(paths)
     }
 
     /// Rename the vault (its `vault.toml` name) and commit it. In a team vault only an admin's
