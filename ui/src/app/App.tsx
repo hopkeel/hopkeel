@@ -74,6 +74,10 @@ import { rememberClosed, watchUnseen } from "./sessionMarks";
 import { watchTasks } from "../features/session/finished";
 import { FinishedToast } from "../features/session/FinishedToast";
 import { ToastHost } from "./ToastHost";
+import { UpdateCard } from "../features/updates/UpdateCard";
+import { WhatsNew } from "../features/updates/WhatsNew";
+import { watchUpdates } from "../features/updates/updates";
+import { noteFirstStatus, showOnLaunch } from "../features/updates/whatsNew";
 import { watchVaultColours } from "../features/vaults/colours";
 import { setSetting, useSettings } from "../state/tabs";
 import { runCommand } from "../features/palette/commands";
@@ -165,6 +169,8 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   useEffect(watchUnseen, []);
   // Running commands' clock, idle fallback and finished notices (Task 21).
   useEffect(watchTasks, []);
+  // What's new, once, on the first unlock after an update.
+  useEffect(showOnLaunch, []);
   // The open vault was removed: Personal comes into view, and is remembered (only against a loaded list, never the
   // empty one at unlock).
   useEffect(
@@ -312,8 +318,10 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <BroadcastDialog />
       <PasteDialog />
       <ToastHost>
+        <UpdateCard />
         <FinishedToast />
       </ToastHost>
+      <WhatsNew />
     </div>
   );
 }
@@ -350,7 +358,13 @@ export function App() {
   // Shown on the passphrase screen after two-step unlock sent the user back to it.
   const [notice, setNotice] = useState<string | null>(null);
   const load = useCallback(() => {
-    commands.appStatus().then(setStatus, () => setFailed(true));
+    commands.appStatus().then(
+      (s) => {
+        noteFirstStatus(s);
+        setStatus(s);
+      },
+      () => setFailed(true),
+    );
   }, []);
   const refresh = () => {
     setFailed(false);
@@ -358,6 +372,8 @@ export function App() {
   };
   useEffect(load, [load]);
   useEffect(() => guardExternalDrops(document), []);
+  // The release feed, at launch and once a day; nothing installs without the person's click.
+  useEffect(watchUpdates, []);
   const [palette, setPalette] = useState(false);
   useEffect(() => {
     useUi.setState({

@@ -56,6 +56,7 @@ it("reset_lists_the_losses_needs_reset_typed_then_reloads", async () => {
   const reload = vi.fn();
   vi.stubGlobal("location", { ...window.location, reload });
   vi.mocked(commands.resetComputer).mockResolvedValue({ at: 1, until: 2 });
+  localStorage.clear();
   localStorage.setItem("hopkeel.theme", "dark");
   localStorage.setItem("other", "kept");
   render(<ResetSection />);

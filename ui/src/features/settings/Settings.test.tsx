@@ -186,7 +186,7 @@ it("About shows the version from the Tauri config and the licence", async () => 
   render(<Settings />);
   await userEvent.click(screen.getByRole("button", { name: "About" }));
   expect(screen.getByRole("button", { name: "About" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByText(/^\d+\.\d+\.\d+/)).toBeInTheDocument();
+  expect(screen.getByText(`Hopkeel ${APP_VERSION}`)).toBeInTheDocument();
   expect(screen.getByText("Apache-2.0")).toBeInTheDocument();
 });
 
