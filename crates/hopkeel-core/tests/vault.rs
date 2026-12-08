@@ -2657,33 +2657,39 @@ mod team_open {
         assert!(p.load_errors().is_empty());
     }
 
-    /// Which sealed secret is each team vault's token (owner ruling S(c)): ids only, unchanged when
-    /// already so, and a field a later build adds is tolerated (the team list denies them).
+    /// Which sealed secret is each team vault's token (owner ruling S(c)): ids only, one file each,
+    /// so two devices naming theirs leave two names (the person's choice), never a conflict.
     #[test]
-    fn the_team_vault_token_list_names_secrets_only() {
+    fn the_team_vault_token_names_are_ids_only_one_file_each() {
         let (dp, mut p) = new_vault();
         let (team, other) = (EntityId::new(), EntityId::new());
+        let (mine, theirs) = (EntityId::new(), EntityId::new());
         assert_eq!(p.token_of(&team).unwrap(), None);
-        let secret = EntityId::new();
-        assert!(!p.set_token_of(&team, Some(&secret)).unwrap().is_empty());
+        assert!(!p.add_token_of(&team, &mine).unwrap().is_empty());
         assert!(
-            p.set_token_of(&team, Some(&secret)).unwrap().is_empty(),
+            p.add_token_of(&team, &mine).unwrap().is_empty(),
             "no change, no commit"
         );
-        let p2 = reopen(&dp);
-        assert_eq!(p2.token_of(&team).unwrap(), Some(secret));
-        assert_eq!(p2.token_of(&other).unwrap(), None);
-        let file =
-            std::fs::read_to_string(dp.path().join(hopkeel_core::vault::TOKEN_LIST_FILE)).unwrap();
-        std::fs::write(
-            dp.path().join(hopkeel_core::vault::TOKEN_LIST_FILE),
-            format!("{file}later = 1\n[[token]]\nvault = \"{other}\"\nsecret = \"{secret}\"\nnote = \"x\"\n"),
-        )
-        .unwrap();
-        let mut p = reopen(&dp);
-        assert_eq!(p.token_of(&other).unwrap(), Some(secret));
-        p.set_token_of(&team, None).unwrap();
+        assert_eq!(reopen(&dp).token_of(&team).unwrap(), Some(mine));
+        // Another device named its own: two names, no single token until the person picks.
+        p.add_token_of(&team, &theirs).unwrap();
+        let mut both = vec![mine, theirs];
+        both.sort();
+        assert_eq!(p.tokens_of(&team).unwrap(), both);
         assert_eq!(p.token_of(&team).unwrap(), None);
-        assert_eq!(p.token_of(&other).unwrap(), Some(secret));
+        p.set_token_of(&team, Some(&theirs)).unwrap();
+        assert_eq!(p.tokens_of(&team).unwrap(), vec![theirs]);
+        assert_eq!(p.token_of(&other).unwrap(), None);
+        let dir = dp
+            .path()
+            .join(hopkeel_core::vault::TOKEN_DIR)
+            .join(team.to_string());
+        assert_eq!(
+            std::fs::read(dir.join(format!("{theirs}.toml"))).unwrap(),
+            b""
+        );
+        p.set_token_of(&team, None).unwrap();
+        assert!(p.tokens_of(&team).unwrap().is_empty());
+        assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
     }
 }

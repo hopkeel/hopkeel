@@ -118,6 +118,8 @@ const COMMANDS: &[&str] = &[
     "trust_first_use",
     "cancel_vault_setup",
     "remove_vault",
+    "token_moves",
+    "choose_token",
     "vault_overview",
     "vault_settings",
     "put_vault_settings",

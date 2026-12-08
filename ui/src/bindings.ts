@@ -220,6 +220,8 @@ export const commands = {
 	trustFirstUse: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("trust_first_use", { vaultId }, options),
 	cancelVaultSetup: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_vault_setup", { vaultId }, options),
 	removeVault: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_vault", { vaultId }, options),
+	tokenMoves: (options?: InvokeOptions) => __TAURI_INVOKE<TokenMovesDto>("token_moves", undefined, options),
+	chooseToken: (vaultId: string, secret: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("choose_token", { vaultId, secret }, options),
 	vaultOverview: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultOverviewDto>("vault_overview", { vaultId }, options),
 	vaultSettings: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultSettingsDto>("vault_settings", { vaultId }, options),
 	putVaultSettings: (vaultId: string, form: VaultSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_vault_settings", { vaultId, form }, options),
@@ -2238,6 +2240,25 @@ export type TerminalForm = {
 	font_size: number | null,
 	encoding: string | null,
 	term: string | null,
+};
+
+/**  One vault with more than one token named: its choices, this computer's first. */
+export type TokenChoiceDto = {
+	vault_id: string,
+	name: string,
+	/**  Secret ids (never a value); the first is this computer's when it holds one. */
+	tokens: string[],
+	this_computer: string | null,
+};
+
+/**
+ *  Owner ruling S(c): what moving this computer's access tokens over to all the person's devices
+ *  did, and the vaults where two devices hold different tokens and the person picks one.
+ */
+export type TokenMovesDto = {
+	/**  Vaults whose token this computer named for every device just now ("now follow you"). */
+	moved: string[],
+	choose: TokenChoiceDto[],
 };
 
 export type TotpAlgorithm = "Sha1" | "Sha256" | "Sha512";

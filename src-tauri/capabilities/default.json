@@ -136,6 +136,8 @@
     "allow-trust-first-use",
     "allow-cancel-vault-setup",
     "allow-remove-vault",
+    "allow-token-moves",
+    "allow-choose-token",
     "allow-vault-overview",
     "allow-vault-settings",
     "allow-put-vault-settings",

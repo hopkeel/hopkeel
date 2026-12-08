@@ -139,6 +139,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vaults::trust_first_use,
             vaults::cancel_vault_setup,
             vaults::remove_vault,
+            vaults::token_moves,
+            vaults::choose_token,
             vaults::vault_overview,
             vaults::vault_settings,
             vaults::put_vault_settings,

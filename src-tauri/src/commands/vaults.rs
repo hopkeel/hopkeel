@@ -337,6 +337,25 @@ pub struct VaultSettingsForm {
     pub paused: bool,
 }
 
+/// Owner ruling S(c): what moving this computer's access tokens over to all the person's devices
+/// did, and the vaults where two devices hold different tokens and the person picks one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct TokenMovesDto {
+    /// Vaults whose token this computer named for every device just now ("now follow you").
+    pub moved: Vec<String>,
+    pub choose: Vec<TokenChoiceDto>,
+}
+
+/// One vault with more than one token named: its choices, this computer's first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct TokenChoiceDto {
+    pub vault_id: String,
+    pub name: String,
+    /// Secret ids (never a value); the first is this computer's when it holds one.
+    pub tokens: Vec<String>,
+    pub this_computer: Option<String>,
+}
+
 /// Sign-in as the commands hold it: a token is secret from receipt on.
 #[derive(Clone)]
 pub enum Signin {
@@ -1839,6 +1858,117 @@ impl AppState {
         })
     }
 
+    /// Owner ruling S(c), on this computer: a token none of the person's devices named yet is named
+    /// for all of them; a token another device named alone replaces this computer's own copy; two
+    /// or more named come back for the person to choose. One commit for the whole pass.
+    pub fn token_moves(&self) -> Result<TokenMovesDto> {
+        self.with(|u| {
+            let mut reg = Registry::load(&self.paths.registry)?;
+            let personal = u.vaults.personal().id();
+            let mut out = TokenMovesDto {
+                moved: vec![],
+                choose: vec![],
+            };
+            let mut adopt = vec![];
+            let names: Vec<(EntityId, String)> = u
+                .vaults
+                .personal()
+                .team_list()?
+                .into_iter()
+                .map(|l| (l.id, l.name))
+                .collect();
+            let name_of = |id: EntityId| {
+                names
+                    .iter()
+                    .find(|n| n.0 == id)
+                    .map(|n| n.1.clone())
+                    .or_else(|| u.vaults.get(id).map(|v| v.vault.name().to_owned()))
+                    .unwrap_or_default()
+            };
+            let mut plan = vec![];
+            for e in reg.vaults.iter().filter(|e| e.id != personal) {
+                let Auth::Token { secret: own } = e.auth else {
+                    continue;
+                };
+                let named = u.vaults.personal().tokens_of(&e.id)?;
+                plan.push((e.id, own, named, name_of(e.id)));
+            }
+            let p = u.vaults.personal_mut();
+            p.batch(
+                |_| "vaults: team vault tokens follow you".to_string(),
+                |v| {
+                    for (id, own, named, name) in &plan {
+                        match named.as_slice() {
+                            [] => {
+                                v.add_token_of(id, own)?;
+                                out.moved.push(name.clone());
+                            }
+                            [one] if one == own => {}
+                            [one] if !named.contains(own) => adopt.push((*id, *own, *one)),
+                            _ => {
+                                let mut tokens: Vec<String> =
+                                    named.iter().map(ToString::to_string).collect();
+                                let this = named.contains(own).then(|| own.to_string());
+                                if let Some(t) = &this {
+                                    tokens.retain(|x| x != t);
+                                    tokens.insert(0, t.clone());
+                                }
+                                out.choose.push(TokenChoiceDto {
+                                    vault_id: id.to_string(),
+                                    name: name.clone(),
+                                    tokens,
+                                    this_computer: this,
+                                });
+                            }
+                        }
+                    }
+                    // Another device's token is the one: this computer's copy goes.
+                    for (_, own, _) in &adopt {
+                        v.delete_secret(*own)?;
+                    }
+                    Ok(())
+                },
+            )?;
+            if !adopt.is_empty() {
+                for (id, _, one) in &adopt {
+                    if let Some(e) = reg.get_mut(*id) {
+                        e.auth = Auth::Token { secret: *one };
+                    }
+                }
+                reg.save(&self.paths.registry)?;
+            }
+            Ok(out)
+        })
+    }
+
+    /// Owner ruling S(c): `secret` is team vault `vault_id`'s token on every device; the other
+    /// named tokens are deleted (they stay valid on the server until revoked there).
+    pub fn choose_token(&self, vault_id: String, secret: String) -> Result<()> {
+        let (id, pick) = (parse_id(&vault_id)?, parse_id(&secret)?);
+        self.with(|u| {
+            let named = u.vaults.personal().tokens_of(&id)?;
+            if !named.contains(&pick) {
+                return Err(AppError::invalid("that token isn't one of this vault's"));
+            }
+            u.vaults.personal_mut().batch(
+                |_| "vaults: choose a team vault's token".to_string(),
+                |v| {
+                    for t in named.iter().filter(|t| **t != pick) {
+                        v.delete_secret(*t)?;
+                    }
+                    v.set_token_of(&id, Some(&pick))?;
+                    Ok(())
+                },
+            )?;
+            let mut reg = Registry::load(&self.paths.registry)?;
+            if let Some(e) = reg.get_mut(id) {
+                e.auth = Auth::Token { secret: pick };
+                reg.save(&self.paths.registry)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Team vault `id`'s held helper credentials (empty until a user-started round fills it).
     pub(crate) fn helper_slot(&self, id: EntityId) -> ApprovedSlot {
         guard(&self.helper_creds).entry(id).or_default().clone()
@@ -2730,6 +2860,22 @@ pub async fn cancel_vault_setup(state: State<'_, Arc<AppState>>, vault_id: Strin
 
 #[tauri::command]
 #[specta::specta]
+pub async fn token_moves(state: State<'_, Arc<AppState>>) -> Result<TokenMovesDto> {
+    blocking(state.inner(), |s| s.token_moves()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn choose_token(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    secret: String,
+) -> Result<()> {
+    blocking(state.inner(), move |s| s.choose_token(vault_id, secret)).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn remove_vault(state: State<'_, Arc<AppState>>, vault_id: String) -> Result<()> {
     blocking(state.inner(), move |s| s.remove_vault(vault_id)).await
 }
@@ -2975,6 +3121,84 @@ pub(crate) mod tests {
         let vid = reg.vaults[0].id;
         let named = s.with(|u| Ok(u.vaults.personal().token_of(&vid)?)).unwrap();
         assert_eq!(named, Some(secret), "every device of the person finds it");
+    }
+
+    /// Owner ruling S(c), moving over: a token only this computer knew is named for every device;
+    /// two devices' tokens come back to choose from; the choice deletes the other; a token another
+    /// device chose replaces this computer's copy.
+    #[tokio::test]
+    async fn tokens_move_over_and_two_become_a_choice() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let mut f = form(&url);
+        f.auth = AuthDto::Token;
+        f.token = Some("this-device".into());
+        let v = s.create_team_vault(emitter(), "T".into(), f).await.unwrap();
+        let vid = parse_id(&v.id).unwrap();
+        let own = match Registry::load(&s.paths.registry)
+            .unwrap()
+            .get(vid)
+            .unwrap()
+            .auth
+        {
+            Auth::Token { secret } => secret,
+            _ => panic!("token"),
+        };
+        let none = TokenMovesDto {
+            moved: vec![],
+            choose: vec![],
+        };
+        assert_eq!(s.token_moves().unwrap(), none, "already named at create");
+        // As before this build: only this computer knew which secret it was.
+        s.with(|u| Ok(u.vaults.personal_mut().set_token_of(&vid, None)?))
+            .unwrap();
+        let m = s.token_moves().unwrap();
+        assert_eq!(m.moved, vec!["T".to_string()]);
+        assert_eq!(s.token_moves().unwrap(), none, "once");
+        let new_secret = |s: &AppState, value: &str| {
+            let value = value.to_owned();
+            s.with(|u| {
+                let r = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+                Ok(u.vaults.personal_mut().put_secret(value.into(), &r)?.0)
+            })
+            .unwrap()
+        };
+        // Another device named its own at the same time.
+        let theirs = new_secret(&s, "home-pc");
+        s.with(|u| Ok(u.vaults.personal_mut().add_token_of(&vid, &theirs)?))
+            .unwrap();
+        let m = s.token_moves().unwrap();
+        assert_eq!(m.choose.len(), 1, "{m:?}");
+        assert_eq!(m.choose[0].this_computer, Some(own.to_string()));
+        assert_eq!(
+            m.choose[0].tokens,
+            vec![own.to_string(), theirs.to_string()]
+        );
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(
+            !json.contains("this-device") && !json.contains("home-pc"),
+            "{json}"
+        );
+        s.choose_token(v.id.clone(), theirs.to_string()).unwrap();
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        assert_eq!(reg.get(vid).unwrap().auth, Auth::Token { secret: theirs });
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().get_secret(own, &u.keys).is_err()))
+            .unwrap());
+        assert_eq!(s.token_moves().unwrap(), none);
+        // Another device chose a third: this computer takes it and drops its copy.
+        let third = new_secret(&s, "work-laptop");
+        s.with(|u| Ok(u.vaults.personal_mut().set_token_of(&vid, Some(&third))?))
+            .unwrap();
+        assert_eq!(s.token_moves().unwrap(), none);
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        assert_eq!(reg.get(vid).unwrap().auth, Auth::Token { secret: third });
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().get_secret(theirs, &u.keys).is_err()))
+            .unwrap());
+        assert!(s
+            .choose_token(v.id.clone(), EntityId::new().to_string())
+            .is_err());
     }
 
     /// Owner ruling S(c): the token the personal vault names for a team vault is the one every
