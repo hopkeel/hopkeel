@@ -407,6 +407,14 @@ pub(crate) fn check_form(f: AddVaultForm) -> Result<(String, Signin, Option<Stri
     Ok((url, signin, ca))
 }
 
+/// The token the personal vault names for the team vault it lists at `url`, if it can be opened here.
+fn named_token(u: &Unlocked, url: &str) -> Option<SecretString> {
+    let p = u.vaults.personal();
+    let listing = p.team_list().ok()?.into_iter().find(|l| l.url == url)?;
+    let secret = p.token_of(&listing.id).ok()??;
+    p.get_secret(secret, &u.keys).ok()
+}
+
 fn to_signin(a: AuthDto, token: Option<SecretString>) -> Result<Signin> {
     use secrecy::ExposeSecret;
     Ok(match a {
@@ -909,7 +917,25 @@ impl AppState {
         emitter: Arc<dyn Emitter>,
         form: AddVaultForm,
     ) -> Result<FirstUseDto> {
-        let (url, signin, ca) = check_form(form)?;
+        // A vault the personal vault lists with a named token signs in with it: nothing to type
+        // on another device of the same person (owner ruling S(c)).
+        let named = if matches!(form.auth, AuthDto::Token) && form.token.is_none() {
+            let url = form.url.trim().to_owned();
+            blocking(self, move |s| s.with(|u| Ok(named_token(u, &url)))).await?
+        } else {
+            None
+        };
+        let (url, signin, ca) = match named {
+            Some(t) => {
+                let (url, _, ca) = check_form(AddVaultForm {
+                    // Checked as https sign-in, which is what the named token is.
+                    auth: AuthDto::CredentialHelper,
+                    ..form
+                })?;
+                (url, Signin::Token(t), ca)
+            }
+            None => check_form(form)?,
+        };
         let keys = blocking(self, |s| s.with(|u| Ok(u.keys.clone()))).await?;
         let helper = ApprovedSlot::default();
         let ctx = self
@@ -1157,6 +1183,7 @@ impl AppState {
                 ca_pem: ca_pem.clone(),
             });
             let recipients = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+            let u_keys = u.keys.clone();
             let auth = u.vaults.personal_mut().batch(
                 |_| "vaults: add team vault".to_string(),
                 |v| {
@@ -1165,7 +1192,17 @@ impl AppState {
                         Signin::Identity(id) => Auth::Identity { id: *id },
                         Signin::CredentialHelper => Auth::CredentialHelper,
                         Signin::Token(t) => {
-                            let secret = v.put_secret(t.clone(), &recipients)?.0;
+                            // The named token itself when it is the one given: one copy for all.
+                            let same = old_token.filter(|n| {
+                                v.get_secret(*n, &u_keys).is_ok_and(|o| {
+                                    secrecy::ExposeSecret::expose_secret(&o)
+                                        == secrecy::ExposeSecret::expose_secret(t)
+                                })
+                            });
+                            let secret = match same {
+                                Some(n) => n,
+                                None => v.put_secret(t.clone(), &recipients)?.0,
+                            };
                             // Every device of this person signs in with it (owner ruling S(c)).
                             v.set_token_of(&id, Some(&secret))?;
                             Auth::Token { secret }
@@ -1187,7 +1224,10 @@ impl AppState {
                     |_| "vaults: undo adding a team vault".to_string(),
                     |v| {
                         if let Auth::Token { secret } = auth {
-                            v.delete_secret(*secret)?;
+                            // Never the named token this reused: other devices sign in with it.
+                            if Some(*secret) != old_token {
+                                v.delete_secret(*secret)?;
+                            }
                             v.set_token_of(&id, old_token.as_ref())?;
                         }
                         v.put_team_list(&old_list)?;
@@ -2988,6 +3028,27 @@ pub(crate) mod tests {
             .with(|u| Ok(u.vaults.personal().get_secret(other, &u.keys).is_err()))
             .unwrap();
         assert!(gone, "the replaced shared token is deleted");
+        // Another device adding the listed vault types nothing: the named token signs it in (here
+        // it gets as far as finding the vault already on this computer).
+        let named = s
+            .with(|u| {
+                Ok(named_token(u, &url)
+                    .map(|t| secrecy::ExposeSecret::expose_secret(&t).to_owned()))
+            })
+            .unwrap();
+        assert_eq!(named.as_deref(), Some("replaced"));
+        let mut f = form(&url);
+        f.auth = AuthDto::Token;
+        let e = s.add_team_vault(emitter(), f).await.unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{e:?}");
+        let (_r2, other_url) = bare();
+        let mut f = form(&other_url);
+        f.auth = AuthDto::Token;
+        let e = s.add_team_vault(emitter(), f).await.unwrap_err();
+        assert_eq!(
+            e.message, "enter the access token",
+            "an unlisted vault still asks"
+        );
         s.remove_vault(v.id.clone()).unwrap();
         let named = s.with(|u| Ok(u.vaults.personal().token_of(&vid)?)).unwrap();
         assert_eq!(named, None);
