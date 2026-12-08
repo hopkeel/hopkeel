@@ -69,6 +69,9 @@ All notable changes to Hopkeel are recorded here. The format follows
   send again on its own when only the server can let the changes in. Copy the server's message
   says whether it copied.
 - Resetting your passphrase with the recovery key now shows the same strength meter as setup and Change passphrase.
+- **Removing a team vault from one computer leaves it on your others.** Its line in your list and
+  the access token your other devices sign in with now stay; only this computer's copy goes.
+
 - **The picked option is clear in the light theme.** In choices such as "Git credential helper"
   and "Sealed token", the selected one was hard to tell apart on a light background. It now has a
   tint and a line under it.
