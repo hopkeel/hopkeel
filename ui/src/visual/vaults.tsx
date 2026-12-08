@@ -4,6 +4,7 @@
 import { requestEditor, setActive, useUi } from "../state/ui";
 import { openVault, showVault, type VaultSection } from "../features/vaults/store";
 import { useHosts } from "../state/hosts";
+import { ADDED_CLOSE_MS } from "../features/vaults/AddVault";
 
 /** Brings the team vault into view once the vault list has loaded, then runs `then`. */
 function teamInView(then: () => void): void {
@@ -44,7 +45,17 @@ const field = (label: string) => (el: HTMLInputElement) => el.closest("label")?.
 const fill = (label: string, value: string, then: () => void) =>
   when<HTMLInputElement>(".flyover input", (i) => (type(i, value), requestAnimationFrame(then)), field(label));
 
-/** The Add flyover: A clone (ssh, identity), B first sync, C https token refused; create and its failure. */
+/** A vault added without asking closes its stepper by itself after `ADDED_CLOSE_MS`: held open so the scene can be
+ * checked and shot. Only that one timer is dropped. */
+function holdAddedOpen(): void {
+  const real = window.setTimeout.bind(window);
+  // as: the same signature, with one delay dropped
+  window.setTimeout = ((fn: TimerHandler, ms?: number, ...rest: unknown[]) =>
+    ms === ADDED_CLOSE_MS ? 0 : real(fn, ms, ...rest)) as typeof window.setTimeout;
+}
+
+/** The Add flyover: A clone (ssh, identity), B first sync, C https token refused; create and its failure; a vault
+ * added without asking, and one whose admins changed (UsabilityAutoAdd). */
 function add(scene: string): Scene {
   const create = scene.startsWith("vault-create");
   const https = scene === "vault-add-https";
@@ -72,6 +83,10 @@ function add(scene: string): Scene {
         pickIdentity(() => {
           if (scene === "vault-add-clone" || scene === "vault-create") return settled(ready);
           if (create) return submit("Create vault", ".flyover [role=alert]");
+          if (scene === "vault-add-auto") {
+            holdAddedOpen();
+            return submit("Clone vault", ".flyover .v-steps");
+          }
           submit("Clone vault", ".flyover .v-admins");
         });
       };

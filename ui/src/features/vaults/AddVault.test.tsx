@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { FirstUseDto } from "../../bindings";
+import type { AddTeamVaultDto, FirstUseDto, VaultSummaryDto } from "../../bindings";
 
 const handlers = vi.hoisted(() => [] as ((e: { payload: unknown }) => void)[]);
 vi.mock("@tauri-apps/api/event", () => ({
@@ -42,7 +42,7 @@ const FIRST: FirstUseDto = {
     { label: "Downloaded the vault", detail: null, state: "Done" },
     { label: "Found you in the member list", detail: null, state: "Done" },
     { label: "Trust the vault's admins", detail: null, state: "Current" },
-    { label: "Check 212 changes", detail: null, state: "Pending" },
+    { label: "Check the commits against the trusted list", detail: null, state: "Pending" },
     { label: "Unlock the hosts you can read", detail: null, state: "Pending" },
     { label: "Finish", detail: null, state: "Pending" },
   ],
@@ -54,7 +54,9 @@ const FIRST: FirstUseDto = {
   commits: 212,
   hosts: 14,
   secrets: 42,
+  recorded: { type: "Unrecorded" },
 };
+const ASK = { type: "Trust" as const, data: FIRST };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -147,7 +149,7 @@ it("failure_keeps_fields_and_names_cause", async () => {
 });
 
 it("first_sync_stepper_shows_admin_fingerprints_before_trust", async () => {
-  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(FIRST);
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(ASK);
   const onClose = vi.fn();
   render(<AddVault mode="clone" onClose={onClose} />);
   await userEvent.type(url(), "git@git.example.com:p/v.git");
@@ -167,7 +169,7 @@ it("first_sync_stepper_shows_admin_fingerprints_before_trust", async () => {
 });
 
 it("cancel_setup_discards_the_clone", async () => {
-  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(FIRST);
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(ASK);
   const onClose = vi.fn();
   render(<AddVault mode="clone" onClose={onClose} />);
   await userEvent.type(url(), "git@git.example.com:p/v.git");
@@ -215,21 +217,21 @@ it("progress_events_show_step_n_of_7_while_cloning", async () => {
 
 it("closing the flyover during the clone clears the nav's Setting up row, also when the clone lands later", async () => {
   const { useVaultTab } = await import("./store");
-  let land: (d: FirstUseDto) => void = () => {};
-  vi.mocked(commands.addTeamVault).mockReturnValueOnce(new Promise<FirstUseDto>((r) => (land = r)));
+  let land: (d: AddTeamVaultDto) => void = () => {};
+  vi.mocked(commands.addTeamVault).mockReturnValueOnce(new Promise<AddTeamVaultDto>((r) => (land = r)));
   const { unmount } = render(<AddVault mode="clone" onClose={() => {}} />);
   await userEvent.type(url(), "git@git.example.com:p/v.git");
   await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
   expect(useVaultTab.getState().setup).not.toBeNull();
   unmount();
   expect(useVaultTab.getState().setup).toBeNull();
-  await act(async () => land(FIRST));
+  await act(async () => land(ASK));
   expect(commands.cancelVaultSetup).toHaveBeenCalledWith("t1");
   expect(useVaultTab.getState().setup).toBeNull();
 });
 
 it("the flyover subtitle names the mode, then the repository at first sync", async () => {
-  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(FIRST);
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(ASK);
   render(<AddVault mode="clone" onClose={() => {}} />);
   expect(screen.getByText("clone from a URL")).toBeInTheDocument();
   await userEvent.type(url(), "git@git.example.com:platform/hopkeel-vault.git");
@@ -258,4 +260,79 @@ it("the_clone_or_create_choice_takes_the_arrow_keys", async () => {
   expect(screen.getByRole("radio", { name: "Create new" })).toHaveFocus();
   await userEvent.keyboard("{Home}");
   expect(clone).toBeChecked();
+});
+
+it("a_vault_whose_admins_match_the_record_is_added_without_the_trust_prompt", async () => {
+  const line = "Added because its admins are the same as when it was added on work-laptop.";
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce({
+    type: "Added",
+    data: {
+      // as: the flyover reads nothing of the added vault
+      vault: { id: "t1" } as VaultSummaryDto,
+      steps: {
+        ...FIRST,
+        recorded: { type: "Same", added_on: "work-laptop" },
+        steps: FIRST.steps.map((s) => ({
+          ...s,
+          state: "Done" as const,
+          detail: s.state === "Current" ? line : s.detail,
+        })),
+      },
+    },
+  });
+  const onClose = vi.fn();
+  render(<AddVault mode="clone" onClose={onClose} />);
+  await userEvent.type(url(), "git@git.example.com:p/v.git");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  // The steps ticked through, the trust step says why: no question and no button.
+  const step = (await screen.findByText(line)).closest("li")!;
+  expect(step).toHaveAttribute("data-state", "Done");
+  expect(within(step).getByText("Trust the vault's admins")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Trust and finish" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Cancel setup" })).toBeNull();
+  expect(screen.queryByText(/SHA256:/)).toBeNull();
+  // It closes by itself.
+  await waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 3000 });
+  expect(commands.trustFirstUse).not.toHaveBeenCalled();
+  expect(commands.cancelVaultSetup).not.toHaveBeenCalled();
+});
+
+it("changed_admins_say_where_the_vault_was_added_and_mark_who_is_new", async () => {
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce({
+    type: "Trust",
+    data: {
+      ...FIRST,
+      admins: [
+        ...FIRST.admins,
+        { name: "Sam", device: "sam-laptop", fingerprint: "SHA256:Vb2r", signed_anchor: false },
+      ],
+      recorded: { type: "Changed", added_on: "work-laptop", new_admins: ["SHA256:Vb2r"] },
+    },
+  });
+  render(<AddVault mode="clone" onClose={() => {}} />);
+  await userEvent.type(url(), "git@git.example.com:p/v.git");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  expect(
+    await screen.findByText("This vault's admins have changed since it was added on work-laptop. Its admins now:"),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/Compare Sam's fingerprint with Sam, in person or on a call\./)).toBeInTheDocument();
+  // Sam's row is marked New; the others aren't.
+  const sam = screen.getByText("SHA256:Vb2r").closest("li")!;
+  expect(sam).toHaveAttribute("data-new", "true");
+  expect(within(sam).getByText("New")).toBeInTheDocument();
+  const priya = screen.getByText("SHA256:4dQk").closest("li")!;
+  expect(priya).not.toHaveAttribute("data-new");
+  expect(screen.getAllByText("New")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Trust and finish" })).toBeInTheDocument();
+});
+
+it("no_record_asks_as_before_without_the_changed_note", async () => {
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(ASK);
+  render(<AddVault mode="clone" onClose={() => {}} />);
+  await userEvent.type(url(), "git@git.example.com:p/v.git");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  expect(await screen.findByText("step 4 of 7")).toBeInTheDocument();
+  expect(screen.queryByText(/have changed since/)).toBeNull();
+  expect(screen.getByText(/Compare the fingerprints with their owners, in person or on a call\./)).toBeInTheDocument();
+  expect(screen.queryByText("New")).toBeNull();
 });

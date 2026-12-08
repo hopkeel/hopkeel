@@ -945,6 +945,8 @@ pub struct FirstUse {
     /// The `SHA256:` fingerprint of the admin device that signed the anchor: the key the TOFU pin
     /// is checked against. None when the anchor's signer is not a device its own tree lists.
     pub anchor_signer: Option<String>,
+    /// The genesis anchor these were read from.
+    pub anchor: ChangeId,
 }
 
 /// What to show for trust on first use: the admins at the newest genesis anchor in `tip`'s
@@ -1009,5 +1011,6 @@ pub fn first_use(
         admins: admins.into_iter().collect(),
         me,
         anchor_signer,
+        anchor,
     })
 }
