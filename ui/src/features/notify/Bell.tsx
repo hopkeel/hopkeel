@@ -5,6 +5,7 @@ import { Icon } from "../../app/icons";
 import "./sources";
 import { Panel } from "./Panel";
 import { pending, pendingCount, useNotices } from "./store";
+import { TokenChoice } from "../vaults/TokenChoice";
 
 /** Title bar, beside Views: the bell with the count of action items, and its panel. The polite live region holds one
  * line per pending action item, so each new one is announced and notices (and answered items) are not. */
@@ -46,6 +47,7 @@ export function Bell() {
       </div>
       {/* Out of the bar: it is not one of its actions, and it floats over the panels. */}
       {right !== null && createPortal(<Panel right={right} anchor={btn} onClose={close} />, document.body)}
+      <TokenChoice />
     </>
   );
 }
