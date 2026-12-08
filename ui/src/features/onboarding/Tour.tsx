@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { openEditor, requestEditor, setActive } from "../../state/ui";
 import { Choice } from "./RouteIcons";
-import { STEPS, closeTour, useTour } from "./tour";
+import { STEPS, closeTour, useTour } from "./tourStore";
 import "./tour.css";
 
 type Box = { x: number; y: number; w: number; h: number };

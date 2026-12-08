@@ -36,7 +36,7 @@ import { Sketch } from "../features/split/Sketch";
 import { RecoverScreen } from "../features/unlock/RecoverScreen";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
 import { Tour } from "../features/onboarding/Tour";
-import { startTour } from "../features/onboarding/tour";
+import { startTour } from "../features/onboarding/tourStore";
 import { SetupScreen } from "../features/unlock/SetupScreen";
 import { CodeScreen } from "../features/unlock/CodeScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";

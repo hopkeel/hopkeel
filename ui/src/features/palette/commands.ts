@@ -1,5 +1,5 @@
 import { keyOf } from "../../app/shortcuts";
-import { startTour } from "../onboarding/tour";
+import { startTour } from "../onboarding/tourStore";
 import { reopenClosed, useClosedTabs, useUnseen } from "../../app/sessionMarks";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";

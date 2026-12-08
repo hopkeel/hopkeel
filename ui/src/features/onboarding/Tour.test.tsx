@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import { useUi } from "../../state/ui";
 import { Tour } from "./Tour";
-import { STEPS, startTour, useTour } from "./tour";
+import { STEPS, startTour, useTour } from "./tourStore";
 
 beforeEach(() => useTour.setState({ step: null }));
 

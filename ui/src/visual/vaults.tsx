@@ -1,4 +1,4 @@
-import { useTour } from "../features/onboarding/tour";
+import { useTour } from "../features/onboarding/tourStore";
 // Task 10b: harness scenes for the team-vault screens (M3AddVault, M3NewTeamVault, M3VaultHome, M3VaultSettings,
 // M3RemoveVault, and the Hosts nav with a team section), checked by scripts/visual-check.ts. The mocked backend is
 // in ipc.ts (VS); each scene drives the real UI to the board's state and calls `ready`.
