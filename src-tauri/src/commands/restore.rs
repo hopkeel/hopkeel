@@ -15,6 +15,7 @@
 //! history must verify from it to a head whose only member is the person the pasted recovery key
 //! belongs to. A different key changes nothing.
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hopkeel_core::crypto::{KeyStore, PendingDevice, RecoveryKey};
@@ -22,6 +23,7 @@ use hopkeel_core::invite;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::sync::transport::{ApprovedSlot, RemoteUrl};
 use hopkeel_core::sync::{self as engine, SyncState};
+use hopkeel_core::vault::Vault;
 use hopkeel_core::CoreError;
 use secrecy::SecretString;
 use serde::Serialize;
@@ -34,6 +36,7 @@ use super::vaults::{
     check_form, progress, remove_under, AddTeamVaultDto, AddVaultForm, AuthDto, Signin,
 };
 use crate::error::{AppError, Result};
+use crate::registry::{Auth, Entry, Registry};
 use crate::state::{blocking, guard, AppState, Emitter};
 use crate::sync_service::{round, Op};
 
@@ -124,6 +127,35 @@ impl AppState {
         replace: bool,
         now: i64,
     ) -> Result<RestoreDto> {
+        self.restore_with(
+            emitter,
+            passphrase,
+            device_name,
+            recovery_key,
+            form,
+            replace,
+            now,
+            None,
+        )
+        .await
+    }
+
+    /// `restore_from_repository`; `fail_at` (tests only) fails the write phase at that step.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the command's inputs and the test hook"
+    )]
+    async fn restore_with(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        passphrase: String,
+        device_name: String,
+        recovery_key: String,
+        form: AddVaultForm,
+        replace: bool,
+        now: i64,
+        fail_at: Option<u8>,
+    ) -> Result<RestoreDto> {
         let passphrase = SecretString::from(passphrase);
         // The key shown in groups may be typed with spaces; the key itself has none.
         let rk = SecretString::from(recovery_key.split_whitespace().collect::<String>());
@@ -169,7 +201,7 @@ impl AppState {
             .paths
             .teams
             .join(format!("pending-{}", EntityId::new()));
-        let d = dir.clone();
+        let d = dir.join(STAGED_VAULT);
         let recipient = rk.recipient().to_string();
         let checked = blocking(self, move |_| {
             let remote = engine::remote(ctx, None);
@@ -214,13 +246,37 @@ impl AppState {
             ..
         } = checked;
         let vid = trust.vault;
-        blocking(self, move |s| {
-            s.become_paired(dir, trust, person, &recovery, pending, url, signin, ca)
+        // Everything is made in the staging folder first; nothing outside it changes until it's whole.
+        let token = match &signin {
+            Signin::Token(t) => Some(t.clone()),
+            _ => None,
+        };
+        let d = dir.clone();
+        let staged = blocking(self, move |_| {
+            stage_restore(&d, pending, person, &recovery, &rk, vid, token, fail_at)
         })
-        .await?;
+        .await;
+        let staged = match staged {
+            Ok(st) => st,
+            Err(e) => {
+                remove_under(&self.paths.teams, &dir);
+                return Err(e);
+            }
+        };
         step(3);
         step(4);
-        let unopened = blocking(self, move |s| s.restore_reenrol(&rk)).await?;
+        let unopened = staged
+            .unopened
+            .iter()
+            .map(|x| UnopenedDto {
+                label: x.label.clone(),
+                kind: x.kind.clone(),
+            })
+            .collect();
+        blocking(self, move |s| {
+            s.place_restore(&dir, staged, url, signin, ca, fail_at)
+        })
+        .await?;
         step(5);
         guard(&self.helper_creds).insert(vid, helper);
         // This history replaces the repository's: a round sees it rewritten, then it is sent.
@@ -326,39 +382,242 @@ impl AppState {
     /// trust is reset to the new anchor. Team vaults say why they are read-only until an admin
     /// re-adds this device. If this fails, the app is unlocked on a vault it can't change; locking
     /// and Recover (which re-enrols the same way) repairs it.
-    fn restore_reenrol(&self, rk: &RecoveryKey) -> Result<Vec<UnopenedDto>> {
+    /// Moves a whole staged restore into place: the personal vault, its trust, its registry entry,
+    /// then the key files (the commit point: they make this computer set up), and unlocks. Any
+    /// failure puts back exactly what was there, locks again and drops the staging folder.
+    fn place_restore(
+        &self,
+        dir: &Path,
+        staged: Staged,
+        url: String,
+        signin: Signin,
+        ca: Option<String>,
+        fail_at: Option<u8>,
+    ) -> Result<()> {
         let _writer = guard(&self.key_file_lock);
-        KeyStore::mark_recovered(&self.paths.keys);
-        self.with(|u| {
-            let keys = u.keys.clone();
-            let pid = u.vaults.personal().id();
-            let o = u
-                .vaults
-                .get_mut(pid)
-                .ok_or_else(|| AppError::new("Internal", "the personal vault is not open"))?;
-            let (genesis, unopened) = o.vault.regenesis_carry_on(rk.identity())?;
-            let mut trust = engine::creator_trust(pid, &*keys);
-            let store = o
-                .vault
-                .store()
-                .ok_or_else(|| AppError::new("Internal", "the personal vault has no history"))?;
-            let a = hopkeel_core::verify::advance(store, &mut trust, &genesis)?;
-            if a.new_head.as_ref() != Some(&genesis) {
-                return Err(AppError::new(
-                    "Internal",
-                    "the restored personal vault does not verify",
-                ));
+        if self.app_status() != AppStatus::Setup {
+            remove_under(&self.paths.teams, dir);
+            return Err(AppError::new("Conflict", "Hopkeel is already set up"));
+        }
+        let Staged {
+            keys, trust, token, ..
+        } = staged;
+        let vid = trust.vault;
+        let auth = match (signin, token) {
+            (Signin::Agent, _) => Auth::Agent,
+            (Signin::Identity(id), _) => Auth::Identity { id },
+            (Signin::CredentialHelper, _) => Auth::CredentialHelper,
+            (Signin::Token(_), Some(secret)) => Auth::Token { secret },
+            (Signin::Token(_), None) => {
+                return Err(AppError::new("Internal", "the token wasn't sealed"))
             }
-            trust.save(&self.paths.trust)?;
-            o.trust = Some(trust);
-            Ok(unopened
-                .into_iter()
-                .map(|x| UnopenedDto {
-                    label: x.label,
-                    kind: x.kind,
-                })
-                .collect())
-        })
+        };
+        let p = &self.paths;
+        let mut undo = Undo::default();
+        let res = (|| -> Result<()> {
+            // A vault a failed setup left behind is kept aside, as pairing does.
+            if p.vault.exists() {
+                undo.mv(&p.vault, &dir.join("aside-vault"))?;
+            }
+            undo.mkdirs(p.vault.parent().unwrap_or(&p.root))?;
+            undo.mv(&dir.join(STAGED_VAULT), &p.vault)?;
+            fail(fail_at, 6)?;
+            undo.mkdirs(&p.trust)?;
+            undo.keep(&p.trust.join(format!("{vid}.toml")))?;
+            trust.save(&p.trust)?;
+            fail(fail_at, 7)?;
+            undo.keep(&p.registry)?;
+            let mut reg = Registry::load(&p.registry)?;
+            reg.vaults.retain(|e| e.id != vid);
+            reg.vaults.push(Entry {
+                id: vid,
+                path: p.vault.clone(),
+                url,
+                auth,
+                ca_pem: ca,
+                paused: false,
+                joining: None,
+            });
+            reg.save(&p.registry)?;
+            fail(fail_at, 8)?;
+            if p.keys.exists() {
+                undo.mv(&p.keys, &dir.join("aside-keys"))?;
+            }
+            undo.mv(&dir.join(STAGED_KEYS), &p.keys)?;
+            fail(fail_at, 9)?;
+            self.reopen(keys)?;
+            fail(fail_at, 10)?;
+            self.with(|u| {
+                let o = u.vaults.get_mut(vid).ok_or_else(|| {
+                    AppError::new("Internal", "the restored vault is not the personal one")
+                })?;
+                o.trust = Some(trust.clone());
+                Ok(())
+            })
+        })();
+        if let Err(e) = res {
+            *guard(&self.inner) = None;
+            undo.roll_back();
+            remove_under(&p.teams, dir);
+            return Err(e);
+        }
+        // Done. What was set aside stays as pairing leaves it: the old vault kept, stale key files dropped.
+        let aside = dir.join("aside-vault");
+        if aside.exists() {
+            let _ = std::fs::rename(
+                &aside,
+                p.teams
+                    .join(format!("personal-before-restore-{}", EntityId::new())),
+            );
+        }
+        remove_under(&p.teams, dir);
+        // Host keys accepted while restoring: no second confirm. Best effort: the restore is in place.
+        let held = std::mem::take(&mut *guard(&self.pairings.host_keys));
+        let _ = self.persist_host_keys(held);
+        Ok(())
+    }
+}
+
+/// The staging folder's layout: the clone and the new key files, moved into place at the end.
+const STAGED_VAULT: &str = "vault";
+const STAGED_KEYS: &str = "keys";
+
+/// A restore made whole in its staging folder, before anything outside it changes.
+struct Staged {
+    keys: Arc<KeyStore>,
+    trust: hopkeel_core::verify::TrustState,
+    unopened: Vec<hopkeel_core::vault::Unopened>,
+    token: Option<EntityId>,
+}
+
+/// Tests only: fails the restore at step `n` of its write phase.
+fn fail(at: Option<u8>, n: u8) -> Result<()> {
+    if at == Some(n) {
+        return Err(AppError::new("Injected", format!("failed at step {n}")));
+    }
+    Ok(())
+}
+
+/// In `dir` only: this device's key files (marked recovered), the clone started again on them
+/// with the recovery key (`regenesis_carry_on`), its trust from the new genesis, and the sign-in
+/// token sealed into it.
+#[expect(clippy::too_many_arguments, reason = "the staged restore's inputs")]
+fn stage_restore(
+    dir: &Path,
+    pending: PendingDevice,
+    person: EntityId,
+    recovery: &str,
+    rk: &RecoveryKey,
+    vid: EntityId,
+    token: Option<SecretString>,
+    fail_at: Option<u8>,
+) -> Result<Staged> {
+    let keys_dir = dir.join(STAGED_KEYS);
+    let keys = Arc::new(KeyStore::create_paired(
+        &keys_dir, pending, person, recovery,
+    )?);
+    fail(fail_at, 1)?;
+    KeyStore::mark_recovered(&keys_dir);
+    fail(fail_at, 2)?;
+    let mut v = Vault::open(&dir.join(STAGED_VAULT), Some(keys.clone()))?;
+    let (genesis, unopened) = v.regenesis_carry_on(rk.identity())?;
+    fail(fail_at, 3)?;
+    let mut trust = engine::creator_trust(vid, &*keys);
+    let store = v
+        .store()
+        .ok_or_else(|| AppError::new("Internal", "the personal vault has no history"))?;
+    let a = hopkeel_core::verify::advance(store, &mut trust, &genesis)?;
+    if a.new_head.as_ref() != Some(&genesis) {
+        return Err(AppError::new(
+            "Internal",
+            "the restored personal vault does not verify",
+        ));
+    }
+    fail(fail_at, 4)?;
+    let token = match token {
+        Some(t) => {
+            let r = [keys.device_recipient(), keys.recovery_recipient()];
+            Some(v.put_secret(t, &r)?.0)
+        }
+        None => None,
+    };
+    fail(fail_at, 5)?;
+    Ok(Staged {
+        keys,
+        trust,
+        unopened,
+        token,
+    })
+}
+
+/// What a swap changed, newest last, so a failure can put each back.
+#[derive(Default)]
+struct Undo(Vec<Act>);
+
+enum Act {
+    Moved {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// A file as it was: its bytes, or None when there was none.
+    File {
+        path: PathBuf,
+        was: Option<Vec<u8>>,
+    },
+    /// A folder this swap made.
+    Made(PathBuf),
+}
+
+impl Undo {
+    fn mv(&mut self, from: &Path, to: &Path) -> Result<()> {
+        std::fs::rename(from, to)?;
+        self.0.push(Act::Moved {
+            from: from.into(),
+            to: to.into(),
+        });
+        Ok(())
+    }
+
+    fn keep(&mut self, path: &Path) -> Result<()> {
+        let was = match std::fs::read(path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        self.0.push(Act::File {
+            path: path.into(),
+            was,
+        });
+        Ok(())
+    }
+
+    /// `path` and any missing parents; the outermost one made is removed on roll-back.
+    fn mkdirs(&mut self, path: &Path) -> Result<()> {
+        let mut top = None;
+        let mut at = Some(path);
+        while let Some(p) = at.filter(|p| !p.exists()) {
+            top = Some(p.to_path_buf());
+            at = p.parent();
+        }
+        std::fs::create_dir_all(path)?;
+        if let Some(t) = top {
+            self.0.push(Act::Made(t));
+        }
+        Ok(())
+    }
+
+    fn roll_back(self) {
+        for a in self.0.into_iter().rev() {
+            let _ = match a {
+                Act::Moved { from, to } => std::fs::rename(to, from),
+                Act::File { path, was: Some(b) } => std::fs::write(path, b),
+                Act::File { path, was: None } => match std::fs::remove_file(&path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    r => r,
+                },
+                Act::Made(p) => std::fs::remove_dir_all(p),
+            };
+        }
     }
 }
 

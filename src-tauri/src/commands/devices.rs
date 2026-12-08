@@ -1629,7 +1629,7 @@ impl AppState {
         clippy::too_many_arguments,
         reason = "one call site; each is a distinct input"
     )]
-    pub(crate) fn become_paired(
+    fn become_paired(
         &self,
         dir: PathBuf,
         trust: hopkeel_core::verify::TrustState,
