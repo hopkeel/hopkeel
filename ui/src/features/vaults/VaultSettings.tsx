@@ -5,7 +5,7 @@ import { IconButton } from "../../app/icons";
 import { errText, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { Confirm, Modal } from "../hosts/common";
-import { SignIn, signInGap, toAuth, type SignInValue } from "./SignIn";
+import { SignIn, signInGap, toAuth, type SignInChoice, type SignInValue } from "./SignIn";
 import { forgetReview } from "./sync";
 import { serverName } from "./serverName";
 import { VaultRules } from "./VaultRules";
@@ -308,17 +308,68 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   );
 }
 
+/** "Replace the token…" after a revoke (board UsabilityTokenFollows 3): this vault's Change sign-in, opened on a new
+ * token. Saving it ends the footer note on every device of the person. */
+export function ReplaceToken({ vaultId, onClose }: Readonly<{ vaultId: string; onClose: () => void }>) {
+  const [s, setS] = useState<VaultSettingsDto | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const refresh = useHosts((st) => st.refresh);
+  useEffect(() => {
+    let live = true;
+    commands.vaultSettings(vaultId).then(
+      (v) => live && setS(v),
+      (e: unknown) => live && setErr(errText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [vaultId]);
+  if (err)
+    return (
+      <Modal title="Change sign-in" onClose={onClose}>
+        <p role="alert" className="err">
+          {err}
+        </p>
+        <div className="dlg-actions">
+          <button type="button" className="btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </Modal>
+    );
+  if (!s) return null;
+  return (
+    <ChangeSignIn
+      url={s.url}
+      initial="token"
+      onClose={onClose}
+      onSave={async (auth, token) => {
+        try {
+          await commands.putVaultSettings(vaultId, { name: s.name, auth, token, ca_pem: s.ca_pem, paused: s.paused });
+        } catch (e) {
+          return errText(e);
+        }
+        await refresh();
+        onClose();
+        return null;
+      }}
+    />
+  );
+}
+
 /** Change how this computer signs in to the remote; a new token replaces the sealed one. */
 function ChangeSignIn({
   url,
+  initial = "agent",
   onClose,
   onSave,
 }: Readonly<{
   url: string;
+  initial?: SignInChoice;
   onClose: () => void;
   onSave: (auth: AuthDto, token: string | null) => Promise<string | null>;
 }>) {
-  const [v, setV] = useState<SignInValue>({ choice: "agent", identity: "", token: "" });
+  const [v, setV] = useState<SignInValue>({ choice: initial, identity: "", token: "" });
   const [err, setErr] = useState<string | null>(null);
   const gap = signInGap(url, v);
   return (

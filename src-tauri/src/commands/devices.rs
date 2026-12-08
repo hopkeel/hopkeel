@@ -254,6 +254,20 @@ pub struct RevokedDto {
     pub vaults: Vec<DeviceVaultDto>,
     /// What the device could read before, to rotate (git history keeps it).
     pub rotate: Vec<RotateItemDto>,
+    /// The team vaults whose access token the device could open, to replace (board
+    /// UsabilityTokenFollows 3).
+    pub tokens: Vec<TokenToReplaceDto>,
+}
+
+/// A team vault's access token a revoked device could open: names only, never the token.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct TokenToReplaceDto {
+    pub vault_id: String,
+    pub name: String,
+    /// The repository's address, to name its server.
+    pub url: String,
+    /// The vault is on this computer, so its sign-in can be changed here.
+    pub here: bool,
 }
 
 /// A new recovery key, shown once, and what each vault did.
@@ -333,6 +347,15 @@ fn this_device(k: &PendingDevice) -> Result<PairDevice> {
             .to_openssh()
             .map_err(|e| AppError::new("Crypto", e.to_string()))?,
     })
+}
+
+/// One stderr line when a revoke's token note isn't written, the error kind only (ruling P93, RS-14).
+#[expect(
+    clippy::print_stderr,
+    reason = "no logging crate (ruling P93); the owner's diagnostics read stderr"
+)]
+fn log_token_note_failure(e: &hopkeel_core::CoreError) {
+    eprintln!("hopkeel: token note not written: {}", e.kind());
 }
 
 impl AppState {
@@ -585,6 +608,8 @@ impl AppState {
         let merged = rotate.clone();
         let set_by: Arc<Mutex<Vec<EntityId>>> = Arc::default();
         let set_by2 = set_by.clone();
+        let gone_name: Arc<Mutex<String>> = Arc::default();
+        let gone_name2 = gone_name.clone();
         let mut rows = self
             .each_vault(
                 Arc::new(move |s, v, me| {
@@ -607,6 +632,7 @@ impl AppState {
                     if planted {
                         guard(&set_by2).push(vid);
                     }
+                    gone.clone_into(&mut guard(&gone_name2));
                     let ch =
                         v.remove_own_device(id, &progress(emitter.clone(), base(vid, &gone)))?;
                     let mine: Vec<RotateItemDto> = ch.rotate.iter().map(Into::into).collect();
@@ -631,24 +657,51 @@ impl AppState {
             r.recovery_set_by_revoked = set_by.iter().any(|v| v.to_string() == r.vault_id);
         }
         let mut rotate = std::mem::take(&mut *guard(&rotate));
-        self.with(|u| {
-            self.name_tokens(u, &mut rotate);
-            Ok(())
+        let gone = std::mem::take(&mut *guard(&gone_name));
+        let tokens = self.with(|u| {
+            let found = self.name_tokens(u, &mut rotate);
+            // Synced, so every device of the person shows it until the token is replaced (pushed by
+            // the next round). A note that can't be written leaves the revoke done.
+            for (vault, secret, _) in &found {
+                if let Err(e) = u.vaults.personal_mut().put_token_note(vault, secret, &gone) {
+                    log_token_note_failure(&e);
+                }
+            }
+            Ok(found.into_iter().map(|(_, _, t)| t).collect())
         })?;
         Ok(RevokedDto {
             vaults: rows,
             rotate,
+            tokens,
         })
     }
 
     /// A team vault's access token in a rotation list is said as one (board UsabilityTokenFollows 3),
     /// not as "unused secret …": the revoked device could open it, so it is replaced on the server.
-    fn name_tokens(&self, u: &Unlocked, rotate: &mut [RotateItemDto]) {
+    /// Returns the ones the personal vault names for a team vault it lists: (vault, token, words).
+    fn name_tokens(
+        &self,
+        u: &Unlocked,
+        rotate: &mut [RotateItemDto],
+    ) -> Vec<(EntityId, EntityId, TokenToReplaceDto)> {
         let p = u.vaults.personal();
         let mut names: Vec<(String, String)> = vec![];
+        let mut found = vec![];
         for l in p.team_list().unwrap_or_default() {
             for t in p.tokens_of(&l.id).unwrap_or_default() {
                 names.push((t.to_string(), l.name.clone()));
+                if rotate.iter().any(|r| r.secret == t.to_string()) {
+                    found.push((
+                        l.id,
+                        t,
+                        TokenToReplaceDto {
+                            vault_id: l.id.to_string(),
+                            name: l.name.clone(),
+                            url: l.url.clone(),
+                            here: u.vaults.get(l.id).is_some(),
+                        },
+                    ));
+                }
             }
         }
         for e in Registry::load(&self.paths.registry)
@@ -670,6 +723,7 @@ impl AppState {
                 r.kind = "access token".into();
             }
         }
+        found
     }
 
     /// What Revoke… would do (M3Devices B), changing nothing: a row per vault on this computer
@@ -727,8 +781,16 @@ impl AppState {
             if !found {
                 return Err(AppError::not_found("device"));
             }
-            self.name_tokens(u, &mut rotate);
-            Ok(RevokedDto { vaults, rotate })
+            let tokens = self
+                .name_tokens(u, &mut rotate)
+                .into_iter()
+                .map(|(_, _, t)| t)
+                .collect();
+            Ok(RevokedDto {
+                vaults,
+                rotate,
+                tokens,
+            })
         })
     }
 
@@ -2053,6 +2115,86 @@ mod tests {
         assert!(item.label.starts_with("Access token for "), "{item:?}");
         assert_eq!(item.kind, "access token");
         assert!(!serde_json::to_string(&p).unwrap().contains("\"tok\""));
+    }
+
+    /// Board UsabilityTokenFollows 3: revoking a device that could open a team vault's access token
+    /// offers to replace it and notes it in the personal vault; the note syncs to the person's other
+    /// device, shows in that vault's footer there, and a replace on that device ends it everywhere.
+    /// The token's value is in no DTO.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_revoked_devices_token_note_syncs_and_a_replace_ends_it() {
+        const TOKEN: &str = "glpat-revoke-note-value";
+        let w = world().await;
+        paired(&w).await;
+        let tid: EntityId = w.tid.parse().unwrap();
+        let pid = personal_id(&w.a);
+        w.a.with(|u| {
+            let r = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+            let p = u.vaults.personal_mut();
+            let (t, _) = p.put_secret(TOKEN.to_string().into(), &r)?;
+            p.set_token_of(&tid, Some(&t))?;
+            Ok(())
+        })
+        .unwrap();
+        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
+        // b opens Platform too.
+        w.b.add_team_vault(emitter(), form(&w.turl)).await.unwrap();
+        w.b.trust_first_use(w.tid.clone()).unwrap();
+        // A third device, old-laptop, pairs; then Ana revokes it.
+        let (_dc, c) = fresh();
+        let started = c
+            .start_pairing(emitter(), PASS.into(), "old-laptop".into(), form(&w.purl))
+            .await
+            .unwrap();
+        let req =
+            w.a.find_pairing(emitter(), started.code)
+                .await
+                .unwrap()
+                .remove(0);
+        w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+            .await
+            .unwrap();
+        let old = pending(&c).0;
+        let r = w.a.revoke_device(emitter(), old.to_string()).await.unwrap();
+        assert_eq!(r.tokens.len(), 1, "{r:?}");
+        assert_eq!(r.tokens[0].vault_id, w.tid);
+        assert_eq!(r.tokens[0].name, "Platform");
+        assert!(r.tokens[0].here);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains(TOKEN));
+        let note = |s: &AppState| {
+            let all = s.list_vaults().unwrap();
+            assert!(!serde_json::to_string(&all).unwrap().contains(TOKEN));
+            all.into_iter()
+                .find(|v| v.id == w.tid)
+                .unwrap()
+                .token_readable_by
+        };
+        assert_eq!(note(&w.a).as_deref(), Some("old-laptop"));
+        // Synced: b shows it too.
+        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        assert_eq!(note(&w.b).as_deref(), Some("old-laptop"));
+        // Saving b's settings without a new token keeps it; a refused token names no value.
+        let form_with = |token: Option<&str>| crate::commands::vaults::VaultSettingsForm {
+            name: "Platform".into(),
+            auth: crate::commands::vaults::AuthDto::Token,
+            token: token.map(str::to_owned),
+            ca_pem: None,
+            paused: false,
+        };
+        let e =
+            w.b.put_vault_settings(w.tid.clone(), form_with(Some("bad\u{7}token")))
+                .unwrap_err();
+        assert!(!format!("{e:?}").contains("bad\u{7}token"));
+        assert_eq!(note(&w.b).as_deref(), Some("old-laptop"));
+        // b replaces the token: gone on b, and on Ana's computer after a sync.
+        w.b.put_vault_settings(w.tid.clone(), form_with(Some("glpat-new-value")))
+            .unwrap();
+        assert_eq!(note(&w.b), None);
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
+        assert_eq!(note(&w.a), None);
     }
 
     #[tokio::test]

@@ -9,4 +9,5 @@ pub use store::{
     CopyOutcome, CopyPlan, CopySummary, DeviceChange, DeviceReplacement, EditRef, Held, LoadError,
     Moved, NotCopied, RecoveryChange, RotationItemView, RotationPlan, RotationView, Selection,
     TeamListing, Vault, FOLDER_ACCESS_VAULT, PRE_RECOVERY, TEAM_LIST_FILE, TOKEN_DIR,
+    TOKEN_NOTE_DIR,
 };

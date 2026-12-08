@@ -2706,4 +2706,38 @@ mod team_open {
         assert!(p.tokens_of(&team).unwrap().is_empty());
         assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
     }
+
+    /// Board UsabilityTokenFollows 3: the note that a revoked device could open a team vault's token
+    /// holds while that token is the vault's, and ends when it is replaced; ids and a name only.
+    #[test]
+    fn a_token_note_holds_until_the_token_is_replaced() {
+        let (dp, mut p) = new_vault();
+        let (team, old, new) = (EntityId::new(), EntityId::new(), EntityId::new());
+        p.set_token_of(&team, Some(&old)).unwrap();
+        assert_eq!(p.token_note(&team).unwrap(), None);
+        assert!(!p
+            .put_token_note(&team, &old, "old-laptop")
+            .unwrap()
+            .is_empty());
+        assert!(
+            p.put_token_note(&team, &old, "old-laptop")
+                .unwrap()
+                .is_empty(),
+            "no change, no commit"
+        );
+        assert_eq!(
+            reopen(&dp).token_note(&team).unwrap().as_deref(),
+            Some("old-laptop")
+        );
+        p.set_token_of(&team, Some(&new)).unwrap();
+        assert_eq!(p.token_note(&team).unwrap(), None, "replaced");
+        assert!(!p.clear_token_note(&team).unwrap().is_empty());
+        assert!(p.clear_token_note(&team).unwrap().is_empty(), "none left");
+        let file = dp
+            .path()
+            .join(hopkeel_core::vault::TOKEN_NOTE_DIR)
+            .join(format!("{team}.toml"));
+        assert!(!file.exists());
+        assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+    }
 }

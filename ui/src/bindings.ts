@@ -1973,6 +1973,11 @@ export type RevokedDto = {
 	vaults: DeviceVaultDto[],
 	/**  What the device could read before, to rotate (git history keeps it). */
 	rotate: RotateItemDto[],
+	/**
+	 *  The team vaults whose access token the device could open, to replace (board
+	 *  UsabilityTokenFollows 3).
+	 */
+	tokens: TokenToReplaceDto[],
 };
 
 /**  A credential the removed party could read before, to rotate (it stays in git history). */
@@ -2263,6 +2268,16 @@ export type TokenMovesDto = {
 	choose: TokenChoiceDto[],
 };
 
+/**  A team vault's access token a revoked device could open: names only, never the token. */
+export type TokenToReplaceDto = {
+	vault_id: string,
+	name: string,
+	/**  The repository's address, to name its server. */
+	url: string,
+	/**  The vault is on this computer, so its sign-in can be changed here. */
+	here: boolean,
+};
+
 export type TotpAlgorithm = "Sha1" | "Sha256" | "Sha512";
 
 /**  The current code and the resolved settings. Never the key. No `Debug`: it holds a code. */
@@ -2528,6 +2543,11 @@ export type VaultSummaryDto = {
 	 *  use: "Sign in to sync" until a token is added.
 	 */
 	helper_sign_in: boolean,
+	/**
+	 *  A revoked device of this person could open this team vault's access token: its name, until
+	 *  the token is replaced on any of their devices (board UsabilityTokenFollows 3).
+	 */
+	token_readable_by?: string | null,
 };
 
 export type ViewForm = {

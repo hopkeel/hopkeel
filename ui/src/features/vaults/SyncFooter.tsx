@@ -24,6 +24,12 @@ function FooterNotes({ v }: Readonly<{ v: VaultSummaryDto }>) {
   const came = useSync((s) => s.cameIn[v.id] ?? 0);
   return (
     <>
+      {/* Board UsabilityTokenFollows 3: synced from the personal vault, on every device until the token is replaced. */}
+      {v.token_readable_by && (
+        <p className="v-fnote" role="status">
+          <span>Replace the access token: {v.token_readable_by} could open it.</span>
+        </p>
+      )}
       {v.ready_to_send > 0 && (
         <p className="v-fnote" role="status">
           <span>{v.ready_to_send} ready to send</span>

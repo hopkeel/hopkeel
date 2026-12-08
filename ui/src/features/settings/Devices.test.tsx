@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { DeviceDto, DeviceVaultDto } from "../../bindings";
+import type { DeviceDto, DeviceVaultDto, RevokedDto } from "../../bindings";
 
 const clip = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 vi.mock("../../app/clipboard", () => ({ copyText: clip.copyText }));
@@ -28,10 +28,23 @@ vi.mock("../../bindings", () => ({
     pendingRecoveryUpdates: vi.fn(async () => []),
     renameDevice: vi.fn(async () => [row({})]),
     revokeDevice: vi.fn(),
-    previewRevokeDevice: vi.fn(async () => ({ vaults: [], rotate: [] })),
+    previewRevokeDevice: vi.fn(async () => ({ vaults: [], rotate: [], tokens: [] })),
     regenerateRecovery: vi.fn(),
     retryRecoveryUpdate: vi.fn(),
     addMyDevice: vi.fn(async () => row({ vault_id: "t1", name: "Platform team" })),
+    vaultSettings: vi.fn(async () => ({
+      id: "t1",
+      name: "Platform team",
+      url: "https://git.example.com/platform/vault.git",
+      auth: { type: "Token" },
+      ca_pem: null,
+      paused: false,
+      can_rename: true,
+      format: "1",
+      ask_before_sending: false,
+      prefs_error: null,
+    })),
+    putVaultSettings: vi.fn(async () => null),
   },
 }));
 import { commands } from "../../bindings";
@@ -55,6 +68,8 @@ beforeEach(() => {
       { id: "v1", name: "Personal" },
       { id: "t1", name: "Platform team" },
     ] as never, // why: the page reads only the vault names
+    // A revoke refreshes the vaults (their footer notes); the list here stays as set.
+    refresh: vi.fn(async () => {}),
   });
 });
 
@@ -89,6 +104,7 @@ it("rename_changes_the_label_in_every_vault", async () => {
 
 it("revoke_confirms_then_lists_rows_and_what_to_rotate", async () => {
   vi.mocked(commands.revokeDevice).mockResolvedValueOnce({
+    tokens: [],
     vaults: [
       row({ secrets: 46 }),
       row({ vault_id: "t1", name: "Platform team", error: "this vault is still syncing" }),
@@ -117,8 +133,43 @@ it("revoke_confirms_then_lists_rows_and_what_to_rotate", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("revoking a device that could open a team vault's token offers to replace it in Change sign-in", async () => {
+  vi.mocked(commands.revokeDevice).mockResolvedValueOnce({
+    vaults: [row({})],
+    rotate: [{ secret: "s9", label: "Access token for Platform team", kind: "access token" }],
+    tokens: [{ vault_id: "t1", name: "Platform team", url: "https://git.example.com/platform/vault.git", here: true }],
+  });
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  await userEvent.type(await screen.findByRole("textbox", { name: /^To confirm, type/ }), "old-laptop");
+  await userEvent.click(screen.getByRole("button", { name: "Revoke old-laptop" }));
+  const done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
+  expect(done).toHaveTextContent(
+    "old-laptop could open Platform team's access token. Replace the token so old-laptop can't use it: make a new token on git.example.com, revoke the old one there, then enter the new one here.",
+  );
+  expect(done).toHaveTextContent("The old token stays valid on git.example.com until you revoke it there.");
+  expect(within(done).getByRole("button", { name: "Later" })).toBeInTheDocument();
+  await userEvent.click(within(done).getByRole("button", { name: "Replace the token…" }));
+  const sign = await screen.findByRole("dialog", { name: "Change sign-in" });
+  expect(commands.vaultSettings).toHaveBeenCalledWith("t1");
+  await userEvent.type(within(sign).getByLabelText(/^Access token/, { selector: "input" }), "new-token");
+  await userEvent.click(within(sign).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(commands.putVaultSettings).toHaveBeenCalledWith("t1", {
+      name: "Platform team",
+      auth: { type: "Token" },
+      token: "new-token",
+      ca_pem: null,
+      paused: false,
+    }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
 it("revoking the device that set the recovery key leads straight into a new key", async () => {
   vi.mocked(commands.revokeDevice).mockResolvedValueOnce({
+    tokens: [],
     vaults: [row({ recovery_set_by_revoked: true })],
     rotate: [],
   });
@@ -257,7 +308,7 @@ it("cancel or Escape while a new key is being made never loses it: the key still
 });
 
 it("Escape while a revoke runs keeps the dialog: its rows and rotation list still show", async () => {
-  const d = later<{ vaults: DeviceVaultDto[]; rotate: { secret: string; label: string; kind: string }[] }>();
+  const d = later<RevokedDto>();
   vi.mocked(commands.revokeDevice).mockReturnValueOnce(d.p);
   render(<Devices />);
   const m = await menuOf("old-laptop");
@@ -266,13 +317,14 @@ it("Escape while a revoke runs keeps the dialog: its rows and rotation list stil
   await userEvent.click(await screen.findByRole("button", { name: "Revoke old-laptop" }));
   expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
   await userEvent.keyboard("{Escape}");
-  d.settle({ vaults: [row({ recovery_set_by_revoked: true })], rotate: [] });
+  d.settle({ vaults: [row({ recovery_set_by_revoked: true })], rotate: [], tokens: [] });
   expect(await screen.findByRole("dialog", { name: "old-laptop revoked" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Make a new recovery key…" })).toBeInTheDocument();
 });
 
 it("revoke_confirm_shows_counts_and_what_to_rotate_before_revoking", async () => {
   vi.mocked(commands.previewRevokeDevice).mockResolvedValueOnce({
+    tokens: [],
     vaults: [row({ secrets: 4 }), row({ vault_id: "t1", name: "Platform team", secrets: 42 })],
     rotate: ["prod-deploy", "db-admin", "bastion-eu", "grafana", "ci-runner", "stg-db"].map((label, i) => ({
       secret: `s${i}`,
@@ -318,6 +370,7 @@ it("the pending-key check says it is running, shows its error, and doesn't re-ru
 
 it("the revoke preview: a non-admin vault re-encrypts only what they may change; a failed vault shows its row", async () => {
   vi.mocked(commands.previewRevokeDevice).mockResolvedValueOnce({
+    tokens: [],
     vaults: [
       row({ secrets: 4 }),
       row({ vault_id: "t1", name: "Platform team", secrets: 9, limited: true }),
@@ -343,7 +396,7 @@ it("a failed revoke preview keeps the plain explanation and its error; Revoke st
     message: "can't read Platform",
     details: null,
   });
-  vi.mocked(commands.revokeDevice).mockResolvedValueOnce({ vaults: [row({})], rotate: [] });
+  vi.mocked(commands.revokeDevice).mockResolvedValueOnce({ vaults: [row({})], rotate: [], tokens: [] });
   render(<Devices />);
   const m = await menuOf("old-laptop");
   await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));

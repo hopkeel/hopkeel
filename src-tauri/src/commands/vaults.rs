@@ -193,6 +193,11 @@ pub struct VaultSummaryDto {
     /// Syncs over https through the system git credential helper, which background rounds can't
     /// use: "Sign in to sync" until a token is added.
     pub helper_sign_in: bool,
+    /// A revoked device of this person could open this team vault's access token: its name, until
+    /// the token is replaced on any of their devices (board UsabilityTokenFollows 3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub token_readable_by: Option<String>,
 }
 
 /// Why a vault is read-only here, in words for the user.
@@ -648,6 +653,9 @@ fn summary(
         refused: None,
         helper_sign_in: entry.is_some_and(|e| e.auth == Auth::CredentialHelper),
         replace_remote: personal && replace_pending(v),
+        token_readable_by: (!personal)
+            .then(|| u.vaults.personal().token_note(&v.id()).ok().flatten())
+            .flatten(),
         read_only_reason,
         id: v.id().to_string(),
         name: v.name().to_owned(),
@@ -1832,6 +1840,10 @@ impl AppState {
                     names.retain(|t| Some(*t) != was);
                     names.extend(now.filter(|n| !names.contains(n)));
                     v.set_tokens_of(&id, &names)?;
+                    // A new token ends the note that a revoked device could open the old one.
+                    if matches!(signin, Signin::Token(_)) || v.token_note(&id)?.is_none() {
+                        v.clear_token_note(&id)?;
+                    }
                     for l in list.iter_mut().filter(|l| l.id == id) {
                         l.name = name.clone();
                         l.auth_kind = auth.kind().to_owned();
@@ -1980,6 +1992,9 @@ impl AppState {
                 |_| "vaults: choose a team vault's token".to_string(),
                 |v| {
                     v.set_token_of(&id, Some(&pick))?;
+                    if v.token_note(&id)?.is_none() {
+                        v.clear_token_note(&id)?;
+                    }
                     let others: std::collections::BTreeSet<EntityId> = named
                         .iter()
                         .chain(own.as_ref())
