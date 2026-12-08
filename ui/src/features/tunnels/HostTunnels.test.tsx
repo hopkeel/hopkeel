@@ -226,3 +226,23 @@ it("Save and start says Saving… (disabled) while the tunnel saves", async () =
   done();
   await vi.waitFor(() => expect(toastTexts()).toEqual(["Saved Local 16379"]));
 });
+
+it("a second Save and start while the tunnel starts saves nothing more", async () => {
+  commands.saveTunnel.mockClear();
+  let started: () => void = () => {};
+  commands.startTunnel.mockImplementationOnce(() => new Promise((r) => (started = () => r("run1"))));
+  useHosts.setState({ vault: { id: "v", name: "personal" } });
+  await addTunnel();
+  await userEvent.type(field("Forward to · as seen from db-1"), "127.0.0.1:6379");
+  rows.current = [row({ id: "new1", bind_port: 16379, target_port: 6379 })];
+  await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  await vi.waitFor(() => expect(commands.startTunnel).toHaveBeenCalled());
+  // Saved, still starting: the button is off, and a click that gets through anyway does nothing.
+  const again = screen.getByRole("button", { name: "Save and start" });
+  expect(again).toBeDisabled();
+  again.removeAttribute("disabled");
+  fireEvent.click(again);
+  started();
+  await vi.waitFor(() => expect(toastTexts()).toEqual(["Saved Local 16379"]));
+  expect(commands.saveTunnel).toHaveBeenCalledTimes(1);
+});

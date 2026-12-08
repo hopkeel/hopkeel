@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { commands, type TunnelKindDto } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { SavedIn } from "../hosts/common";
@@ -41,6 +41,9 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   const [auto, setAuto] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const { saving, run } = useSave();
+  // Saved once: the start that follows (an SSH connect, maybe a confirm) must not let a second click save another.
+  const done = useRef(false);
+  const [started, setStarted] = useState(false);
   // Taken when the form opened: a vault switch meanwhile never moves the save (owner R1 review F1).
   const create = useCreateTarget();
   // A host's tunnel lives in the host's own vault, so it never references a host across vaults.
@@ -62,6 +65,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
       : `Anyone who can reach ${listenSide} can connect`;
 
   async function save() {
+    if (done.current) return;
     setTried(true);
     if (!listen.ok || (!dynamic && !forward.ok)) return;
     const vaultId = hostVault ?? create.id;
@@ -87,6 +91,8 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
       );
       if (id === BUSY) return;
       saved = true;
+      done.current = true;
+      setStarted(true);
       toast(`Saved ${name}`);
       await useTunnels.getState().refresh();
       const r = host && useTunnels.getState().rows.find((x) => x.id === id && x.host_id === host.hostId);
@@ -172,7 +178,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
           saving={saving}
           type="button"
           className="btn btn-sm"
-          disabled={!!block}
+          disabled={!!block || started}
           title={block ?? undefined}
           onClick={() => void save()}
         >
