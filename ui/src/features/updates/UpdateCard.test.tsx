@@ -17,7 +17,7 @@ import { useUi } from "../../state/ui";
 import { useEdits } from "../files/useEdits";
 import { AboutUpdates, checkedWhen } from "./AboutUpdates";
 import { UpdateCard } from "./UpdateCard";
-import { LATER_KEY, checkNow, useUpdates, watchUpdates } from "./updates";
+import { LATER_KEY, checkNow, readLater, useUpdates, watchUpdates } from "./updates";
 
 const READY = { kind: "Ready", version: "0.2.1", notes: "### Fixed\n\n- **Pairing files open on Windows.**" } as const;
 
@@ -161,6 +161,15 @@ it("the_card_says_tabs_reconnect_only_when_restore_open_tabs_is_on", async () =>
   );
   act(() => useSettings.setState({ restoreTabs: false }));
   expect(note().textContent).toBe("Nothing installs until you choose Install and restart.");
+});
+
+it("a_stored_later_that_is_not_a_version_hides_nothing", () => {
+  localStorage.setItem(LATER_KEY, "0.2.1-beta.2");
+  expect(readLater()).toBe("0.2.1-beta.2");
+  for (const bad of ["", "soon", "0.2", '{"v":"0.2.1"}', `0.2.1-${"x".repeat(80)}`]) {
+    localStorage.setItem(LATER_KEY, bad);
+    expect(readLater()).toBeNull();
+  }
 });
 
 it("unsaved_work_blocks_install_until_it_is_saved_or_closed", async () => {

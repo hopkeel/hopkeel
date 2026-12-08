@@ -28,9 +28,15 @@ type UpdateState = {
   readonly later: string | null;
 };
 
-function readLater(): string | null {
+/** A version as the feed writes one ("0.2.0", "0.2.0-beta.1"). */
+const isVersion = (x: unknown): x is string =>
+  typeof x === "string" && x.length <= 64 && /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(x);
+
+/** The version Later hid, as stored (TS-10): anything else in the key counts as nothing hidden. */
+export function readLater(): string | null {
   try {
-    return localStorage.getItem(LATER_KEY);
+    const v = localStorage.getItem(LATER_KEY);
+    return isVersion(v) ? v : null;
   } catch {
     return null;
   }
